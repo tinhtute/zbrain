@@ -45,6 +45,83 @@ func TestRunSetup(t *testing.T) {
 	}
 }
 
+func TestCLIHelpParity(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "root",
+			args: []string{"--help"},
+			want: []string{
+				"ask [--workspace <name>] [--include <name>]... <query>",
+				"evidence add --file <path> --origin <uri-or-path>",
+				"claim supersede <id>",
+				"zbrain <command> --help",
+			},
+		},
+		{name: "setup", args: []string{"setup", "--help"}, want: []string{"Usage: zbrain setup"}},
+		{name: "version", args: []string{"version", "--help"}, want: []string{"Usage: zbrain version"}},
+		{name: "workspace", args: []string{"workspace", "--help"}, want: []string{"zbrain workspace create <name>", "zbrain workspace current"}},
+		{name: "evidence", args: []string{"evidence", "--help"}, want: []string{"--file <path>", "--origin <uri-or-path>", "--workspace <name>"}},
+		{name: "claim", args: []string{"claim", "--help"}, want: []string{"claim draft --tier <tier>", "claim supersede <id>", "claim revoke <id> --reason <text>"}},
+		{name: "workspace create", args: []string{"workspace", "create", "--help"}, want: []string{"Usage: zbrain workspace create <name>"}},
+		{name: "workspace current", args: []string{"workspace", "current", "--help"}, want: []string{"Usage: zbrain workspace current"}},
+		{name: "evidence", args: []string{"evidence", "add", "--help"}, want: []string{"--file <path>", "--origin <uri-or-path>", "--media-type <type>", "--workspace <name>"}},
+		{name: "claim draft", args: []string{"claim", "draft", "--help"}, want: []string{"--tier <tier>", "--title <title>", "--basis <basis>", "--evidence <id>", "--support <id>", "--conflicts-with <id>", "--workspace <name>"}},
+		{name: "claim approve", args: []string{"claim", "approve", "--help"}, want: []string{"Usage: zbrain claim approve <id> [--workspace <name>]"}},
+		{name: "claim supersede", args: []string{"claim", "supersede", "--help"}, want: []string{"--tier <tier>", "--title <title>", "--basis <basis>"}},
+		{name: "claim revoke", args: []string{"claim", "revoke", "--help"}, want: []string{"--reason <text>", "--workspace <name>"}},
+		{name: "migrate", args: []string{"migrate", "okf", "--help"}, want: []string{"Usage: zbrain migrate okf [--workspace <name>]"}},
+		{name: "reindex", args: []string{"reindex", "--help"}, want: []string{"Usage: zbrain reindex [--workspace <name>]"}},
+		{name: "ask", args: []string{"ask", "--help"}, want: []string{"--workspace <name>", "--include <name>"}},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			app, _ := testApp(t)
+			if err := app.Run(test.args); err != nil {
+				t.Fatalf("Run(%v) error = %v", test.args, err)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(stdout(app), want) {
+					t.Fatalf("Run(%v) output %q does not contain %q", test.args, stdout(app), want)
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownFlag(t *testing.T) {
+	cases := [][]string{
+		{"--bogus"},
+		{"setup", "--bogus"},
+		{"workspace", "create", "research", "--bogus", "value"},
+		{"workspace", "current", "--bogus"},
+		{"evidence", "add", "--file", "source", "--origin", "local", "--bogus", "value"},
+		{"claim", "draft", "--tier", "projects", "--bogus", "value"},
+		{"claim", "approve", "clm_example", "--bogus", "value"},
+		{"claim", "supersede", "clm_example", "--tier", "projects", "--bogus", "value"},
+		{"claim", "revoke", "clm_example", "--reason", "reason", "--bogus", "value"},
+		{"migrate", "okf", "--bogus", "value"},
+		{"reindex", "--bogus"},
+		{"ask", "query", "--bogus", "value"},
+		{"version", "--bogus"},
+	}
+
+	for _, args := range cases {
+		args := args
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			app, _ := testApp(t)
+			err := app.Run(args)
+			if err == nil || !strings.Contains(err.Error(), "unknown flag") {
+				t.Fatalf("Run(%v) error = %v, want unknown flag error", args, err)
+			}
+		})
+	}
+}
+
 func TestRunWorkspaceCreateCurrent(t *testing.T) {
 	app, _ := testApp(t)
 	if err := app.Run([]string{"setup"}); err != nil {
