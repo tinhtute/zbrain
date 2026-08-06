@@ -150,10 +150,13 @@ func (store IndexStore) MarkDirty(workspace string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(store.Paths.IndexesDir, 0o755); err != nil {
+	if err := ensureDirectoryMode(store.Paths.IndexesDir, runtimeDirectoryMode); err != nil {
 		return err
 	}
-	return os.WriteFile(dirtyPath, []byte("dirty\n"), 0o644)
+	if err := os.WriteFile(dirtyPath, []byte("dirty\n"), derivedIndexMode); err != nil {
+		return err
+	}
+	return ensureFileMode(dirtyPath, derivedIndexMode)
 }
 
 func (store IndexStore) CheckFresh(workspace string) error {
@@ -587,7 +590,7 @@ func (store IndexStore) Rebuild(workspace string) (IndexSummary, error) {
 	if err := store.AssertFTS5(); err != nil {
 		return IndexSummary{}, err
 	}
-	if err := os.MkdirAll(store.Paths.IndexesDir, 0o755); err != nil {
+	if err := ensureDirectoryMode(store.Paths.IndexesDir, runtimeDirectoryMode); err != nil {
 		return IndexSummary{}, err
 	}
 	if err := store.MarkDirty(workspace); err != nil {
@@ -698,6 +701,9 @@ func (store IndexStore) Rebuild(workspace string) (IndexSummary, error) {
 		return IndexSummary{}, err
 	}
 	if err := db.Close(); err != nil {
+		return IndexSummary{}, err
+	}
+	if err := ensureFileMode(tmpPath, derivedIndexMode); err != nil {
 		return IndexSummary{}, err
 	}
 	if err := os.Rename(tmpPath, databasePath); err != nil {

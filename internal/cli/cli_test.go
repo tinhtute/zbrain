@@ -64,6 +64,55 @@ func TestRunWorkspaceCreateCurrent(t *testing.T) {
 	}
 }
 
+func TestWorkspaceCurrentContract(t *testing.T) {
+	app, _ := testApp(t)
+	if err := app.Run([]string{"setup"}); err != nil {
+		t.Fatalf("Run(setup) error = %v", err)
+	}
+	if err := app.Run([]string{"workspace", "create", "research"}); err != nil {
+		t.Fatalf("Run(workspace create) error = %v", err)
+	}
+	app.Stdout = &bytes.Buffer{}
+	if err := app.Run([]string{"workspace", "current"}); err != nil {
+		t.Fatalf("Run(workspace current) error = %v", err)
+	}
+
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stdout(app)), &decoded); err != nil {
+		t.Fatalf("workspace current JSON is invalid: %v", err)
+	}
+	wantKeys := map[string]bool{
+		"project_root":         true,
+		"workspace":            true,
+		"secondary_workspaces": true,
+	}
+	if len(decoded) != len(wantKeys) {
+		t.Fatalf("workspace current keys = %#v, want exactly %#v", decoded, wantKeys)
+	}
+	for key := range wantKeys {
+		if _, ok := decoded[key]; !ok {
+			t.Fatalf("workspace current missing %q", key)
+		}
+	}
+	if _, ok := decoded["context_file"]; ok {
+		t.Fatalf("workspace current must not advertise unsupported context_file storage")
+	}
+	var workspace string
+	if err := json.Unmarshal(decoded["workspace"], &workspace); err != nil {
+		t.Fatalf("workspace field is invalid: %v", err)
+	}
+	if workspace != "research" {
+		t.Fatalf("workspace = %q, want research", workspace)
+	}
+	var secondary []string
+	if err := json.Unmarshal(decoded["secondary_workspaces"], &secondary); err != nil {
+		t.Fatalf("secondary_workspaces field is invalid: %v", err)
+	}
+	if len(secondary) != 0 {
+		t.Fatalf("secondary_workspaces = %#v, want empty", secondary)
+	}
+}
+
 func TestRunEvidenceAddAndClaimLifecycleJSON(t *testing.T) {
 	app, tmp := testApp(t)
 	if err := app.Run([]string{"setup"}); err != nil {

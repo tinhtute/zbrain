@@ -108,6 +108,17 @@ FTS index, or dirty marker must never be the only copy of trusted content.
 Workspace boundaries are hard: no read may cross workspace boundaries unless
 the caller explicitly passes the supported include option.
 
+Runtime ownership permissions are part of this boundary contract:
+
+- runtime, workspace, evidence, and index directories are owner-only (`0700`);
+- mutable runtime metadata and canonical Markdown are owner-only read/write
+  (`0600`);
+- immutable evidence raw snapshots and metadata are owner-only read (`0400`);
+- derived SQLite indexes and dirty markers are owner-only read/write (`0600`).
+
+Fresh outputs and normal mutation paths normalize these modes without changing
+canonical claim or evidence content semantics.
+
 ## 5. Claim Model
 
 A trusted claim is an OKF-style Markdown document with:

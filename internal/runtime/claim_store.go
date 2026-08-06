@@ -58,6 +58,11 @@ func (store ClaimStore) WriteDraft(workspace string, claim Claim) (Claim, error)
 		if existing.Status != ClaimStatusDraft {
 			return Claim{}, fmt.Errorf("claim %s is %s and cannot be overwritten in place", claim.ID, existing.Status)
 		}
+		claim.Path = existing.Path
+		path, err = store.claimFilePath(workspace, claim)
+		if err != nil {
+			return Claim{}, err
+		}
 	} else if !os.IsNotExist(err) {
 		return Claim{}, err
 	}
@@ -221,21 +226,58 @@ func (store ClaimStore) Read(workspace string, id string) (Claim, error) {
 	if !claimIDPattern.MatchString(id) {
 		return Claim{}, fmt.Errorf("claim id must match clm_<32 lowercase hex chars>")
 	}
-	for _, tier := range WikiTiers {
-		relative := filepath.ToSlash(filepath.Join("wiki", tier, id+".md"))
-		path, err := ResolveWorkspacePath(store.Paths, workspace, relative)
-		if err != nil {
-			return Claim{}, err
-		}
-		contents, err := os.ReadFile(path)
-		if err == nil {
-			return ParseClaimMarkdown(tier, filepath.ToSlash(filepath.Join(tier, id+".md")), contents)
-		}
-		if !os.IsNotExist(err) {
-			return Claim{}, err
-		}
+	workspaceRoot, err := ValidateWorkspace(store.Paths, workspace)
+	if err != nil {
+		return Claim{}, err
 	}
-	return Claim{}, os.ErrNotExist
+	wikiRoot, err := ResolveWorkspacePath(store.Paths, workspace, "wiki")
+	if err != nil {
+		return Claim{}, err
+	}
+
+	var matches []Claim
+	err = filepath.WalkDir(wikiRoot, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || entry.Name() != id+".md" {
+			return nil
+		}
+		workspaceRel, err := filepath.Rel(workspaceRoot, path)
+		if err != nil {
+			return err
+		}
+		safePath, err := ResolveWorkspacePath(store.Paths, workspace, filepath.ToSlash(workspaceRel))
+		if err != nil {
+			return err
+		}
+		contents, err := os.ReadFile(safePath)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(wikiRoot, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		tier := strings.Split(rel, "/")[0]
+		claim, err := ParseClaimMarkdown(tier, rel, contents)
+		if err != nil {
+			return err
+		}
+		matches = append(matches, claim)
+		return nil
+	})
+	if err != nil {
+		return Claim{}, err
+	}
+	if len(matches) == 0 {
+		return Claim{}, os.ErrNotExist
+	}
+	if len(matches) > 1 {
+		return Claim{}, fmt.Errorf("claim %s has multiple canonical documents", id)
+	}
+	return matches[0], nil
 }
 
 func (store ClaimStore) ScanWorkspace(workspace string) (ClaimScan, error) {
@@ -423,7 +465,7 @@ func writeClaimAtomic(path string, claim Claim) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := ensureDirectoryMode(filepath.Dir(path), runtimeDirectoryMode); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
@@ -432,6 +474,10 @@ func writeClaimAtomic(path string, claim Claim) error {
 	}
 	tmpPath := tmp.Name()
 	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(runtimeMetadataMode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if _, err := tmp.Write(contents); err != nil {
 		_ = tmp.Close()
 		return err
@@ -442,7 +488,7 @@ func writeClaimAtomic(path string, claim Claim) error {
 	if err := os.Rename(tmpPath, path); err != nil {
 		return err
 	}
-	return nil
+	return ensureFileMode(path, runtimeMetadataMode)
 }
 
 func appendUniqueClaimID(ids []string, id string) []string {
@@ -510,6 +556,9 @@ func (store ClaimStore) now() time.Time {
 }
 
 func claimRelPath(claim Claim) string {
+	if claim.Path != "" {
+		return filepath.ToSlash(claim.Path)
+	}
 	return filepath.ToSlash(filepath.Join(claim.Tier, claim.ID+".md"))
 }
 
