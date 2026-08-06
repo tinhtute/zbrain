@@ -304,31 +304,22 @@ func (app App) runMigrate(args []string) error {
 		return err
 	}
 	claimStore := zruntime.ClaimStore{Paths: app.Paths, Now: app.Now}
-	scan, err := claimStore.ScanWorkspace(workspace)
-	if err != nil {
-		return err
-	}
-	needsMigration := false
-	for _, claim := range scan.Claims {
-		if claim.Schema == zruntime.ClaimSchemaVersion {
-			needsMigration = true
-			break
-		}
-	}
-	if needsMigration {
-		if err := (zruntime.IndexStore{Paths: app.Paths}).MarkDirty(workspace); err != nil {
-			return err
-		}
-	}
 	summary, err := claimStore.MigrateOKF(workspace)
 	if err != nil {
 		return err
 	}
+	indexFresh := true
+	indexFreshError := ""
+	if err := (zruntime.IndexStore{Paths: app.Paths}).CheckFresh(workspace); err != nil {
+		indexFresh = false
+		indexFreshError = err.Error()
+	}
 	return writeJSON(app.Stdout, struct {
-		SchemaVersion int  `json:"schema_version"`
-		IndexFresh    bool `json:"index_fresh"`
+		SchemaVersion   int    `json:"schema_version"`
+		IndexFresh      bool   `json:"index_fresh"`
+		IndexFreshError string `json:"index_fresh_error,omitempty"`
 		zruntime.ClaimMigrationSummary
-	}{SchemaVersion: 1, IndexFresh: summary.Migrated == 0, ClaimMigrationSummary: summary})
+	}{SchemaVersion: 1, IndexFresh: indexFresh, IndexFreshError: indexFreshError, ClaimMigrationSummary: summary})
 }
 
 func (app App) writeClaimMutation(workspace string, claim zruntime.Claim) error {

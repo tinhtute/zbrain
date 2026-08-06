@@ -235,12 +235,13 @@ func TestRunMigrateOKFConvertsLegacyClaim(t *testing.T) {
 		t.Fatalf("Run(migrate okf) error = %v", err)
 	}
 	var summary struct {
-		SchemaVersion int  `json:"schema_version"`
-		Migrated      int  `json:"migrated"`
-		IndexFresh    bool `json:"index_fresh"`
+		SchemaVersion      int  `json:"schema_version"`
+		Migrated           int  `json:"migrated"`
+		IndexFresh         bool `json:"index_fresh"`
+		ReapprovalRequired int  `json:"reapproval_required"`
 	}
 	decodeJSON(t, stdout(app), &summary)
-	if summary.SchemaVersion != 1 || summary.Migrated != 1 || summary.IndexFresh {
+	if summary.SchemaVersion != 1 || summary.Migrated != 1 || summary.IndexFresh || summary.ReapprovalRequired != 0 {
 		t.Fatalf("migrate summary = %#v", summary)
 	}
 	migrated, err := os.ReadFile(claimPath)
@@ -260,17 +261,21 @@ func TestRunMigrateOKFNoopLeavesIndexFresh(t *testing.T) {
 	if err := app.Run([]string{"workspace", "create", "research"}); err != nil {
 		t.Fatalf("Run(workspace create) error = %v", err)
 	}
+	if err := app.Run([]string{"reindex"}); err != nil {
+		t.Fatalf("Run(reindex before migrate no-op) error = %v", err)
+	}
 	app.Stdout = &bytes.Buffer{}
 	if err := app.Run([]string{"migrate", "okf"}); err != nil {
 		t.Fatalf("Run(migrate okf no-op) error = %v", err)
 	}
 	var summary struct {
-		SchemaVersion int  `json:"schema_version"`
-		Migrated      int  `json:"migrated"`
-		IndexFresh    bool `json:"index_fresh"`
+		SchemaVersion   int    `json:"schema_version"`
+		Migrated        int    `json:"migrated"`
+		IndexFresh      bool   `json:"index_fresh"`
+		IndexFreshError string `json:"index_fresh_error"`
 	}
 	decodeJSON(t, stdout(app), &summary)
-	if summary.SchemaVersion != 1 || summary.Migrated != 0 || !summary.IndexFresh {
+	if summary.SchemaVersion != 1 || summary.Migrated != 0 || !summary.IndexFresh || summary.IndexFreshError != "" {
 		t.Fatalf("migrate no-op summary = %#v", summary)
 	}
 	dirtyPath, err := (zruntime.IndexStore{Paths: app.Paths}).DirtyPath("research")
@@ -279,6 +284,56 @@ func TestRunMigrateOKFNoopLeavesIndexFresh(t *testing.T) {
 	}
 	if _, err := os.Stat(dirtyPath); !os.IsNotExist(err) {
 		t.Fatalf("no-op migration created dirty marker: err = %v", err)
+	}
+}
+
+func TestMigrateOKFFreshnessReportsUnknownWithoutIndex(t *testing.T) {
+	app, _ := testApp(t)
+	if err := app.Run([]string{"setup"}); err != nil {
+		t.Fatalf("Run(setup) error = %v", err)
+	}
+	if err := app.Run([]string{"workspace", "create", "research"}); err != nil {
+		t.Fatalf("Run(workspace create) error = %v", err)
+	}
+	app.Stdout = &bytes.Buffer{}
+	if err := app.Run([]string{"migrate", "okf"}); err != nil {
+		t.Fatalf("Run(migrate okf without index) error = %v", err)
+	}
+	var summary struct {
+		IndexFresh      bool   `json:"index_fresh"`
+		IndexFreshError string `json:"index_fresh_error"`
+	}
+	decodeJSON(t, stdout(app), &summary)
+	if summary.IndexFresh || !strings.Contains(summary.IndexFreshError, "does not exist") {
+		t.Fatalf("migrate freshness summary = %#v, want explicit unknown result", summary)
+	}
+}
+
+func TestMigrateOKFFreshnessReportsDirtyIndex(t *testing.T) {
+	app, _ := testApp(t)
+	if err := app.Run([]string{"setup"}); err != nil {
+		t.Fatalf("Run(setup) error = %v", err)
+	}
+	if err := app.Run([]string{"workspace", "create", "research"}); err != nil {
+		t.Fatalf("Run(workspace create) error = %v", err)
+	}
+	if err := app.Run([]string{"reindex"}); err != nil {
+		t.Fatalf("Run(reindex) error = %v", err)
+	}
+	if err := (zruntime.IndexStore{Paths: app.Paths}).MarkDirty("research"); err != nil {
+		t.Fatalf("MarkDirty() error = %v", err)
+	}
+	app.Stdout = &bytes.Buffer{}
+	if err := app.Run([]string{"migrate", "okf"}); err != nil {
+		t.Fatalf("Run(migrate okf with dirty index) error = %v", err)
+	}
+	var summary struct {
+		IndexFresh      bool   `json:"index_fresh"`
+		IndexFreshError string `json:"index_fresh_error"`
+	}
+	decodeJSON(t, stdout(app), &summary)
+	if summary.IndexFresh || !strings.Contains(summary.IndexFreshError, "dirty") {
+		t.Fatalf("migrate freshness summary = %#v, want dirty index result", summary)
 	}
 }
 

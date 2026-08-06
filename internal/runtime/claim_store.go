@@ -28,10 +28,12 @@ type InvalidClaim struct {
 }
 
 type ClaimMigrationSummary struct {
-	Workspace string `json:"workspace"`
-	Migrated  int    `json:"migrated"`
-	Skipped   int    `json:"skipped"`
-	Invalid   int    `json:"invalid"`
+	Workspace            string   `json:"workspace"`
+	Migrated             int      `json:"migrated"`
+	Skipped              int      `json:"skipped"`
+	Invalid              int      `json:"invalid"`
+	ReapprovalRequired   int      `json:"reapproval_required"`
+	ReapprovalCandidates []string `json:"reapproval_candidates,omitempty"`
 }
 
 func (store ClaimStore) WriteDraft(workspace string, claim Claim) (Claim, error) {
@@ -318,7 +320,7 @@ func (store ClaimStore) MigrateOKF(workspace string) (ClaimMigrationSummary, err
 	if err := RecoverPendingTransitionForMutation(store.Paths, workspace); err != nil {
 		return ClaimMigrationSummary{}, err
 	}
-	scan, err := store.ScanWorkspace(workspace)
+	scan, err := store.scanWorkspace(workspace, false)
 	if err != nil {
 		return ClaimMigrationSummary{}, err
 	}
@@ -326,11 +328,19 @@ func (store ClaimStore) MigrateOKF(workspace string) (ClaimMigrationSummary, err
 	migrated := make([]Claim, 0)
 	for _, claim := range scan.Claims {
 		if claim.Schema != ClaimSchemaVersion {
+			if claim.Status == ClaimStatusApproved {
+				if err := VerifyClaimDigest(claim); err != nil {
+					summary.Invalid++
+				}
+			}
 			summary.Skipped++
 			continue
 		}
-		claim.Schema = ""
-		claim.Type = OKFClaimType
+		claim, requiresReapproval := migrateLegacyClaim(claim)
+		if requiresReapproval {
+			summary.ReapprovalRequired++
+			summary.ReapprovalCandidates = append(summary.ReapprovalCandidates, claim.ID)
+		}
 		migrated = append(migrated, claim)
 	}
 	if len(migrated) == 0 {
@@ -346,6 +356,22 @@ func (store ClaimStore) MigrateOKF(workspace string) (ClaimMigrationSummary, err
 		summary.Migrated++
 	}
 	return summary, nil
+}
+
+func migrateLegacyClaim(claim Claim) (Claim, bool) {
+	claim.Schema = ""
+	claim.Type = OKFClaimType
+	if claim.Status != ClaimStatusApproved {
+		return claim, false
+	}
+	if err := VerifyClaimDigest(claim); err == nil {
+		return claim, false
+	}
+	claim.Status = ClaimStatusDraft
+	claim.VerifiedAt = ""
+	claim.VerifiedBy = ""
+	claim.VerifiedDigest = ""
+	return claim, true
 }
 
 func (store ClaimStore) claimPath(workspace string, claim Claim) (string, error) {

@@ -587,7 +587,7 @@ func TestClaimStoreMigrateOKFConvertsLegacyClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateOKF() error = %v", err)
 	}
-	if summary.Migrated != 1 || summary.Invalid != 0 {
+	if summary.Migrated != 1 || summary.Invalid != 0 || summary.ReapprovalRequired != 0 {
 		t.Fatalf("summary = %#v", summary)
 	}
 	contents, err := os.ReadFile(claimPath)
@@ -596,6 +596,85 @@ func TestClaimStoreMigrateOKFConvertsLegacyClaim(t *testing.T) {
 	}
 	if strings.Contains(string(contents), "schema: zbrain.claim/v1") || !strings.Contains(string(contents), "type: zbrain.claim") || !strings.Contains(string(contents), "profile: zbrain.trusted-memory/v1") {
 		t.Fatalf("legacy claim was not migrated to OKF:\n%s", contents)
+	}
+}
+
+func TestLegacyMigrationRequiresExplicitReapproval(t *testing.T) {
+	paths, _ := claimStoreTestPaths(t)
+	id := "clm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	claimPath := filepath.Join(paths.WorkspacesDir, "research", "wiki", "projects", id+".md")
+	legacy := []byte("---\nschema: zbrain.claim/v1\nid: " + id + "\nstatus: approved\ntitle: Legacy Approved\nbasis: owner\ncreated_at: 2026-07-30T09:00:00Z\ncreated_by: owner\n---\n\nLegacy approved body\n")
+	if err := os.WriteFile(claimPath, legacy, 0o644); err != nil {
+		t.Fatalf("WriteFile(legacy claim) error = %v", err)
+	}
+
+	store := ClaimStore{Paths: paths, Now: fixedClaimStoreNow}
+	summary, err := store.MigrateOKF("research")
+	if err != nil {
+		t.Fatalf("MigrateOKF() error = %v", err)
+	}
+	if summary.Migrated != 1 || summary.Invalid != 0 || summary.ReapprovalRequired != 1 || len(summary.ReapprovalCandidates) != 1 || summary.ReapprovalCandidates[0] != id {
+		t.Fatalf("summary = %#v", summary)
+	}
+	migrated, err := store.Read("research", id)
+	if err != nil {
+		t.Fatalf("Read(migrated) error = %v", err)
+	}
+	if migrated.Status != ClaimStatusDraft || migrated.ID != id || migrated.Body != "\nLegacy approved body\n" || migrated.VerifiedAt != "" || migrated.VerifiedBy != "" || migrated.VerifiedDigest != "" {
+		t.Fatalf("migrated claim = %#v, want explicit draft reapproval candidate", migrated)
+	}
+	if err := VerifyClaimDigest(migrated); err != nil {
+		t.Fatalf("VerifyClaimDigest(migrated draft) error = %v", err)
+	}
+
+	approved, err := store.Approve("research", id)
+	if err != nil {
+		t.Fatalf("Approve(migrated) error = %v", err)
+	}
+	if approved.Status != ClaimStatusApproved || approved.VerifiedDigest == "" {
+		t.Fatalf("approved migrated claim = %#v", approved)
+	}
+	if err := VerifyClaimDigest(approved); err != nil {
+		t.Fatalf("VerifyClaimDigest(approved migrated claim) error = %v", err)
+	}
+}
+
+func TestLegacyMigrationPreservesApprovedClaimWithValidOKFDigest(t *testing.T) {
+	paths, _ := claimStoreTestPaths(t)
+	id := "clm_cccccccccccccccccccccccccccccccc"
+	verifiedAt := fixedClaimStoreNow().Format(time.RFC3339)
+	claim := validStoreClaim(id, ClaimBasisOwner)
+	claim.Body = "\nStore body\n"
+	claim.Status = ClaimStatusApproved
+	claim.VerifiedAt = verifiedAt
+	claim.VerifiedBy = "owner"
+	digest, err := ClaimVerificationDigest(claim)
+	if err != nil {
+		t.Fatalf("ClaimVerificationDigest() error = %v", err)
+	}
+	legacy := []byte("---\nschema: zbrain.claim/v1\nid: " + id + "\nstatus: approved\ntitle: Store claim\nbasis: owner\ncreated_at: 2026-07-30T09:00:00Z\ncreated_by: owner\nverified:\n  at: " + verifiedAt + "\n  by: owner\n  digest: " + digest + "\n---\n\nStore body\n")
+	claimPath := filepath.Join(paths.WorkspacesDir, "research", "wiki", "projects", id+".md")
+	if err := os.WriteFile(claimPath, legacy, 0o644); err != nil {
+		t.Fatalf("WriteFile(legacy claim) error = %v", err)
+	}
+
+	store := ClaimStore{Paths: paths, Now: fixedClaimStoreNow}
+	summary, err := store.MigrateOKF("research")
+	if err != nil {
+		t.Fatalf("MigrateOKF() error = %v", err)
+	}
+	if summary.Migrated != 1 || summary.Invalid != 0 || summary.ReapprovalRequired != 0 {
+		t.Fatalf("summary = %#v", summary)
+	}
+	migrated, err := store.Read("research", id)
+	if err != nil {
+		t.Fatalf("Read(migrated) error = %v", err)
+	}
+	if migrated.Status != ClaimStatusApproved || migrated.VerifiedDigest != digest {
+		t.Fatalf("migrated approved claim = %#v, want preserved valid OKF attestation", migrated)
+	}
+	if err := VerifyClaimDigest(migrated); err != nil {
+		t.Fatalf("VerifyClaimDigest(migrated) error = %v", err)
 	}
 }
 
