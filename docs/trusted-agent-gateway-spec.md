@@ -1,6 +1,6 @@
 # zbrain Trusted Agent Gateway Spec
 
-**Status:** proposed implementation spec · **Created:** 2026-08-13 ·
+**Status:** shipped implementation contract · **Created:** 2026-08-13 ·
 **Authority:** amended `trusted-memory-spec.md` and the owner-approved
 `references/zbrain-knowledge-architecture-brainstorm.md`
 
@@ -12,6 +12,11 @@ only trust inputs. Agents can capture evidence, create drafts, ask trusted
 memory, inspect health, and request a lifecycle challenge. Only a local owner
 ceremony can grant approve, supersede, or revoke.
 
+The delivered command surface includes `zbrain mcp serve`,
+`zbrain approval show <challenge-id>`, `zbrain approval grant <challenge-id>`,
+and `zbrain view`. The gateway is local stdio, the approval ceremony is local
+TTY input, and the viewer is local loopback; none is a remote service.
+
 ## Non-negotiable invariants
 
 - No LLM, completion, provider SDK, API key, network fetch, remote bind, or
@@ -22,8 +27,9 @@ ceremony can grant approve, supersede, or revoke.
 - Canonical mutations dirty the derived index and never auto-reindex.
 - Challenge action digests bind workspace, operation, claim ID, canonical draft
   digest, superseded IDs, prior verification digest, and revoke reason.
-- Challenge lifetime is 15 minutes; grant token lifetime is 5 minutes and
-  atomically one-time consumed. Only token SHA-256 is persisted.
+- Challenge lifetime is 15 minutes from `prepare`; each grant token has a
+  separate 5-minute lifetime from `approval grant` and is atomically one-time
+  consumed. Only token SHA-256 is persisted.
 
 ## MCP surface
 
@@ -43,6 +49,11 @@ Resources are read-only:
 - `zbrain://workspace/{workspace}/claim/{id}`
 - `zbrain://workspace/{workspace}/evidence/{id}`
 
+`memory_reindex` and `memory_ask` accept an explicit `embedding: true` opt-in;
+the default is `false`. The opt-in uses the local loopback embedding sidecar
+and merges vector and lexical retrieval. A missing or empty sidecar falls back
+to lexical retrieval, with no network call and no change to trust validation.
+
 The MCP layer maps domain failures to `isError`, invalid parameters to
 `-32602`, and genuine server failures to `-32603`. It does not expose grant,
 approval UI, or mutation HTTP endpoints.
@@ -53,8 +64,16 @@ approval UI, or mutation HTTP endpoints.
 action digest. The owner runs `zbrain approval show <challenge-id>` and
 `zbrain approval grant <challenge-id>`, confirms a digest suffix in an
 interactive TTY, and gives the one-time token to the agent. `apply` validates
-the challenge, token hash, expiry, workspace, and current canonical draft under
-the workspace lock before consuming the token and applying the transition.
+the challenge, token hash, both expiries, workspace, action digest, and current
+canonical draft under the workspace lock before consuming the token and applying
+the transition.
+
+The challenge expires 15 minutes after `prepare`; the token issued by `grant`
+expires independently after 5 minutes. A consumed token cannot be replayed.
+Expired challenges or tokens, a different workspace/operation/claim, a changed
+canonical draft or bound digest, and any stale state fail closed before a
+transition is applied. The caller must prepare a new challenge after such a
+failure.
 
 The existing CLI approval path remains compatible and does not require an MCP
 challenge. MCP lifecycle writes record `verified.by: owner:mcp` plus transition
@@ -75,11 +94,21 @@ pending approvals, embedding coverage, and exact recovery action. `doctor` is
 read-only, returns exit 0 for healthy, 2 for domain findings, and 1 for usage or
 internal failures; embedding probes require an explicit flag.
 
-`view` binds only loopback, serves embedded HTML/CSS/JS, escapes Markdown and raw
-evidence, sends strict CSP and `nosniff`, has no CORS, and returns 405 for every
-mutation method. It uses the same runtime services as CLI/MCP.
+CLI retrieval remains lexical by default. `zbrain ask --embed` is an explicit
+opt-in to local hybrid retrieval; `zbrain reindex --embed` builds its local
+sidecar. The MCP `embedding: true` fields provide the same opt-in. Missing or
+empty vectors always fall back to lexical retrieval.
 
-## Milestone order
+`view` binds only loopback (`127.0.0.1`), serves embedded HTML/CSS/JS, escapes
+Markdown and raw evidence, sends the strict CSP
+`default-src 'self'; script-src 'none'; object-src 'none'` and
+`X-Content-Type-Options: nosniff`, has no CORS headers, and returns 405 for
+`POST`, `PUT`, `PATCH`, and `DELETE` (and every other mutation method). It uses
+the same runtime services as CLI/MCP and exposes no mutation endpoint.
+
+## Delivered implementation order
+
+The shipped implementation landed in this order:
 
 1. diagnostics and span validation;
 2. stdio MCP gateway;
@@ -87,6 +116,7 @@ mutation method. It uses the same runtime services as CLI/MCP.
 4. optional hybrid retrieval;
 5. read-only viewer.
 
-Each milestone must pass `go test ./...`, `go vet ./...`, `go test -race
-./internal/runtime ./internal/cli`, `make build`, `make smoke`, `git diff
---check`, and `CGO_ENABLED=0 go build ./cmd/zbrain`.
+The release gate for every surface is `go test ./...`, `go vet ./...`,
+`go test -race ./internal/runtime ./internal/cli ./internal/view ./internal/mcp`,
+`make build`, `make smoke`, `git diff --check`, and
+`CGO_ENABLED=0 go build ./cmd/zbrain`.
