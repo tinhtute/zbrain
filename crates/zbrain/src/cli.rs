@@ -724,7 +724,7 @@ impl App {
     fn run_claim(&mut self, args: &[String]) -> Result<(), CliError> {
         if args.is_empty() {
             return Err(CliError::usage(
-                "claim requires a subcommand: draft, approve, resign, supersede, or revoke",
+                "claim requires a subcommand: draft, list, approve, resign, supersede, or revoke",
             ));
         }
         if help_requested(args) {
@@ -736,6 +736,7 @@ impl App {
         }
         match args[0].as_str() {
             "draft" => self.run_claim_draft(&args[1..]),
+            "list" => self.run_claim_list(&args[1..]),
             "approve" => self.run_claim_approve(&args[1..]),
             "resign" => self.run_claim_resign(&args[1..]),
             "supersede" => self.run_claim_supersede(&args[1..]),
@@ -744,6 +745,87 @@ impl App {
                 "unknown claim subcommand: {other}"
             ))),
         }
+    }
+
+    /// Read-only listing of every claim in the workspace, one per line. It is
+    /// a trust surface, so claims come from the verified scan `status` uses: an
+    /// approved claim that passes verification prints the three-column shape,
+    /// and every other claim carries a fourth column naming why it is not
+    /// trusted-approved. A rejected claim is listed, never dropped: hiding a
+    /// tampered file would hide it from the one person who can repair it.
+    fn run_claim_list(&mut self, args: &[String]) -> Result<(), CliError> {
+        if help_requested(args) {
+            self.print_claim_list_help();
+            return Ok(());
+        }
+        let parsed = parse_flags(args, &["workspace"])?;
+        if !parsed.rest.is_empty() {
+            return Err(CliError::usage(
+                "usage: zbrain claim list [--workspace <name>]",
+            ));
+        }
+        let workspace = self.resolve_workspace(parsed.single("workspace"))?;
+        let store = ClaimStore::new(self.paths.clone());
+        let scan = store
+            .scan_workspace_trusted(&workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        // Only a rejected claim needs the unverified read: the verified scan
+        // records path + error but not id, tier, or title, and a rejected path
+        // is either a duplicate canonical id (both copies are missing from
+        // every scan result) or a document that did not parse. A trusted line
+        // never takes any field from here.
+        let unverified = if scan.invalid.is_empty() {
+            Vec::new()
+        } else {
+            store
+                .scan_workspace_inner(&workspace, false)
+                .map_err(|err| CliError::failure(err.to_string()))?
+                .claims
+        };
+        let mut rows: Vec<(String, String)> =
+            Vec::with_capacity(scan.claims.len() + scan.invalid.len());
+        for claim in &scan.claims {
+            let mark = if claim.status == claims::CLAIM_STATUS_APPROVED {
+                None
+            } else {
+                Some(claim.status.as_str())
+            };
+            rows.push((
+                claim.path.clone(),
+                claim_list_line(&claim.id, &claim.tier, &claim.title, mark),
+            ));
+        }
+        for invalid in &scan.invalid {
+            let recovered = unverified
+                .iter()
+                .find(|claim| claim.path == invalid.path)
+                .cloned()
+                .or_else(|| store.read_unverified_path(&workspace, &invalid.path));
+            let line = match recovered {
+                Some(claim) => claim_list_line(
+                    &claim.id,
+                    &claim.tier,
+                    &claim.title,
+                    Some(CLAIM_LIST_UNTRUSTED),
+                ),
+                None => claim_list_line(
+                    CLAIM_LIST_MISSING_ID,
+                    claim_list_tier(&invalid.path),
+                    &invalid.path,
+                    Some(CLAIM_LIST_UNTRUSTED),
+                ),
+            };
+            rows.push((invalid.path.clone(), line));
+        }
+        // The scan already walks in path order; sorting keeps the contract
+        // independent of how the two sets are merged.
+        rows.sort_by(|left, right| left.0.cmp(&right.0));
+        for (_, line) in rows {
+            self.stdout
+                .write_all(line.as_bytes())
+                .map_err(|err| CliError::failure(err.to_string()))?;
+        }
+        Ok(())
     }
 
     fn run_claim_draft(&mut self, args: &[String]) -> Result<(), CliError> {
@@ -1502,6 +1584,45 @@ pub fn new_app(paths: Paths) -> App {
     }
 }
 
+/// Fourth column for a claim the verified read rejected.
+const CLAIM_LIST_UNTRUSTED: &str = "untrusted";
+
+/// First column for a rejected claim whose document did not parse, so no id is
+/// recoverable. The path follows in the title column to keep the line useful.
+const CLAIM_LIST_MISSING_ID: &str = "-";
+
+/// One `claim list` line: `id<TAB>tier<TAB>title`, plus `mark` as a fourth
+/// column for every claim that is not a verified-approved claim.
+fn claim_list_line(id: &str, tier: &str, title: &str, mark: Option<&str>) -> String {
+    let tier = claim_list_field(tier);
+    let title = claim_list_field(title);
+    match mark {
+        Some(mark) => format!("{id}\t{tier}\t{title}\t{mark}\n"),
+        None => format!("{id}\t{tier}\t{title}\n"),
+    }
+}
+
+/// Every `claim list` field is free-form somewhere (a title comes from claim
+/// frontmatter, the placeholder tier and path come from the filesystem), so a
+/// tab or newline in one would break the one-line, tab-separated contract.
+/// Replace those (and `\r`) with a space instead of quoting, so
+/// `awk -F'\t' 'NF==3'` stays exact.
+fn claim_list_field(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| match character {
+            '\t' | '\n' | '\r' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+/// Tier of a claim from its wiki-relative path: the first component, or the
+/// whole path when it has no directory component.
+fn claim_list_tier(path: &str) -> &str {
+    path.split('/').next().unwrap_or_default()
+}
+
 fn drift_status_str(status: crate::evidence::EvidenceDriftStatus) -> &'static str {
     match status {
         crate::evidence::EvidenceDriftStatus::Unchanged => "unchanged",
@@ -1528,6 +1649,7 @@ impl App {
              \x20 evidence add --file <path> --origin <uri-or-path> [--media-type <type>] [--workspace <name>]\n\
              \x20 evidence check [--workspace <name>]\n\
              \x20 claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n\
+             \x20 claim list [--workspace <name>]\n\
              \x20 claim approve <id> [--workspace <name>]\n\
              \x20 claim resign [--workspace <name>] [--exclude <id>]...\n\
              \x20 claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n\
@@ -1607,7 +1729,14 @@ impl App {
     fn print_claim_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage:\n  zbrain claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n  zbrain claim approve <id> [--workspace <name>]\n  zbrain claim resign [--workspace <name>] [--exclude <id>]...\n  zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n  zbrain claim revoke <id> --reason <text> [--workspace <name>]\n\nManage the four-state OKF claim lifecycle.\n"
+            "Usage:\n  zbrain claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n  zbrain claim list [--workspace <name>]\n  zbrain claim approve <id> [--workspace <name>]\n  zbrain claim resign [--workspace <name>] [--exclude <id>]...\n  zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n  zbrain claim revoke <id> --reason <text> [--workspace <name>]\n\nManage the four-state OKF claim lifecycle.\n"
+        );
+    }
+
+    fn print_claim_list_help(&mut self) {
+        let _ = write!(
+            self.stdout,
+            "Usage: zbrain claim list [--workspace <name>]\n\nList every claim in the workspace, one per line, as id, tier, and title. A\nfourth column marks a claim that is draft, superseded, revoked, or untrusted\n(a claim the verified read rejected).\n\nOptions:\n  --workspace <name>       Target workspace; defaults to the current workspace\n"
         );
     }
 
@@ -2231,6 +2360,40 @@ mod tests {
         assert_eq!(parsed["schema_version"], 2);
         assert_eq!(parsed["catalog"].as_array().unwrap().len(), 1);
         assert_eq!(parsed["catalog"][0]["id"], serde_json::json!(id));
+    }
+
+    #[test]
+    fn claim_list_line_keeps_one_tab_field_line_per_claim() {
+        let id = "clm_0123456789abcdef0123456789abcdef";
+        // A verified-approved claim keeps the exact three-column shape.
+        assert_eq!(
+            claim_list_line(id, "projects", "Control claim", None),
+            format!("{id}\tprojects\tControl claim\n")
+        );
+        // Every other claim adds the mark as a fourth column.
+        assert_eq!(
+            claim_list_line(id, "decisions", "Draft claim", Some("draft")),
+            format!("{id}\tdecisions\tDraft claim\tdraft\n")
+        );
+        // A tab or newline inside the free-form title would break the
+        // one-line contract, so it becomes a space.
+        assert_eq!(
+            claim_list_line(id, "projects", "Two\tparts\nhere\r", Some("untrusted")),
+            format!("{id}\tprojects\tTwo parts here \tuntrusted\n")
+        );
+        // The placeholder tier comes from a filesystem path, so it is
+        // sanitised the same way.
+        assert_eq!(
+            claim_list_line(
+                CLAIM_LIST_MISSING_ID,
+                "we\tird",
+                "stray.md",
+                Some("untrusted")
+            ),
+            "-\twe ird\tstray.md\tuntrusted\n"
+        );
+        assert_eq!(claim_list_tier("projects/clm_x.md"), "projects");
+        assert_eq!(claim_list_tier("stray.md"), "stray.md");
     }
 
     #[test]

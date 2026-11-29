@@ -1927,6 +1927,20 @@ impl ClaimStore {
         }
     }
 
+    /// Best-effort parse of the claim document at a wiki-relative path, with
+    /// no verification: never use the result to decide trust. `claim list`
+    /// uses it to recover id, tier, and title for a file the verified scan
+    /// rejected but cannot name, because a rejected path is either a duplicate
+    /// canonical id (both copies are excluded from every scan result) or a
+    /// document that did not parse (so no scan result carries it).
+    pub(crate) fn read_unverified_path(&self, workspace: &str, relative: &str) -> Option<Claim> {
+        let tier = relative.split('/').next().unwrap_or_default();
+        let path =
+            resolve_workspace_path(&self.paths, workspace, &format!("wiki/{relative}")).ok()?;
+        let contents = std::fs::read(path).ok()?;
+        parse_claim_markdown(tier, relative, &contents).ok()
+    }
+
     pub(crate) fn scan_workspace_inner(
         &self,
         workspace: &str,
