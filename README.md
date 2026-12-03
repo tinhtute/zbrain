@@ -35,8 +35,9 @@ derived cache that can be discarded and rebuilt.
 
 ![zbrain architecture overview](docs/diagrams/architecture-overview.png)
 
-*Architecture overview: CLI, runtime packages, canonical inputs, embedded
-assets, disposable index, and JSON outputs.*
+*Architecture overview: the CLI and MCP gateway surfaces, the runtime's write
+and read paths, and what lives on disk (owner key, canonical workspace,
+disposable index). Source: `docs/diagrams/architecture-overview.tldraw`.*
 
 ![zbrain trust and data flow](docs/diagrams/trust-data-flow.png)
 
