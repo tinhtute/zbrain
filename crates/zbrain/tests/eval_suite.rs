@@ -1675,6 +1675,7 @@ fn eval_golden_outcome() {
 
     let (dir, paths) = build_golden_corpus(&fixture);
     let mut failures = Vec::new();
+    let mut baseline_rows = Vec::new();
     for row in rows {
         let row_id = golden_str(row, "id");
         let query = golden_str(row, "query");
@@ -1693,6 +1694,7 @@ fn eval_golden_outcome() {
             conflicts: want_conflicts,
             promotion_candidates: golden_strings(&row["promotion_candidates"]),
         };
+        let mut observed = None;
         for layer in ["lib:trusted_query", "cli:zbrain ask", "mcp:memory_ask"] {
             let got = golden_outcome(layer, row_id, &golden_ask(layer, &paths, query, as_of));
             if got != want {
@@ -1700,7 +1702,12 @@ fn eval_golden_outcome() {
                     "{layer} {row_id} ({query:?} as_of={as_of:?}):\n  want {want:?}\n  got  {got:?}"
                 ));
             }
+            match &observed {
+                None => observed = Some(got),
+                Some(first) => assert_eq!(first, &got, "{layer} {row_id}: layers disagree"),
+            }
         }
+        baseline_rows.push(golden_baseline_row(row, &observed.unwrap()));
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
@@ -1709,4 +1716,108 @@ fn eval_golden_outcome() {
         failures.len(),
         failures.join("\n")
     );
+
+    // Exact per-query baseline (plan R2/T3). Regenerate only on purpose with
+    // ZBRAIN_GOLDEN_UPDATE=1; a normal run never writes it.
+    let current = golden_baseline_text(baseline_rows);
+    let baseline_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/proofs/eval-golden-baseline.json");
+    if std::env::var("ZBRAIN_GOLDEN_UPDATE").as_deref() == Ok("1") {
+        std::fs::write(&baseline_path, &current).unwrap();
+        return;
+    }
+    let committed = std::fs::read_to_string(&baseline_path).unwrap_or_else(|err| {
+        panic!(
+            "read {}: {err}; regenerate with ZBRAIN_GOLDEN_UPDATE=1",
+            baseline_path.display()
+        )
+    });
+    if committed != current {
+        panic!(
+            "golden baseline drift in docs/proofs/eval-golden-baseline.json; if the change is intended, regenerate with ZBRAIN_GOLDEN_UPDATE=1 and record why in the plan's Progress\n{}",
+            golden_baseline_diff(&committed, &current)
+        );
+    }
+}
+
+const GOLDEN_BASELINE_SCHEMA: &str = "zbrain.eval-golden-baseline/v1";
+
+/// One baseline row: the observed outcome with each trusted claim's 1-based
+/// rank, plus the looks-wrong reason and any clock dependency so a later fix
+/// shows up as an intended diff.
+fn golden_baseline_row(row: &serde_json::Value, outcome: &GoldenOutcome) -> serde_json::Value {
+    let row_id = golden_str(row, "id");
+    let mut value = serde_json::json!({
+        "id": row_id,
+        "query": golden_str(row, "query"),
+        "status": outcome.status,
+        "claims": outcome
+            .claims
+            .iter()
+            .enumerate()
+            .map(|(index, id)| serde_json::json!({"id": id, "rank": index + 1}))
+            .collect::<Vec<_>>(),
+        "conflicts": outcome.conflicts,
+        "promotion_candidates": outcome.promotion_candidates,
+    });
+    if let Some(as_of) = row["as_of"].as_str() {
+        value["as_of"] = serde_json::json!(as_of);
+    }
+    if let Some((_, reason)) = GOLDEN_LOOKS_WRONG.iter().find(|(id, _)| *id == row_id) {
+        value["looks_wrong"] = serde_json::json!(reason);
+    }
+    if let Some(note) = row["clock_dependency"].as_str() {
+        value["clock_dependency"] = serde_json::json!(note);
+    }
+    value
+}
+
+fn golden_baseline_text(rows: Vec<serde_json::Value>) -> String {
+    let document = serde_json::json!({
+        "schema": GOLDEN_BASELINE_SCHEMA,
+        "fixture": "crates/zbrain/tests/fixtures/golden/golden.json",
+        "regenerate": "ZBRAIN_GOLDEN_UPDATE=1 cargo test -p zbrain --test eval_suite eval_golden_outcome",
+        "rows": rows,
+    });
+    serde_json::to_string_pretty(&document).unwrap() + "\n"
+}
+
+/// Per-query diff between the committed and the current baseline, keyed by
+/// row id: changed, removed and added rows each print on their own.
+fn golden_baseline_diff(committed: &str, current: &str) -> String {
+    let rows_by_id = |text: &str| -> Result<Vec<(String, serde_json::Value)>, String> {
+        let document: serde_json::Value =
+            serde_json::from_str(text).map_err(|err| format!("baseline is not JSON: {err}"))?;
+        Ok(document["rows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row["id"].as_str().unwrap_or_default().to_string(), row))
+            .collect())
+    };
+    let current_rows = rows_by_id(current).expect("current baseline is JSON");
+    let committed_rows = match rows_by_id(committed) {
+        Ok(rows) => rows,
+        Err(err) => return err,
+    };
+    let mut lines = Vec::new();
+    for (id, now) in &current_rows {
+        match committed_rows.iter().find(|(other, _)| other == id) {
+            None => lines.push(format!("+ row {id}: {now}")),
+            Some((_, then)) if then != now => lines.push(format!(
+                "~ row {id}:\n    baseline {then}\n    current  {now}"
+            )),
+            Some(_) => {}
+        }
+    }
+    for (id, then) in &committed_rows {
+        if !current_rows.iter().any(|(other, _)| other == id) {
+            lines.push(format!("- row {id}: {then}"));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("rows match; only formatting or header fields differ".to_string());
+    }
+    lines.join("\n")
 }

@@ -426,7 +426,8 @@
       ],
       "query": "certificate expiry reminder",
       "status": "gap",
-      "claims": []
+      "claims": [],
+      "clock_dependency": "trusted_query judges stale_after (2026-10-01T00:00:00Z) against the wall clock (SystemClock in query.rs, no injectable seam), so this row is gap only when the host clock is past that instant"
     },
     {
       "id": "gap-partial-match",
