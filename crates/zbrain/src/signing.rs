@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use getrandom::{rand_core::UnwrapErr, SysRng};
 use sha2::{Digest as ShaDigest, Sha256};
 
 use crate::claims::Claim;
@@ -205,7 +206,7 @@ impl KeyStore {
             }
             signing_key
         } else {
-            generate_signing_key()?
+            SigningKey::generate(&mut UnwrapErr(SysRng))
         };
         let key_id = key_id_for(&signing_key.verifying_key());
         Ok(KeyRecovery {
@@ -324,14 +325,6 @@ impl KeyRecovery {
         });
         write_key_file(&self.dir, KEY_STATE_FILE, &key_state_yaml(&entries))
     }
-}
-
-/// A fresh owner key from a 32-byte seed read from the OS CSPRNG.
-fn generate_signing_key() -> Result<SigningKey, KeyError> {
-    let mut seed = [0u8; SECRET_LEN];
-    crate::transition::getrandom_fill(&mut seed)
-        .map_err(|err| KeyError::new(format!("cannot read OS randomness: {err}")))?;
-    Ok(SigningKey::from_bytes(&seed))
 }
 
 fn signing_key_from_file(path: &Path) -> Result<SigningKey, KeyError> {
@@ -481,7 +474,7 @@ fn plan_key_init(
     now: DateTime<Utc>,
 ) -> Result<KeyInitPlan, KeyError> {
     let dir = check_init_allowed(dir, runtime_dir)?;
-    let signing_key = generate_signing_key()?;
+    let signing_key = SigningKey::generate(&mut UnwrapErr(SysRng));
     let key_id = key_id_for(&signing_key.verifying_key());
     Ok(KeyInitPlan {
         dir,
@@ -1303,7 +1296,7 @@ mod tests {
         KeyStore::init(&fx.paths, now()).unwrap();
         let store = KeyStore::open(&fx.paths).unwrap();
         let mut claim = approved_claim();
-        let other = generate_signing_key().unwrap();
+        let other = SigningKey::generate(&mut UnwrapErr(SysRng));
         let other_id = key_id_for(&other.verifying_key());
         sign_with(&mut claim, &other, &other_id);
         let error = verify_claim_signature(&claim, "research", &store).unwrap_err();
@@ -1509,7 +1502,7 @@ mod tests {
     fn public_key_file_must_match_the_active_entry() {
         let fx = fixture("pubmismatch");
         KeyStore::init(&fx.paths, now()).unwrap();
-        let other = generate_signing_key().unwrap();
+        let other = SigningKey::generate(&mut UnwrapErr(SysRng));
         let public = fx.paths.key_dir.join(PUBLIC_KEY_FILE);
         std::fs::write(
             &public,
