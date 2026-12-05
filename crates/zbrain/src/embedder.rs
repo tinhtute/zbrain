@@ -1,5 +1,4 @@
-//! embedder.rs — port of internal/runtime/embedder.go: the local-only
-//! deterministic loopback token embedder and the SQLite embedding sidecar.
+//! embedder.rs — the local-only deterministic loopback token embedder and the SQLite embedding sidecar.
 //! Pure in-process computation; never contacts a network service.
 
 use std::collections::HashSet;

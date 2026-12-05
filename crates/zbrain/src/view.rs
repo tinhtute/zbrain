@@ -1,11 +1,10 @@
-//! view.rs — port of internal/view/server.go: the loopback read-only viewer
-//! served by `zbrain view`.
+//! view.rs — the loopback read-only viewer served by `zbrain view`.
 //!
 //! std-only HTTP/1.1 over [`std::net::TcpListener`] (one thread per
 //! connection): 127.0.0.1 bind with an ephemeral port, GET/HEAD only, strict
 //! CSP + nosniff on every response, no CORS headers, 405 for anything else.
-//! Page rendering mirrors assets/view/index.html with html/template text
-//! escaping; the /api JSON shapes mirror Go's encoding/json output.
+//! Page rendering mirrors assets/view/index.html with strict HTML text
+//! escaping; the /api endpoints serve JSON (see [`ApiClaim`]).
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -13,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use include_dir::{include_dir, Dir};
+use serde::Serialize;
 
 use crate::claims::ClaimStore;
 use crate::evidence::EvidenceStore;
@@ -199,7 +199,7 @@ fn route_request(raw: &[u8], paths: &Paths, port: u16) -> Vec<u8> {
                 Err(err) => (500, json_error(&err.to_string())),
                 Ok(current) => (
                     200,
-                    format!("{{\"workspace\":{}}}\n", json_string(&current.workspace)).into_bytes(),
+                    api_json(&serde_json::json!({ "workspace": current.workspace })),
                 ),
             };
             let reason = if status == 200 {
@@ -336,7 +336,7 @@ fn http_response(
 }
 
 fn json_error(message: &str) -> Vec<u8> {
-    format!("{{\"error\":{}}}\n", json_string(message)).into_bytes()
+    api_json(&serde_json::json!({ "error": message }))
 }
 
 fn static_response(name: &str, content_type: &str, method: &str) -> Vec<u8> {
@@ -357,7 +357,7 @@ enum ClaimApiError {
     Server(String),
 }
 
-/// Go-compatible HTML text escaping (html.EscapeString): & < > " ' only.
+/// HTML text escaping: & < > " ' only.
 pub fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -370,31 +370,6 @@ pub fn escape_html(input: &str) -> String {
             _ => out.push(ch),
         }
     }
-    out
-}
-
-/// Minimal JSON string quoting matching encoding/json for the characters we
-/// emit, including Go's HTML escaping (`<`, `>`, `&`) and U+2028/2029.
-fn json_string(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 2);
-    out.push('"');
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '<' => out.push_str("\\u003c"),
-            '>' => out.push_str("\\u003e"),
-            '&' => out.push_str("\\u0026"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
-            _ => out.push(ch),
-        }
-    }
-    out.push('"');
     out
 }
 
@@ -511,20 +486,13 @@ fn approved_claims_json(paths: &Paths) -> Result<Vec<u8>, String> {
     let scan = ClaimStore::new(paths.clone())
         .scan_workspace_trusted(&current.workspace)
         .map_err(|err| err.to_string())?;
-    let mut out = String::from("[");
-    let mut first = true;
-    for claim in &scan.claims {
-        if claim.status != crate::claims::CLAIM_STATUS_APPROVED {
-            continue;
-        }
-        if !first {
-            out.push(',');
-        }
-        first = false;
-        out.push_str(&claim_go_json(claim));
-    }
-    out.push_str("]\n");
-    Ok(out.into_bytes())
+    let claims: Vec<ApiClaim> = scan
+        .claims
+        .iter()
+        .filter(|claim| claim.status == crate::claims::CLAIM_STATUS_APPROVED)
+        .map(ApiClaim::from)
+        .collect();
+    Ok(api_json(&claims))
 }
 
 fn claim_json(paths: &Paths, id: &str) -> Result<Vec<u8>, ClaimApiError> {
@@ -533,7 +501,7 @@ fn claim_json(paths: &Paths, id: &str) -> Result<Vec<u8>, ClaimApiError> {
     let claim = ClaimStore::new(paths.clone())
         .read_trusted(&current.workspace, id)
         .map_err(|_| ClaimApiError::NotFound)?;
-    Ok(format!("{}\n", claim_go_json(&claim)).into_bytes())
+    Ok(api_json(&ApiClaim::from(&claim)))
 }
 
 fn evidence_json(paths: &Paths, id: &str) -> Result<Vec<u8>, ClaimApiError> {
@@ -546,243 +514,217 @@ fn evidence_json(paths: &Paths, id: &str) -> Result<Vec<u8>, ClaimApiError> {
     let raw = store
         .read_raw(&current.workspace, id)
         .map_err(|err| ClaimApiError::Server(err.to_string()))?;
-    let body = format!(
-        "{{\"evidence\":{},\"content\":{}}}\n",
-        evidence_go_json(&evidence),
-        json_string(&String::from_utf8_lossy(&raw))
-    );
-    Ok(body.into_bytes())
+    Ok(api_json(&ApiEvidenceBody {
+        evidence: ApiEvidence::from(&evidence),
+        content: &String::from_utf8_lossy(&raw),
+    }))
 }
 
-/// encoding/json shape of runtime.Claim (no field tags: capitalized keys in
-/// declaration order; slices without omitempty render null when empty).
-fn claim_go_json(claim: &crate::claims::Claim) -> String {
-    let mut out = String::from("{");
-    out.push_str(&format!("\"Schema\":{},", json_string(&claim.schema)));
-    out.push_str(&format!("\"Type\":{},", json_string(&claim.claim_type)));
-    out.push_str(&format!("\"ID\":{},", json_string(&claim.id)));
-    out.push_str(&format!("\"Tier\":{},", json_string(&claim.tier)));
-    out.push_str(&format!("\"Path\":{},", json_string(&claim.path)));
-    out.push_str(&format!("\"Status\":{},", json_string(&claim.status)));
-    out.push_str(&format!("\"Title\":{},", json_string(&claim.title)));
-    out.push_str(&format!(
-        "\"Description\":{},",
-        json_string(&claim.description)
-    ));
-    out.push_str(&format!("\"Resource\":{},", json_string(&claim.resource)));
-    out.push_str(&format!("\"Basis\":{},", json_string(&claim.basis)));
-    out.push_str(&format!(
-        "\"CreatedAt\":{},",
-        json_string(&claim.created_at)
-    ));
-    out.push_str(&format!(
-        "\"CreatedBy\":{},",
-        json_string(&claim.created_by)
-    ));
-    out.push_str(&format!(
-        "\"VerifiedAt\":{},",
-        json_string(&claim.verified_at)
-    ));
-    out.push_str(&format!(
-        "\"VerifiedBy\":{},",
-        json_string(&claim.verified_by)
-    ));
-    out.push_str(&format!(
-        "\"VerifiedDigest\":{},",
-        json_string(&claim.verified_digest)
-    ));
-    out.push_str(&format!(
-        "\"StaleAfter\":{},",
-        json_string(&claim.stale_after)
-    ));
-    out.push_str(&format!(
-        "\"Sources\":{},",
-        claim_sources_go_json(&claim.sources)
-    ));
-    out.push_str(&format!(
-        "\"EvidenceIDs\":{},",
-        str_list_go_json(&claim.evidence_ids)
-    ));
-    out.push_str(&format!(
-        "\"SupportingClaimIDs\":{},",
-        str_list_go_json(&claim.supporting_claim_ids)
-    ));
-    out.push_str(&format!(
-        "\"Supersedes\":{},",
-        str_list_go_json(&claim.supersedes)
-    ));
-    out.push_str(&format!(
-        "\"ConflictsWith\":{},",
-        str_list_go_json(&claim.conflicts_with)
-    ));
-    out.push_str(&format!(
-        "\"Contradicts\":{},",
-        contradicts_go_json(&claim.contradicts)
-    ));
-    out.push_str(&format!("\"Tags\":{},", str_list_go_json(&claim.tags)));
-    out.push_str(&format!(
-        "\"Transitions\":{},",
-        transitions_go_json(&claim.transitions)
-    ));
-    out.push_str(&format!("\"Body\":{}", json_string(&claim.body)));
-    out.push('}');
-    out
+/// Serializes an /api body plus a trailing newline. `<`, `>`, `&` and
+/// U+2028/2029 are escaped so a JSON body is never sniffed as markup; those
+/// characters only occur inside JSON strings, so the pass is exact.
+fn api_json<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
+    let raw = serde_json::to_string(value).expect("viewer API types always serialize");
+    let mut out = String::with_capacity(raw.len() + 1);
+    for ch in raw.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('\n');
+    out.into_bytes()
 }
 
-fn str_list_go_json(values: &[String]) -> String {
-    if values.is_empty() {
-        return "null".to_string();
-    }
-    let mut out = String::from("[");
-    for (index, value) in values.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        out.push_str(&json_string(value));
-    }
-    out.push(']');
-    out
+fn non_empty<T>(values: &[T]) -> Option<&[T]> {
+    (!values.is_empty()).then_some(values)
 }
 
-fn claim_sources_go_json(sources: &[crate::claims::ClaimSource]) -> String {
-    if sources.is_empty() {
-        return "null".to_string();
-    }
-    let mut out = String::from("[");
-    for (index, source) in sources.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        out.push_str(&format!(
-            "{{\"id\":{},\"resource\":{}",
-            json_string(&source.id),
-            json_string(&source.resource)
-        ));
-        if !source.title.is_empty() {
-            out.push_str(&format!(",\"title\":{}", json_string(&source.title)));
-        }
-        out.push_str(&format!(",\"digest\":{}", json_string(&source.digest)));
-        if !source.spans.is_empty() {
-            out.push_str("\"spans\":[");
-            for (span_index, span) in source.spans.iter().enumerate() {
-                if span_index > 0 {
-                    out.push(',');
-                }
-                out.push_str(&format!(
-                    "{{\"evidence_id\":{},\"start_line\":{},\"end_line\":{},\"digest\":{}}}",
-                    json_string(&span.evidence_id),
-                    span.start_line,
-                    span.end_line,
-                    json_string(&span.digest)
-                ));
-            }
-            out.push(']');
-        }
-        out.push('}');
-    }
-    out.push(']');
-    out
+/// /api claim shape: PascalCase keys (read by assets/view/app.js), empty
+/// top-level lists as `null`, signature fields not exposed.
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ApiClaim<'a> {
+    schema: &'a str,
+    #[serde(rename = "Type")]
+    claim_type: &'a str,
+    #[serde(rename = "ID")]
+    id: &'a str,
+    tier: &'a str,
+    path: &'a str,
+    status: &'a str,
+    title: &'a str,
+    description: &'a str,
+    resource: &'a str,
+    basis: &'a str,
+    created_at: &'a str,
+    created_by: &'a str,
+    verified_at: &'a str,
+    verified_by: &'a str,
+    verified_digest: &'a str,
+    stale_after: &'a str,
+    sources: Option<Vec<ApiSource<'a>>>,
+    #[serde(rename = "EvidenceIDs")]
+    evidence_ids: Option<&'a [String]>,
+    #[serde(rename = "SupportingClaimIDs")]
+    supporting_claim_ids: Option<&'a [String]>,
+    supersedes: Option<&'a [String]>,
+    conflicts_with: Option<&'a [String]>,
+    contradicts: Option<Vec<ApiContradiction<'a>>>,
+    tags: Option<&'a [String]>,
+    transitions: Option<Vec<ApiTransition<'a>>>,
+    body: &'a str,
 }
 
-fn contradicts_go_json(values: &[crate::claims::Contradiction]) -> String {
-    if values.is_empty() {
-        return "null".to_string();
-    }
-    let mut out = String::from("[");
-    for (index, value) in values.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        out.push_str(&format!(
-            "{{\"claim_id\":{},\"heuristic\":{}}}",
-            json_string(&value.claim_id),
-            json_string(&value.heuristic)
-        ));
-    }
-    out.push(']');
-    out
+#[derive(Serialize)]
+struct ApiSource<'a> {
+    id: &'a str,
+    resource: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    title: &'a str,
+    digest: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    spans: Vec<ApiSpan<'a>>,
 }
 
-fn transitions_go_json(values: &[crate::claims::ClaimTransition]) -> String {
-    if values.is_empty() {
-        return "null".to_string();
-    }
-    let mut out = String::from("[");
-    for (index, value) in values.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        out.push_str(&format!(
-            "{{\"kind\":{},\"at\":{},\"by\":{}",
-            json_string(&value.kind),
-            json_string(&value.at),
-            json_string(&value.by)
-        ));
-        if !value.reason.is_empty() {
-            out.push_str(&format!(",\"reason\":{}", json_string(&value.reason)));
-        }
-        if !value.related_claim_ids.is_empty() {
-            out.push_str(&format!(
-                ",\"related_claim_ids\":{}",
-                str_list_go_json(&value.related_claim_ids)
-            ));
-        }
-        if !value.prior_verification_digest.is_empty() {
-            out.push_str(&format!(
-                ",\"prior_verification_digest\":{}",
-                json_string(&value.prior_verification_digest)
-            ));
-        }
-        if let Some(authorization) = &value.authorization {
-            out.push_str(",\"authorization\":{");
-            let mut auth_first = true;
-            if !authorization.challenge_id.is_empty() {
-                out.push_str(&format!(
-                    "\"challenge_id\":{}",
-                    json_string(&authorization.challenge_id)
-                ));
-                auth_first = false;
-            }
-            if !authorization.method.is_empty() {
-                if !auth_first {
-                    out.push(',');
-                }
-                out.push_str(&format!(
-                    "\"method\":{}",
-                    json_string(&authorization.method)
-                ));
-                auth_first = false;
-            }
-            if !authorization.mcp_client.is_empty() {
-                if !auth_first {
-                    out.push(',');
-                }
-                out.push_str(&format!(
-                    "\"mcp_client\":{}",
-                    json_string(&authorization.mcp_client)
-                ));
-            }
-            out.push('}');
-        }
-        out.push('}');
-    }
-    out.push(']');
-    out
+#[derive(Serialize)]
+struct ApiSpan<'a> {
+    evidence_id: &'a str,
+    start_line: i64,
+    end_line: i64,
+    digest: &'a str,
 }
 
-/// encoding/json shape of runtime.Evidence: the struct carries explicit
-/// lowercase tags (unlike Claim), served as `{"evidence":..., "content":...}`.
-fn evidence_go_json(evidence: &crate::evidence::Evidence) -> String {
-    format!(
-        "{{\"id\":{},\"origin\":{},\"captured_at\":{},\"media_type\":{},\"byte_length\":{},\"sha256\":{},\"deduped\":{}}}",
-        json_string(&evidence.id),
-        json_string(&evidence.origin),
-        json_string(&evidence.captured_at),
-        json_string(&evidence.media_type),
-        evidence.byte_length,
-        json_string(&evidence.sha256),
-        evidence.deduped
-    )
+#[derive(Serialize)]
+struct ApiContradiction<'a> {
+    claim_id: &'a str,
+    heuristic: &'a str,
+}
+
+#[derive(Serialize)]
+struct ApiTransition<'a> {
+    kind: &'a str,
+    at: &'a str,
+    by: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    reason: &'a str,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    related_claim_ids: &'a [String],
+    #[serde(skip_serializing_if = "str::is_empty")]
+    prior_verification_digest: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authorization: Option<ApiAuthorization<'a>>,
+}
+
+#[derive(Serialize)]
+struct ApiAuthorization<'a> {
+    #[serde(skip_serializing_if = "str::is_empty")]
+    challenge_id: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    method: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    mcp_client: &'a str,
+}
+
+impl<'a> From<&'a crate::claims::Claim> for ApiClaim<'a> {
+    fn from(claim: &'a crate::claims::Claim) -> Self {
+        let sources = claim.sources.iter().map(|source| ApiSource {
+            id: &source.id,
+            resource: &source.resource,
+            title: &source.title,
+            digest: &source.digest,
+            spans: source
+                .spans
+                .iter()
+                .map(|span| ApiSpan {
+                    evidence_id: &span.evidence_id,
+                    start_line: span.start_line,
+                    end_line: span.end_line,
+                    digest: &span.digest,
+                })
+                .collect(),
+        });
+        let contradicts = claim.contradicts.iter().map(|value| ApiContradiction {
+            claim_id: &value.claim_id,
+            heuristic: &value.heuristic,
+        });
+        let transitions = claim.transitions.iter().map(|value| ApiTransition {
+            kind: &value.kind,
+            at: &value.at,
+            by: &value.by,
+            reason: &value.reason,
+            related_claim_ids: &value.related_claim_ids,
+            prior_verification_digest: &value.prior_verification_digest,
+            authorization: value.authorization.as_ref().map(|auth| ApiAuthorization {
+                challenge_id: &auth.challenge_id,
+                method: &auth.method,
+                mcp_client: &auth.mcp_client,
+            }),
+        });
+        Self {
+            schema: &claim.schema,
+            claim_type: &claim.claim_type,
+            id: &claim.id,
+            tier: &claim.tier,
+            path: &claim.path,
+            status: &claim.status,
+            title: &claim.title,
+            description: &claim.description,
+            resource: &claim.resource,
+            basis: &claim.basis,
+            created_at: &claim.created_at,
+            created_by: &claim.created_by,
+            verified_at: &claim.verified_at,
+            verified_by: &claim.verified_by,
+            verified_digest: &claim.verified_digest,
+            stale_after: &claim.stale_after,
+            sources: non_empty(&claim.sources).map(|_| sources.collect()),
+            evidence_ids: non_empty(&claim.evidence_ids),
+            supporting_claim_ids: non_empty(&claim.supporting_claim_ids),
+            supersedes: non_empty(&claim.supersedes),
+            conflicts_with: non_empty(&claim.conflicts_with),
+            contradicts: non_empty(&claim.contradicts).map(|_| contradicts.collect()),
+            tags: non_empty(&claim.tags),
+            transitions: non_empty(&claim.transitions).map(|_| transitions.collect()),
+            body: &claim.body,
+        }
+    }
+}
+
+/// /api/evidence metadata shape, including `deduped`.
+#[derive(Serialize)]
+struct ApiEvidence<'a> {
+    id: &'a str,
+    origin: &'a str,
+    captured_at: &'a str,
+    media_type: &'a str,
+    byte_length: i64,
+    sha256: &'a str,
+    deduped: bool,
+}
+
+impl<'a> From<&'a crate::evidence::Evidence> for ApiEvidence<'a> {
+    fn from(evidence: &'a crate::evidence::Evidence) -> Self {
+        Self {
+            id: &evidence.id,
+            origin: &evidence.origin,
+            captured_at: &evidence.captured_at,
+            media_type: &evidence.media_type,
+            byte_length: evidence.byte_length,
+            sha256: &evidence.sha256,
+            deduped: evidence.deduped,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ApiEvidenceBody<'a> {
+    evidence: ApiEvidence<'a>,
+    content: &'a str,
 }
 
 fn percent_decode(input: &str) -> String {
@@ -1197,5 +1139,154 @@ mod tests {
     fn escape_html_matches_go_oracle() {
         assert_eq!(escape_html("&<>\"'"), "&amp;&lt;&gt;&#34;&#39;");
         assert_eq!(escape_html("plain · text"), "plain · text");
+    }
+
+    /// Pins the /api byte shape: PascalCase claim keys, `null` for empty
+    /// top-level lists, omitted empty nested fields, markup-safe escaping.
+    #[test]
+    fn api_json_shapes_are_pinned() {
+        let empty = crate::claims::Claim::default();
+        let full = full_api_claim();
+        for (claim, want) in [
+            (
+                &empty,
+                r##"{"Schema":"","Type":"","ID":"","Tier":"","Path":"","Status":"","Title":"","Description":"","Resource":"","Basis":"","CreatedAt":"","CreatedBy":"","VerifiedAt":"","VerifiedBy":"","VerifiedDigest":"","StaleAfter":"","Sources":null,"EvidenceIDs":null,"SupportingClaimIDs":null,"Supersedes":null,"ConflictsWith":null,"Contradicts":null,"Tags":null,"Transitions":null,"Body":""}"##,
+            ),
+            (
+                &full,
+                r##"{"Schema":"s","Type":"zbrain.claim","ID":"clm_1","Tier":"fact","Path":"wiki/x.md","Status":"approved","Title":"T \u003ca\u003e \u0026 \"q\"","Description":"d\u2028e","Resource":"r","Basis":"evidence","CreatedAt":"c","CreatedBy":"cb","VerifiedAt":"va","VerifiedBy":"vb","VerifiedDigest":"vd","StaleAfter":"sa","Sources":[{"id":"src1","resource":"res","title":"st","digest":"dg","spans":[{"evidence_id":"evd_1","start_line":1,"end_line":2,"digest":"sd"},{"evidence_id":"evd_2","start_line":3,"end_line":4,"digest":"sd2"}]},{"id":"src2","resource":"res2","digest":"dg2"}],"EvidenceIDs":["evd_1","evd_2"],"SupportingClaimIDs":["clm_2"],"Supersedes":null,"ConflictsWith":["clm_3"],"Contradicts":[{"claim_id":"clm_4","heuristic":"h"}],"Tags":["t1"],"Transitions":[{"kind":"approve","at":"a","by":"b"},{"kind":"supersede","at":"a2","by":"b2","reason":"why","related_claim_ids":["clm_5"],"prior_verification_digest":"pvd","authorization":{"method":"tty","mcp_client":"cl"}},{"kind":"revoke","at":"a3","by":"b3","authorization":{}}],"Body":"line\n\t\u003cscript\u003e\u0026amp;\b\u0001\\"}"##,
+            ),
+        ] {
+            let got = String::from_utf8(api_json(&ApiClaim::from(claim))).unwrap();
+            assert_eq!(got, format!("{want}\n"));
+            serde_json::from_str::<serde_json::Value>(&got).expect("valid JSON");
+        }
+        let evidence = crate::evidence::Evidence {
+            id: "evd_1".into(),
+            origin: "file:///a<b>&c".into(),
+            captured_at: "2026-01-01T00:00:00Z".into(),
+            media_type: "text/plain".into(),
+            byte_length: 12,
+            sha256: "ab".into(),
+            deduped: true,
+        };
+        let got = String::from_utf8(api_json(&ApiEvidence::from(&evidence))).unwrap();
+        assert_eq!(
+            got,
+            format!(
+                "{}\n",
+                r##"{"id":"evd_1","origin":"file:///a\u003cb\u003e\u0026c","captured_at":"2026-01-01T00:00:00Z","media_type":"text/plain","byte_length":12,"sha256":"ab","deduped":true}"##
+            )
+        );
+        let body = ApiEvidenceBody {
+            evidence: ApiEvidence::from(&evidence),
+            content: "x<y>\n",
+        };
+        let got = String::from_utf8(api_json(&body)).unwrap();
+        let want_content = r##""x\u003cy\u003e\n""##;
+        assert_eq!(
+            got,
+            format!(
+                "{{\"evidence\":{},\"content\":{want_content}}}\n",
+                r##"{"id":"evd_1","origin":"file:///a\u003cb\u003e\u0026c","captured_at":"2026-01-01T00:00:00Z","media_type":"text/plain","byte_length":12,"sha256":"ab","deduped":true}"##
+            )
+        );
+    }
+
+    fn full_api_claim() -> crate::claims::Claim {
+        use crate::claims::*;
+        Claim {
+            schema: "s".into(),
+            claim_type: "zbrain.claim".into(),
+            id: "clm_1".into(),
+            tier: "fact".into(),
+            path: "wiki/x.md".into(),
+            status: "approved".into(),
+            title: "T <a> & \"q\"".into(),
+            description: "d\u{2028}e".into(),
+            resource: "r".into(),
+            basis: "evidence".into(),
+            created_at: "c".into(),
+            created_by: "cb".into(),
+            verified_at: "va".into(),
+            verified_by: "vb".into(),
+            verified_digest: "vd".into(),
+            verified_alg: "ed25519".into(),
+            verified_key_id: "k".into(),
+            verified_sig: "sig".into(),
+            stale_after: "sa".into(),
+            sources: vec![
+                ClaimSource {
+                    id: "src1".into(),
+                    resource: "res".into(),
+                    title: "st".into(),
+                    digest: "dg".into(),
+                    spans: vec![
+                        EvidenceSpan {
+                            evidence_id: "evd_1".into(),
+                            start_line: 1,
+                            end_line: 2,
+                            digest: "sd".into(),
+                        },
+                        EvidenceSpan {
+                            evidence_id: "evd_2".into(),
+                            start_line: 3,
+                            end_line: 4,
+                            digest: "sd2".into(),
+                        },
+                    ],
+                },
+                ClaimSource {
+                    id: "src2".into(),
+                    resource: "res2".into(),
+                    title: String::new(),
+                    digest: "dg2".into(),
+                    spans: vec![],
+                },
+            ],
+            evidence_ids: vec!["evd_1".into(), "evd_2".into()],
+            supporting_claim_ids: vec!["clm_2".into()],
+            supersedes: vec![],
+            conflicts_with: vec!["clm_3".into()],
+            contradicts: vec![Contradiction {
+                claim_id: "clm_4".into(),
+                heuristic: "h".into(),
+            }],
+            tags: vec!["t1".into()],
+            transitions: vec![
+                ClaimTransition {
+                    kind: "approve".into(),
+                    at: "a".into(),
+                    by: "b".into(),
+                    reason: String::new(),
+                    related_claim_ids: vec![],
+                    prior_verification_digest: String::new(),
+                    authorization: None,
+                },
+                ClaimTransition {
+                    kind: "supersede".into(),
+                    at: "a2".into(),
+                    by: "b2".into(),
+                    reason: "why".into(),
+                    related_claim_ids: vec!["clm_5".into()],
+                    prior_verification_digest: "pvd".into(),
+                    authorization: Some(ClaimTransitionAuthorization {
+                        challenge_id: String::new(),
+                        method: "tty".into(),
+                        mcp_client: "cl".into(),
+                    }),
+                },
+                ClaimTransition {
+                    kind: "revoke".into(),
+                    at: "a3".into(),
+                    by: "b3".into(),
+                    reason: String::new(),
+                    related_claim_ids: vec![],
+                    prior_verification_digest: String::new(),
+                    authorization: Some(ClaimTransitionAuthorization::default()),
+                },
+            ],
+            body: "line\n\t<script>&amp;\u{0008}\u{0001}\\".into(),
+        }
     }
 }
