@@ -21,6 +21,7 @@ use crate::claims::{
     OKF_CLAIM_TYPE,
 };
 use crate::clock::{rfc3339, Clock};
+use crate::coordination::gap_ledger_count;
 use crate::embedder::{rebuild_with_options, EmbeddingStore, RebuildOptions};
 use crate::evidence::{Evidence, EvidenceStore};
 use crate::index::{approved_catalog, IndexStore, IndexSummary, InvalidClaimSerde};
@@ -314,7 +315,15 @@ impl ZbrainRegistry {
                     }];
                 }
             }
-            Ok(text_result(summary_output_json(2, &summary)))
+            let mut output = summary_output_json(2, &summary);
+            if let OrderedJson::Object(entries) = &mut output {
+                let count = gap_ledger_count(&self.paths, &workspace).unwrap_or(0);
+                entries.push((
+                    "gap_ledger_count",
+                    OrderedJson::Int(i64::try_from(count).unwrap_or(i64::MAX)),
+                ));
+            }
+            Ok(text_result(output))
         })
     }
 
@@ -3689,6 +3698,7 @@ mod tests {
                 "eligible",
                 "degraded_reason",
                 "catalog",
+                "gap_ledger_count",
             ],
         );
         let parsed: Value = serde_json::from_str(&text).unwrap();
@@ -3768,7 +3778,8 @@ mod tests {
                     "      \"title\": \"Resource Claim\",\n",
                     "      \"tier\": \"projects\"\n",
                     "    }}\n",
-                    "  ]\n",
+                    "  ],\n",
+                    "  \"gap_ledger_count\": 0\n",
                     "}}"
                 ),
                 claim_id = fix.claim_id
