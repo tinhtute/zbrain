@@ -48,7 +48,8 @@ Owner decision, 2026-11-12:
      the private key's protection. `config.yml` gains no trust data, at most
      `signing: required` (a pin, not an anchor).
    - Dependencies: `ed25519-dalek` and `sha2`, plus `base64` (the on-disk
-     encoding) and `rand_core` (key generation). No platform code.
+     encoding) and `getrandom` with its `rand_core` traits (key generation). No
+     platform code.
 2. **Migration: sign at key init through one batch owner ceremony** (amended
    2026-11-17, see "Amendment"). It lists id, title,
    `verified.at` and digest for every approved claim and lets the owner exclude
