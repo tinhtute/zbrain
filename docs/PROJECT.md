@@ -33,4 +33,4 @@
   (127.0.0.1 only)
 
 ## What are we working on right now?
-- plan: none — v0.4.0 Rust cutover landed; 100k benchmark scale gate proven
+- plan: `docs/plans/active/lean-from-knowledge-wiki.md` — measure → cut → add, borrowing from knowledge-wiki
