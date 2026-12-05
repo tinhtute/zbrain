@@ -13,6 +13,8 @@ use zbrain::claims::{
 };
 use zbrain::clock::FixedClock;
 use zbrain::config::ensure_config;
+use zbrain::graph::{Graph, EDGE_ABOUT, NODE_CLAIM, NODE_SUBJECT};
+use zbrain::index::IndexStore;
 use zbrain::paths::{Options, Paths};
 use zbrain::workspace::create_workspace;
 
@@ -113,4 +115,74 @@ fn about_edit_keeps_approval_trusted() {
     assert_eq!(trusted.about, vec!["release-train"]);
     assert_eq!(trusted.verified_digest, approved.verified_digest);
     assert_eq!(trusted.verified_sig, approved.verified_sig);
+}
+
+const SUBJECTS: &str = "version: 1
+subjects:
+  tide-gauge:
+    kind: system
+    aliases: [hydrology, estuary]
+  kiln-firing:
+    kind: concept
+    aliases: [ceramics]
+";
+
+fn write_subjects(fixture: &Fixture, text: &str) {
+    let dir = fixture.paths.workspaces_dir.join("research/ontology");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("subjects.yaml"), text).unwrap();
+}
+
+fn reindex(fixture: &Fixture) -> Graph {
+    let index = IndexStore::new(fixture.paths.clone());
+    index.rebuild("research").unwrap();
+    let conn = rusqlite::Connection::open(index.database_path("research").unwrap()).unwrap();
+    Graph::read(&conn).unwrap()
+}
+
+/// Graph nodes come from the verified scan only: approved claims and registry
+/// subjects. Drafts never become nodes, even when they carry `about`.
+#[test]
+fn drafts_are_excluded_from_the_graph() {
+    let fixture = fixture("drafts-excluded");
+    write_subjects(&fixture, SUBJECTS);
+    let approved = approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000002",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["estuary"],
+        ),
+    );
+    let pending = store(&fixture)
+        .write_draft(
+            "research",
+            draft(
+                "clm_a0000000000000000000000000000003",
+                "Silt Buildup",
+                "silt buildup clogs intake",
+                &["tide-gauge"],
+            ),
+        )
+        .unwrap();
+    let graph = reindex(&fixture);
+    let nodes: Vec<(&str, &str)> = graph
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.kind.as_str()))
+        .collect();
+    assert_eq!(
+        nodes,
+        [
+            (approved.id.as_str(), NODE_CLAIM),
+            ("kiln-firing", NODE_SUBJECT),
+            ("tide-gauge", NODE_SUBJECT),
+        ]
+    );
+    assert!(!graph.has_node(&pending.id));
+    assert_eq!(graph.edges.len(), 1);
+    assert_eq!(graph.edges[0].source, approved.id);
+    assert_eq!(graph.edges[0].target, "tide-gauge");
+    assert_eq!(graph.edges[0].kind, EDGE_ABOUT);
 }

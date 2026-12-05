@@ -10,6 +10,7 @@ pub mod coordination;
 pub mod embedder;
 pub mod eval;
 pub mod evidence;
+pub mod graph;
 pub mod index;
 pub mod index_fts5_probe;
 pub mod index_state;

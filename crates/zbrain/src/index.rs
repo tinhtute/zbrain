@@ -1,4 +1,4 @@
-//! index.rs — port of internal/runtime/index.go: the disposable FTS5 index
+//! index.rs: the disposable FTS5 index
 //! over wiki-tier claims, its dirty-marker lifecycle, freshness checks, and
 //! the FTS query builder.
 
@@ -20,7 +20,9 @@ use crate::coordination::{
     read_workspace_generation, run_workspace_generation_test_hook, validated_index_paths,
     write_workspace_generation, GenerationError,
 };
+use crate::graph::Graph;
 use crate::manifest::{build_trust_input_manifest, TrustInputManifest};
+use crate::ontology::Registry;
 use crate::paths::{ensure_directory_mode, set_permissions, Paths, DERIVED_INDEX_MODE};
 use crate::workspace::WIKI_TIERS;
 use crate::{claims, index_state, transition};
@@ -648,6 +650,10 @@ impl IndexStore {
                 }
                 insert_indexed_claim(&tx, claim)?;
             }
+            // Navigation metadata: a missing or unreadable registry yields
+            // a subject-less graph; lint/doctor report the registry problems.
+            let registry = Registry::load(&self.paths, workspace).unwrap_or_default();
+            Graph::build(&scan.claims, &registry).write(&tx)?;
             let state = index_state::RebuildState {
                 status: rebuild_status.to_string(),
                 invalid_count,
@@ -1575,6 +1581,7 @@ create table rebuild_state (
 pragma user_version = 3;
 "#,
     )?;
+    conn.execute_batch(crate::graph::GRAPH_SCHEMA)?;
     conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     conn.execute("PRAGMA synchronous=NORMAL", [])?;
     Ok(())
@@ -1725,8 +1732,7 @@ fn walk_all(
 }
 
 // ---------------------------------------------------------------------------
-// Test support (shared with query/embedder test ports) and the 1:1 port of
-// index_test.go.
+// Test support (shared with query/embedder tests) and index tests.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
