@@ -51,6 +51,7 @@ Verify CLI surface: `cargo run -q -p zbrain -- --help` and sub-helps (`workspace
 - Evidence snapshots (`evidence add --file <path> --origin <uri>`) are immutable local copies; raw evidence is untrusted, never indexed.
 - Only `type: zbrain.claim` + `zbrain.profile: zbrain.trusted-memory/v1` with `status: approved` and valid digest/closure may enter trusted results. Drafts are `promotion_candidates` only. Conflicts → `status: "blocked"`, no match → `status: "gap"` (not permission to use drafts/evidence).
 - `reindex` rejects invalid claims/evidence/broken `support` closures without rewriting canonical files.
+- Any new file `reindex` reads is a trust input: add its kind in `manifest.rs`, its validator arm in `index_state.rs`, its path in `index.rs` `is_trust_input_path`, plus tests that an edit, a creation and a deletion each make `ask` fail closed (see `ontology/subjects.yaml`, `tests/slim_graph.rs`). Verifiers check this on every diff that touches `index.rs`.
 
 ## Assets & Style
 
