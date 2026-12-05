@@ -1,5 +1,4 @@
-//! manifest.rs — port of internal/runtime/manifest.go: the trust-input
-//! manifest hashing every canonical file that can affect trust.
+//! manifest.rs — the trust-input manifest hashing every canonical file that can affect trust.
 
 use std::path::{Path, PathBuf};
 

@@ -1,7 +1,7 @@
-// Port of internal/runtime/transition.go: durable pending-transition journal
-// for supersession writes. The journal layout is byte-compatible with the Go
-// oracle (JSON, struct field order, target bytes base64) so either runtime can
-// recover a journal written by the other.
+// Durable pending-transition journal for supersession writes: pretty JSON in
+// struct field order, target bytes as padded standard base64. The reader
+// accepts every journal written by earlier releases (see the old-journal
+// recovery test).
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -23,28 +23,20 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PendingTransition {
-    #[serde(rename = "operation_id")]
     pub operation_id: String,
-    #[serde(rename = "kind")]
     pub kind: String,
-    #[serde(rename = "workspace")]
     pub workspace: String,
-    #[serde(rename = "targets")]
     pub targets: Vec<PendingTransitionTarget>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PendingTransitionTarget {
-    #[serde(rename = "path")]
     pub path: String,
-    #[serde(rename = "preimage_sha256")]
     pub preimage_sha256: String,
-    #[serde(rename = "target_sha256")]
     pub target_sha256: String,
-    /// Base64 (standard alphabet, padded) of the target bytes; matches Go's
-    /// JSON encoding of []byte.
-    #[serde(rename = "target_bytes", with = "base64_bytes")]
+    /// Base64 (standard alphabet, padded) of the target bytes.
+    #[serde(with = "base64_bytes")]
     pub target_bytes: Vec<u8>,
 }
 
@@ -53,7 +45,7 @@ pub enum TransitionError {
     Boundary(BoundaryError),
     Io(std::io::Error),
     Message(String),
-    /// The journal does not exist; mirrors os.ErrNotExist handling upstream.
+    /// The journal does not exist.
     NotFound,
 }
 
@@ -99,7 +91,7 @@ pub fn new_pending_transition_id() -> Result<String, std::io::Error> {
 }
 
 fn getrandom_fill(buf: &mut [u8]) -> std::io::Result<()> {
-    // Mirrors crypto/rand.Read: fill from the OS CSPRNG via /dev/urandom.
+    // Fill from the OS CSPRNG via /dev/urandom.
     use std::io::Read;
     let mut file = std::fs::File::open("/dev/urandom")?;
     file.read_exact(buf)
@@ -177,7 +169,7 @@ pub fn write_pending_transition_unlocked(
         ));
     };
     let result = (|| -> Result<(), TransitionError> {
-        // os.Link fails when the destination exists, which makes the journal
+        // hard_link fails when the destination exists, which makes the journal
         // exclusive: a second publish while one is pending errors out.
         std::fs::hard_link(&temporary_path, &journal_path)
             .map_err(|err| message(format!("publish pending transition journal: {err}")))?;
@@ -571,82 +563,22 @@ pub fn write_transition_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(),
 }
 
 mod base64_bytes {
-    //! Minimal standard-alphabet base64 (with padding) matching Go's []byte
-    //! JSON encoding.
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    pub fn encode(input: &[u8]) -> String {
-        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-        for chunk in input.chunks(3) {
-            let b0 = chunk[0] as u32;
-            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-            let triple = (b0 << 16) | (b1 << 8) | b2;
-            out.push(ALPHABET[(triple >> 18) as usize & 0x3f] as char);
-            out.push(ALPHABET[(triple >> 12) as usize & 0x3f] as char);
-            if chunk.len() > 1 {
-                out.push(ALPHABET[(triple >> 6) as usize & 0x3f] as char);
-            } else {
-                out.push('=');
-            }
-            if chunk.len() > 2 {
-                out.push(ALPHABET[triple as usize & 0x3f] as char);
-            } else {
-                out.push('=');
-            }
-        }
-        out
-    }
-
-    pub fn decode(input: &str) -> Result<Vec<u8>, String> {
-        let mut values: Vec<u8> = Vec::with_capacity(input.len());
-        for (index, ch) in input.bytes().enumerate() {
-            if ch == b'=' {
-                let rest = &input[index..];
-                if rest.len() > 2 || !rest.bytes().all(|b| b == b'=') {
-                    return Err("unexpected padding in base64 value".into());
-                }
-                break;
-            }
-            let value = ALPHABET
-                .iter()
-                .position(|candidate| *candidate == ch)
-                .ok_or_else(|| format!("illegal base64 data at input byte {index}"))?;
-            values.push(value as u8);
-        }
-        let mut out = Vec::with_capacity(values.len() * 3 / 4);
-        for chunk in values.chunks(4) {
-            let mut triple = (chunk[0] as u32) << 18;
-            triple |= (chunk.get(1).copied().unwrap_or(0) as u32) << 12;
-            triple |= (chunk.get(2).copied().unwrap_or(0) as u32) << 6;
-            triple |= chunk.get(3).copied().unwrap_or(0) as u32;
-            out.push((triple >> 16) as u8);
-            if chunk.len() > 2 {
-                out.push((triple >> 8) as u8);
-            }
-            if chunk.len() > 3 {
-                out.push(triple as u8);
-            }
-        }
-        Ok(out)
-    }
-
     pub fn serialize<S: Serializer>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&encode(value))
+        serializer.serialize_str(&STANDARD.encode(value))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
         let text = String::deserialize(deserializer)?;
-        decode(&text).map_err(serde::de::Error::custom)
+        STANDARD.decode(text).map_err(serde::de::Error::custom)
     }
 }
 
 // ---------------------------------------------------------------------------
-// Tests (port of the dedicated transition_test.go set; the Go
-// Test*CoverageExtras catch-all files are synthetic coverage tests and are
-// not ported).
+// Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1069,6 +1001,60 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &zbrain_dir).unwrap();
         assert!(pending_transition_path(&paths, "research").is_err());
         std::fs::remove_file(&zbrain_dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A journal written by an earlier release (literal bytes, not produced by
+    /// the current writer) must still recover, and the writer must still emit
+    /// the same layout.
+    #[test]
+    fn transition_recovers_old_format_journal() {
+        const OLD_JOURNAL: &str = r#"{
+  "operation_id": "txn_00112233445566778899aabbccddeeff",
+  "kind": "supersede",
+  "workspace": "research",
+  "targets": [
+    {
+      "path": "wiki/projects/a.md",
+      "preimage_sha256": "sha256:3cd58b89fd72640b063ff03fd8fb5fb03803aa0167f055774f7f3a26ce608151",
+      "target_sha256": "sha256:d96413af59a063bd4c6cd85b0c4be5381b9aef2d8d72f61b8dc4b2418a37ddd4",
+      "target_bytes": "YiBhZnRlcgo="
+    },
+    {
+      "path": "wiki/projects/second.md",
+      "preimage_sha256": "sha256:5a1dca75354b3de70a564122d27642f47a60a379a482183ee8b31dd06e9ced88",
+      "target_sha256": "sha256:eaf00330ac76bc9921b812bdcc81be325452f88172bfc41ba750057c4f700b24",
+      "target_bytes": "c2Vjb25kIGFmdGVyCg=="
+    }
+  ]
+}
+"#;
+        let (dir, paths) = fixture("old-journal");
+        let a_path = paths.workspaces_dir.join("research/wiki/projects/a.md");
+        let second_path = paths
+            .workspaces_dir
+            .join("research/wiki/projects/second.md");
+        std::fs::write(&a_path, b"b before\n").unwrap();
+        std::fs::write(&second_path, b"second before\n").unwrap();
+        let journal_path = pending_transition_path(&paths, "research").unwrap();
+        crate::paths::ensure_directory_mode(
+            journal_path.parent().unwrap(),
+            crate::paths::RUNTIME_DIRECTORY_MODE,
+        )
+        .unwrap();
+        std::fs::write(&journal_path, OLD_JOURNAL).unwrap();
+        ensure_file_mode(&journal_path, RUNTIME_METADATA_MODE).unwrap();
+
+        let pending = read_pending_transition(&paths, "research").unwrap();
+        assert_eq!(pending.targets[0].target_bytes, b"b after\n");
+        assert_eq!(pending.targets[1].target_bytes, b"second after\n");
+        recover_pending_transition(&paths, "research").unwrap();
+        assert_file_bytes(&a_path, b"b after\n");
+        assert_file_bytes(&second_path, b"second after\n");
+        assert_no_pending_transition(&paths, "research");
+
+        write_pending_transition(&paths, "research", pending).unwrap();
+        assert_file_bytes(&journal_path, OLD_JOURNAL.as_bytes());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
