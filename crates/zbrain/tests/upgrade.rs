@@ -352,6 +352,47 @@ fn upgrade_with_a_wrong_suffix_signs_nothing_and_reruns() {
 }
 
 #[test]
+fn upgrade_never_signs_a_garbage_signature_claim_and_lists_it() {
+    let fx = fixture("garbage-sig");
+    let id = "clm_00000000000000000000000000000009";
+    let mut cli = Cli::new(fx.paths.clone());
+    cli.run_ok(&["key", "init"]);
+    write_unsigned_claim(
+        &fx,
+        id,
+        "Forged fact",
+        "carries a signature that verifies under nothing\n",
+    );
+    let path = claim_path(&fx, id);
+    let mut claim = parse_claim_markdown(
+        "projects",
+        &format!("projects/{id}.md"),
+        &std::fs::read(&path).unwrap(),
+    )
+    .unwrap();
+    let (key_id, _) = KeyStore::open(&fx.paths)
+        .unwrap()
+        .active_signing_key()
+        .unwrap();
+    claim.verified_alg = APPROVAL_ALGORITHM.to_string();
+    claim.verified_key_id = key_id;
+    claim.verified_sig = BASE64.encode([7u8; 64]);
+    std::fs::write(&path, render_claim_markdown(&claim).unwrap()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    // A signature that verifies under neither v1 nor v2 is not a re-sign
+    // candidate, so no prompt: an empty script must suffice.
+    let report = cli.upgrade_no_prompt();
+    assert_eq!(std::fs::read(&path).unwrap(), before, "{report}");
+    assert_eq!(
+        approved_count(&fx),
+        0,
+        "a forged signature must stay untrusted"
+    );
+    assert_eq!(unsigned_ids(&report), vec![id.to_string()], "{report}");
+}
+
+#[test]
 fn upgrade_never_signs_an_unsigned_approved_claim_and_lists_it() {
     let fx = fixture("unsigned");
     let id = "clm_00000000000000000000000000000002";
