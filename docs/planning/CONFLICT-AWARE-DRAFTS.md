@@ -55,7 +55,7 @@ Upstream framing: mcp-v2-protocol-upgrade backlog (Exa research) ranks this #1 b
 
 ## Authority
 
-- `docs/plans/completed/mcp-v2-protocol-upgrade.md` backlog F1
+- `.monows/plans/completed/mcp-v2-protocol-upgrade.md` backlog F1
 - Owner request 2026-08-26 (continue MCP v2)
 - `docs/planning/MCP-V2-BRAINSTORM.md` agent-memory research
 - `trusted-memory-spec.md` §6, §8, §9

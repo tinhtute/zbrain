@@ -242,7 +242,7 @@ _Generated via `go run ./internal/eval/drift.go --before docs/proofs/eval-baseli
 
 ## References
 
-- Plan: `docs/plans/active/zbrain-optimization-plan.md` §6 Phase 3.1, §12.3 C1
+- Plan: `.monows/plans/completed/zbrain-optimization-plan.md` §6 Phase 3.1, §12.3 C1
 - Baseline: `docs/proofs/eval-baseline.json`
 - Queries: `docs/eval/queries.json`
 - Measured artifacts: `docs/proofs/drift-after-phase3.json`

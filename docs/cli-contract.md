@@ -1,6 +1,6 @@
 # CLI Contract — Output, Quiet, and Color
 
-> Audit for Wave 1 D1 per `docs/plans/active/zbrain-optimization-plan.md` §6 4.1.
+> Audit for Wave 1 D1 per `.monows/plans/completed/zbrain-optimization-plan.md` §6 4.1.
 > Covers `--quiet` / `--no-color` decision and `internal/cli/cli.go:835`.
 >
 > **Cutover note (m8):** this audit is historical evidence from the Go era.

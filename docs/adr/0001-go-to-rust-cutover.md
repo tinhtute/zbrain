@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-09-06
-- Deciders: owner + migration plan `docs/plans/completed/go-to-rust-migration.md`
+- Deciders: owner + migration plan `.monows/plans/completed/go-to-rust-migration.md`
 
 ## Decision
 

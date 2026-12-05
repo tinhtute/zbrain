@@ -1,3 +1,13 @@
+---
+zhrn-plan: 1
+lane: tiny
+phase: fresh-rerun
+p: fresh-rerun 1 output	rg -n 'Any new file .reindex. reads is a trust input' AGENTS.md && cargo test -p zbrain --test slim_graph
+---
+---
+lane: tiny
+status: active
+---
 # Harness improvement — trust-inputs
 ## Baseline
 - representative job: a swarm unit adds a file that `zbrain reindex` reads (slim-graph-p1 added `ontology/subjects.yaml`).
@@ -30,3 +40,7 @@ check enforces it (e.g. rebuild reads go through a manifest-recording reader).
 - different session: no
 - Decision: pending fresh rerun
 - comparison:
+
+## Phases
+- phase_slug: `fresh-rerun`
+  - phase check: `rg -n 'Any new file .reindex. reads is a trust input' AGENTS.md && cargo test -p zbrain --test slim_graph`
