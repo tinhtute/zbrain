@@ -1330,3 +1330,374 @@ fn eval_retrieval_small_corpus() {
         CHALLENGE_OPERATION_REVOKE,
     );
 }
+
+// ---------------------------------------------------------------------------
+// Golden answer-outcome track (plan lean-from-knowledge-wiki R1/T1).
+//
+// tests/fixtures/golden/golden.json regenerates the 90-claim synthetic corpus
+// of the Go-era TestEvalRetrievalMetrics (15 phrases x 6 claims) and extends
+// it with timestamped lifecycle ops: supersession chains, revocations,
+// conflicting approved claims, drafts, raw evidence and a stale claim. Every
+// query row records its expected status, claim ids, conflict pairs and
+// promotion candidates, and is asserted through trusted_query, CLI ask and
+// MCP memory_ask. The fixture is declarative because approvals are signed
+// with a per-run owner key, so rendered claims could not be committed.
+// ---------------------------------------------------------------------------
+
+const GOLDEN_FIXTURE: &str = include_str!("fixtures/golden/golden.json");
+
+/// Rows whose recorded expectation is current behavior that looks wrong.
+/// They stay asserted as-is (the golden set freezes behavior); fixing them is
+/// out of scope for the measure phase.
+const GOLDEN_LOOKS_WRONG: &[(&str, &str)] = &[
+    // golden: looks wrong — as of 2026-07-25 the chain's middle link (v2,
+    // approved 07-20, superseded 07-30) was the active claim, but
+    // match_temporal_claim stops at v2's own approval transition (recorded
+    // with kind "supersede" at 07-20 <= as_of), so the query gaps.
+    (
+        "asof-chain-middle",
+        "middle link of a supersession chain is never active under --as-of",
+    ),
+];
+
+fn golden_time(value: &serde_json::Value) -> chrono::DateTime<Utc> {
+    chrono::DateTime::parse_from_rfc3339(value.as_str().expect("timestamp string"))
+        .expect("RFC3339 timestamp")
+        .with_timezone(&Utc)
+}
+
+fn golden_str<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
+    value[key]
+        .as_str()
+        .unwrap_or_else(|| panic!("fixture field {key:?} missing in {value}"))
+}
+
+fn golden_strings(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().expect("string item").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn golden_paths(key_init_at: chrono::DateTime<Utc>) -> (std::path::PathBuf, Paths) {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "zbrain-eval-golden-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Paths::resolve(Options {
+        cwd: Some(dir.join("project")),
+        home_dir: Some(dir.clone()),
+        runtime_dir: Some(dir.join(".zbrain")),
+    })
+    .unwrap();
+    paths.key_dir = dir.join("xdg/zbrain-keys");
+    ensure_config(&paths.config_file).unwrap();
+    zbrain::assets::extract_bundled_assets(&paths).unwrap();
+    create_workspace(&paths, "research", &FixedClock::new(key_init_at)).unwrap();
+    zbrain::signing::KeyStore::init(&paths, key_init_at).unwrap();
+    (dir, paths)
+}
+
+fn golden_store(paths: &Paths, at: chrono::DateTime<Utc>) -> ClaimStore {
+    ClaimStore::with_clock(paths.clone(), Arc::new(FixedClock::new(at)))
+}
+
+fn golden_claim(op: &serde_json::Value, at: chrono::DateTime<Utc>) -> Claim {
+    Claim {
+        claim_type: OKF_CLAIM_TYPE.to_string(),
+        id: golden_str(op, "id").to_string(),
+        tier: "projects".to_string(),
+        status: CLAIM_STATUS_DRAFT.to_string(),
+        title: golden_str(op, "title").to_string(),
+        basis: CLAIM_BASIS_OWNER.to_string(),
+        created_at: at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        created_by: "owner".to_string(),
+        conflicts_with: golden_strings(&op["conflicts_with"]),
+        stale_after: op["stale_after"].as_str().unwrap_or_default().to_string(),
+        body: format!("{}\n", golden_str(op, "body")),
+        ..Claim::default()
+    }
+}
+
+/// Builds the golden workspace: lifecycle ops in chronological order, then
+/// the 90-claim base corpus, then one clean reindex.
+fn build_golden_corpus(fixture: &serde_json::Value) -> (std::path::PathBuf, Paths) {
+    let key_init_at = golden_time(&fixture["key_init_at"]);
+    let (dir, paths) = golden_paths(key_init_at);
+    let mut last = key_init_at;
+    for op in fixture["ops"].as_array().expect("ops array") {
+        let at = golden_time(&op["at"]);
+        assert!(at >= last, "fixture ops are not chronological at {op}");
+        last = at;
+        let store = golden_store(&paths, at);
+        match golden_str(op, "op") {
+            "approve" => {
+                let created = store.write_draft("research", golden_claim(op, at)).unwrap();
+                store.approve("research", &created.id).unwrap();
+            }
+            "draft" => {
+                store.write_draft("research", golden_claim(op, at)).unwrap();
+            }
+            "supersede" => {
+                let created = store
+                    .write_superseding_draft(
+                        "research",
+                        golden_str(op, "supersedes"),
+                        golden_claim(op, at),
+                    )
+                    .unwrap();
+                store.approve("research", &created.id).unwrap();
+            }
+            "revoke" => {
+                store
+                    .revoke("research", golden_str(op, "id"), golden_str(op, "reason"))
+                    .unwrap();
+            }
+            "evidence" => {
+                let source = dir.join(format!("golden-evidence-{}.txt", at.timestamp()));
+                std::fs::write(&source, golden_str(op, "text")).unwrap();
+                EvidenceStore::new(paths.clone())
+                    .add_file(
+                        "research",
+                        &source,
+                        golden_str(op, "origin"),
+                        "text/plain",
+                        &FixedClock::new(at),
+                    )
+                    .unwrap();
+            }
+            other => panic!("unknown fixture op {other:?}"),
+        }
+    }
+
+    // Base corpus: the Go-era 90-claim layout, claim i holding its primary
+    // phrase plus two secondaries at the fixture's offsets.
+    let base = &fixture["base_corpus"];
+    let base_at = golden_time(&base["at"]);
+    assert!(base_at >= last, "base corpus must follow every op");
+    let phrases = golden_strings(&base["phrases"]);
+    let offsets: Vec<usize> = base["secondary_offsets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as usize)
+        .collect();
+    let per_phrase = base["docs_per_phrase"].as_u64().unwrap() as usize;
+    let store = golden_store(&paths, base_at);
+    for i in 0..phrases.len() * per_phrase {
+        let primary = &phrases[i % phrases.len()];
+        let title_words: Vec<String> = primary
+            .split_whitespace()
+            .map(|w| {
+                let mut chars = w.chars();
+                let first = chars.next().unwrap().to_uppercase().collect::<String>();
+                first + chars.as_str()
+            })
+            .collect();
+        let mut body = primary.clone();
+        for offset in &offsets {
+            body.push_str(". ");
+            body.push_str(&phrases[(i + offset) % phrases.len()]);
+        }
+        body.push_str(".\n");
+        let claim = Claim {
+            claim_type: OKF_CLAIM_TYPE.to_string(),
+            id: format!("clm_{:032x}", i + 1),
+            tier: "projects".to_string(),
+            status: CLAIM_STATUS_DRAFT.to_string(),
+            title: format!("Memo {i:02} {}", title_words.join(" ")),
+            basis: CLAIM_BASIS_OWNER.to_string(),
+            created_at: base_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            created_by: "owner".to_string(),
+            tags: vec!["eval".to_string(), primary.replace(' ', "-")],
+            body,
+            ..Claim::default()
+        };
+        let created = store.write_draft("research", claim).unwrap();
+        store.approve("research", &created.id).unwrap();
+    }
+    reindex_workspace(&paths);
+    (dir, paths)
+}
+
+#[derive(Debug, PartialEq)]
+struct GoldenOutcome {
+    status: String,
+    claims: Vec<String>,
+    conflicts: Vec<Vec<String>>,
+    promotion_candidates: Vec<String>,
+}
+
+fn golden_outcome(layer: &str, row: &str, value: &serde_json::Value) -> GoldenOutcome {
+    let ids = |key: &str| -> Vec<String> {
+        value[key]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for claim in value["claims"].as_array().cloned().unwrap_or_default() {
+        assert_eq!(
+            claim["status"], "approved",
+            "{layer} {row}: trusted page holds a non-approved claim {claim}"
+        );
+    }
+    let mut conflicts: Vec<Vec<String>> = value["conflicts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|conflict| golden_strings(&conflict["claim_ids"]))
+        .collect();
+    conflicts.sort();
+    GoldenOutcome {
+        status: value["status"].as_str().unwrap_or_default().to_string(),
+        claims: ids("claims"),
+        conflicts,
+        promotion_candidates: ids("promotion_candidates"),
+    }
+}
+
+fn golden_ask(layer: &str, paths: &Paths, query: &str, as_of: &str) -> serde_json::Value {
+    match layer {
+        "lib:trusted_query" => {
+            let response = zbrain::query::trusted_query(
+                paths,
+                zbrain::query::TrustedQueryOptions {
+                    workspace: "research".to_string(),
+                    query: query.to_string(),
+                    limit: 10,
+                    as_of: as_of.to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|err| panic!("{layer} {query:?}: {err}"));
+            serde_json::to_value(&response).unwrap()
+        }
+        "cli:zbrain ask" => {
+            let (mut app, out) = cli_app(paths, "");
+            let mut argv = vec!["ask", "--workspace", "research"];
+            if !as_of.is_empty() {
+                argv.extend(["--as-of", as_of]);
+            }
+            argv.push(query);
+            let raw = cli_run(&mut app, &out, &argv);
+            serde_json::from_str(raw.trim()).unwrap()
+        }
+        "mcp:memory_ask" => {
+            let mut args = serde_json::json!({"workspace": "research", "query": query});
+            if !as_of.is_empty() {
+                args["as_of"] = serde_json::json!(as_of);
+            }
+            let (is_error, raw) = mcp_tool(paths, "memory_ask", args);
+            assert!(!is_error, "{layer} {query:?}: {raw}");
+            serde_json::from_str(&raw).unwrap()
+        }
+        other => panic!("unknown layer {other}"),
+    }
+}
+
+#[test]
+fn eval_golden_outcome() {
+    let fixture: serde_json::Value = serde_json::from_str(GOLDEN_FIXTURE).unwrap();
+    let rows = fixture["queries"].as_array().expect("queries array");
+
+    // Coverage floor from plan R1: at least 10 gap, 5 blocked and 5
+    // superseded/as-of rows, each with a unique id.
+    let count = |category: &str| {
+        rows.iter()
+            .filter(|row| {
+                golden_strings(&row["categories"])
+                    .iter()
+                    .any(|c| c == category)
+            })
+            .count()
+    };
+    let gap_rows = rows
+        .iter()
+        .filter(|row| golden_str(row, "status") == QUERY_STATUS_GAP)
+        .count();
+    let blocked_rows = rows
+        .iter()
+        .filter(|row| golden_str(row, "status") == QUERY_STATUS_BLOCKED)
+        .count();
+    let temporal_rows = rows
+        .iter()
+        .filter(|row| {
+            golden_strings(&row["categories"])
+                .iter()
+                .any(|c| c == "asof" || c == "superseded")
+        })
+        .count();
+    assert!(
+        gap_rows >= 10 && count("gap") >= 10,
+        "gap rows = {gap_rows}"
+    );
+    assert!(
+        blocked_rows >= 5 && count("blocked") >= 5,
+        "blocked rows = {blocked_rows}"
+    );
+    assert!(
+        temporal_rows >= 5,
+        "superseded/as-of rows = {temporal_rows}"
+    );
+    assert!(count("trap") >= 1, "no trap row");
+    let mut ids: Vec<&str> = rows.iter().map(|row| golden_str(row, "id")).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), rows.len(), "duplicate golden row id");
+    for (row_id, _) in GOLDEN_LOOKS_WRONG {
+        assert!(
+            ids.contains(row_id),
+            "looks-wrong row {row_id} not in fixture"
+        );
+    }
+
+    let (dir, paths) = build_golden_corpus(&fixture);
+    let mut failures = Vec::new();
+    for row in rows {
+        let row_id = golden_str(row, "id");
+        let query = golden_str(row, "query");
+        let as_of = row["as_of"].as_str().unwrap_or_default();
+        let mut want_conflicts: Vec<Vec<String>> = row["conflicts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(golden_strings)
+            .collect();
+        want_conflicts.sort();
+        let want = GoldenOutcome {
+            status: golden_str(row, "status").to_string(),
+            claims: golden_strings(&row["claims"]),
+            conflicts: want_conflicts,
+            promotion_candidates: golden_strings(&row["promotion_candidates"]),
+        };
+        for layer in ["lib:trusted_query", "cli:zbrain ask", "mcp:memory_ask"] {
+            let got = golden_outcome(layer, row_id, &golden_ask(layer, &paths, query, as_of));
+            if got != want {
+                failures.push(format!(
+                    "{layer} {row_id} ({query:?} as_of={as_of:?}):\n  want {want:?}\n  got  {got:?}"
+                ));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        failures.is_empty(),
+        "{} golden mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
