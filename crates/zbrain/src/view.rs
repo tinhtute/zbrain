@@ -1215,6 +1215,7 @@ mod tests {
             verified_key_id: "k".into(),
             verified_sig: "sig".into(),
             stale_after: "sa".into(),
+            about: Vec::new(),
             sources: vec![
                 ClaimSource {
                     id: "src1".into(),

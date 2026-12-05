@@ -1369,6 +1369,14 @@ const GOLDEN_LOOKS_WRONG: &[(&str, &str)] = &[
     ),
 ];
 
+/// Rows added after the committed baseline was generated. Each is asserted
+/// against its fixture expectation like any other row and left out of the
+/// exact baseline comparison. The exemption cannot linger: the test fails
+/// once the committed baseline has a row with a listed id, so regenerating
+/// the baseline forces the id out of this list. Committed rows stay
+/// byte-strict.
+const GOLDEN_BASELINE_PENDING: &[&str] = &[];
+
 fn golden_time(value: &serde_json::Value) -> chrono::DateTime<Utc> {
     chrono::DateTime::parse_from_rfc3339(value.as_str().expect("timestamp string"))
         .expect("RFC3339 timestamp")
@@ -1433,6 +1441,7 @@ fn golden_claim(op: &serde_json::Value, at: chrono::DateTime<Utc>) -> Claim {
         conflicts_with: golden_strings(&op["conflicts_with"]),
         stale_after: op["stale_after"].as_str().unwrap_or_default().to_string(),
         body: format!("{}\n", golden_str(op, "body")),
+        about: golden_strings(&op["about"]),
         ..Claim::default()
     }
 }
@@ -1442,6 +1451,11 @@ fn golden_claim(op: &serde_json::Value, at: chrono::DateTime<Utc>) -> Claim {
 fn build_golden_corpus(fixture: &serde_json::Value) -> (std::path::PathBuf, Paths) {
     let key_init_at = golden_time(&fixture["key_init_at"]);
     let (dir, paths) = golden_paths(key_init_at);
+    if let Some(subjects) = fixture["ontology_subjects"].as_str() {
+        let ontology = paths.workspaces_dir.join("research/ontology");
+        std::fs::create_dir_all(&ontology).unwrap();
+        std::fs::write(ontology.join("subjects.yaml"), subjects).unwrap();
+    }
     let mut last = key_init_at;
     for op in fixture["ops"].as_array().expect("ops array") {
         let at = golden_time(&op["at"]);
@@ -1672,6 +1686,9 @@ fn eval_golden_outcome() {
             "looks-wrong row {row_id} not in fixture"
         );
     }
+    for row_id in GOLDEN_BASELINE_PENDING {
+        assert!(ids.contains(row_id), "pending row {row_id} not in fixture");
+    }
 
     let (dir, paths) = build_golden_corpus(&fixture);
     let mut failures = Vec::new();
@@ -1694,10 +1711,20 @@ fn eval_golden_outcome() {
             conflicts: want_conflicts,
             promotion_candidates: golden_strings(&row["promotion_candidates"]),
         };
+        // An expected-fail row records a feature that has not landed yet:
+        // every layer must still disagree with it, and it stays out of the
+        // exact baseline. An unexpected pass fails so the marker is removed.
+        let expected_fail = row["expected_fail"].as_str();
         let mut observed = None;
         for layer in ["lib:trusted_query", "cli:zbrain ask", "mcp:memory_ask"] {
             let got = golden_outcome(layer, row_id, &golden_ask(layer, &paths, query, as_of));
-            if got != want {
+            if let Some(reason) = expected_fail {
+                if got == want {
+                    failures.push(format!(
+                        "{layer} {row_id} ({query:?}): expected-fail row passes; drop its expected_fail marker ({reason})"
+                    ));
+                }
+            } else if got != want {
                 failures.push(format!(
                     "{layer} {row_id} ({query:?} as_of={as_of:?}):\n  want {want:?}\n  got  {got:?}"
                 ));
@@ -1707,7 +1734,9 @@ fn eval_golden_outcome() {
                 Some(first) => assert_eq!(first, &got, "{layer} {row_id}: layers disagree"),
             }
         }
-        baseline_rows.push(golden_baseline_row(row, &observed.unwrap()));
+        if expected_fail.is_none() {
+            baseline_rows.push(golden_baseline_row(row, &observed.unwrap()));
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
@@ -1719,11 +1748,10 @@ fn eval_golden_outcome() {
 
     // Exact per-query baseline (plan R2/T3). Regenerate only on purpose with
     // ZBRAIN_GOLDEN_UPDATE=1; a normal run never writes it.
-    let current = golden_baseline_text(baseline_rows);
     let baseline_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/proofs/eval-golden-baseline.json");
     if std::env::var("ZBRAIN_GOLDEN_UPDATE").as_deref() == Ok("1") {
-        std::fs::write(&baseline_path, &current).unwrap();
+        std::fs::write(&baseline_path, golden_baseline_text(baseline_rows)).unwrap();
         return;
     }
     let committed = std::fs::read_to_string(&baseline_path).unwrap_or_else(|err| {
@@ -1732,6 +1760,24 @@ fn eval_golden_outcome() {
             baseline_path.display()
         )
     });
+    let committed_ids: Vec<String> = serde_json::from_str::<serde_json::Value>(&committed)
+        .ok()
+        .and_then(|document| document["rows"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_string))
+        .collect();
+    let lingering: Vec<&str> = GOLDEN_BASELINE_PENDING
+        .iter()
+        .copied()
+        .filter(|id| committed_ids.iter().any(|committed_id| committed_id == id))
+        .collect();
+    assert!(
+        lingering.is_empty(),
+        "rows {lingering:?} are in the committed baseline; remove them from GOLDEN_BASELINE_PENDING so they are held byte-exact"
+    );
+    baseline_rows.retain(|row| !GOLDEN_BASELINE_PENDING.contains(&golden_str(row, "id")));
+    let current = golden_baseline_text(baseline_rows);
     if committed != current {
         panic!(
             "golden baseline drift in docs/proofs/eval-golden-baseline.json; if the change is intended, regenerate with ZBRAIN_GOLDEN_UPDATE=1 and record why in the plan's Progress\n{}",

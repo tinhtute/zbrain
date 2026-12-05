@@ -456,6 +456,69 @@
       "promotion_candidates": [],
       "query": "certificate expiry reminder",
       "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_f1000000000000000000000000000002",
+          "rank": 1
+        },
+        {
+          "id": "clm_f1000000000000000000000000000001",
+          "rank": 2
+        }
+      ],
+      "conflicts": [],
+      "id": "alias-subject-ready",
+      "promotion_candidates": [
+        "clm_f1000000000000000000000000000003"
+      ],
+      "query": "hydrology",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_f1000000000000000000000000000002",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "alias-normalized-about",
+      "promotion_candidates": [],
+      "query": "survey hydrology",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_f1000000000000000000000000000002",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "subject-slug-ready",
+      "promotion_candidates": [],
+      "query": "tide gauge datum",
+      "status": "ready"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "alias-draft-only-gap",
+      "promotion_candidates": [
+        "clm_f1000000000000000000000000000003"
+      ],
+      "query": "silt estuary",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "alias-unused-subject-gap",
+      "promotion_candidates": [],
+      "query": "ceramics",
+      "status": "gap"
     }
   ],
   "schema": "zbrain.eval-golden-baseline/v1"
