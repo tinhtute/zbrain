@@ -1,5 +1,4 @@
-//! query.rs — port of internal/runtime/query.go: fail-closed trusted query
-//! (ask), canonical index binding, contradiction surfacing, temporal recall,
+//! query.rs — fail-closed trusted query (ask), gap-ledger recording, canonical index binding, contradiction surfacing, temporal recall,
 //! and hybrid (RRF) retrieval over the loopback embedding sidecar.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -13,7 +12,7 @@ use crate::claims::{
     ClaimStore, Contradiction,
 };
 use crate::coordination::{
-    acquire_workspace_lock, run_workspace_generation_test_hook,
+    acquire_workspace_lock, append_gap_ledger, run_workspace_generation_test_hook,
     WORKSPACE_GENERATION_HOOK_TRUSTED_QUERY_AFTER_LOCKING,
 };
 use crate::embedder::{embedding_text, shares_meaningful_token, EmbeddingStore};
@@ -185,7 +184,22 @@ pub fn resolve_query_scopes(
     })
 }
 
+/// Runs the fail-closed trusted query behind CLI `ask` and MCP `memory_ask`.
+/// A `gap` answer appends the query to the primary workspace's gap ledger
+/// (query, time, workspace only). A ledger failure is ignored: it never
+/// changes the response.
 pub fn trusted_query(
+    paths: &Paths,
+    options: TrustedQueryOptions,
+) -> Result<TrustedQueryResponse, IndexError> {
+    let response = trusted_query_unrecorded(paths, options)?;
+    if response.status == QUERY_STATUS_GAP {
+        let _ = append_gap_ledger(paths, &response.scopes.primary, &response.query, Utc::now());
+    }
+    Ok(response)
+}
+
+fn trusted_query_unrecorded(
     paths: &Paths,
     options: TrustedQueryOptions,
 ) -> Result<TrustedQueryResponse, IndexError> {
