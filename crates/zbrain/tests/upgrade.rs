@@ -576,4 +576,6 @@ fn upgrade_before_key_init_lists_nothing_for_key_init_to_sign() {
     assert_eq!(report["owner_key"], false, "{report}");
     assert!(report.get("resign").is_none(), "{report}");
     assert!(report.get("unsigned").is_none(), "{report}");
+    let note = report["note"].as_str().unwrap_or_default();
+    assert!(note.contains("zbrain key init"), "{report}");
 }

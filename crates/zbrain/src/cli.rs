@@ -925,6 +925,8 @@ impl App {
             /// legacy then, and `key init` is what signs it.
             #[serde(skip_serializing_if = "Option::is_none")]
             unsigned: Option<Vec<UnsignedClaimEntry>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            note: Option<&'static str>,
             index_fresh: bool,
             #[serde(skip_serializing_if = "String::is_empty")]
             index_fresh_error: String,
@@ -938,6 +940,10 @@ impl App {
                 migration,
                 resign,
                 unsigned,
+                note: (!owner_key).then_some(
+                    "no owner key yet: run `zbrain key init` to sign approved claims; \
+                     re-sign and the unsigned list run once the key exists",
+                ),
                 index_fresh,
                 index_fresh_error,
             },
