@@ -226,12 +226,16 @@ impl App {
             schema_version: u32,
             #[serde(flatten)]
             summary: IndexSummary,
+            gap_ledger_count: u64,
         }
+        let gap_ledger_count =
+            crate::coordination::gap_ledger_count(&self.paths, &workspace).unwrap_or(0);
         write_json(
             &mut self.stdout,
             &StatusOutput {
                 schema_version: 2,
                 summary,
+                gap_ledger_count,
             },
         )
     }

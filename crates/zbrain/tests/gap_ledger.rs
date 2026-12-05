@@ -158,6 +158,11 @@ impl std::io::Write for SharedOut {
 
 /// Runs CLI `ask` in-process and returns its raw stdout.
 fn cli_ask(fx: &Fixture, query: &str) -> String {
+    cli_run(fx, &["ask", "--workspace", "research", query])
+}
+
+/// Runs one CLI command in-process and returns its raw stdout.
+fn cli_run(fx: &Fixture, args: &[&str]) -> String {
     let out = SharedOut::default();
     let mut app = App {
         stdout: Box::new(out.clone()),
@@ -169,12 +174,9 @@ fn cli_ask(fx: &Fixture, query: &str) -> String {
             Utc.with_ymd_and_hms(2026, 9, 1, 9, 0, 0).unwrap(),
         )),
     };
-    let argv: Vec<String> = ["ask", "--workspace", "research", query]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     app.run(&argv)
-        .unwrap_or_else(|err| panic!("ask {query:?} failed: {err}"));
+        .unwrap_or_else(|err| panic!("{args:?} failed: {err}"));
     let raw = String::from_utf8(out.0.borrow().clone()).unwrap();
     raw
 }
@@ -340,4 +342,21 @@ fn memory_status_reports_gap_ledger_count() {
     mcp_ask(&fx, "another missing topic");
     cli_ask(&fx, READY_QUERY);
     assert_eq!(status(&fx)["gap_ledger_count"], 2, "{}", status(&fx));
+}
+
+#[test]
+fn cli_status_reports_gap_ledger_count_last() {
+    let fx = fixture("cli-status");
+    let status = |fx: &Fixture| -> serde_json::Value {
+        serde_json::from_str(&cli_run(fx, &["status", "--workspace", "research"])).unwrap()
+    };
+    assert_eq!(status(&fx)["gap_ledger_count"], 0);
+
+    cli_ask(&fx, GAP_QUERY);
+    cli_ask(&fx, READY_QUERY);
+    let raw = cli_run(&fx, &["status", "--workspace", "research"]);
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(value["gap_ledger_count"], 1, "{raw}");
+    let last_key = raw.trim_end().trim_end_matches('}').trim_end();
+    assert!(last_key.ends_with("\"gap_ledger_count\": 1"), "{raw}");
 }

@@ -1136,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_html_matches_go_oracle() {
+    fn escape_html_escapes_special_chars() {
         assert_eq!(escape_html("&<>\"'"), "&amp;&lt;&gt;&#34;&#39;");
         assert_eq!(escape_html("plain · text"), "plain · text");
     }
