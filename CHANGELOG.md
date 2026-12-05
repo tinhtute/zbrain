@@ -6,6 +6,8 @@
 - Every `ask`/`memory_ask` that returns `gap` appends `{query, at, workspace}` to `<workspace>/.zbrain/gap-ledger.jsonl` (mode 0600; no answers or session content). `zbrain status` and MCP `memory_status` report `gap_ledger_count`.
 - Optional claim frontmatter `zbrain.about` plus the advisory workspace registry `ontology/subjects.yaml` (problems are lint warnings, colliding aliases are dropped, an unparseable registry reads as empty). `reindex` builds the graph from verified claims only and writes a derived "Where to start" map (at most 40 lines) at `<ZBRAIN_HOME>/indexes/<workspace>.map.md` (mode 0600); `ask` and MCP never return it. `zbrain.about` is outside the digest and the signature, so editing it keeps an approved claim trusted. Editing, creating or deleting the registry makes `ask` fail closed until `reindex`.
 - Viewer: `/api/claims` with spans now returns valid JSON (it was invalid before); JSON control characters use the short `\b` and `\f` escapes.
+- MCP: protocol revisions `2024-11-05` and `2025-03-26` are retired. A legacy initialize that asks for them negotiates to `2025-11-25`, and `server/discover` advertises `2026-07-28`, `2025-11-25` and `2025-06-18`.
+- Index schema version 4 (the registry is a trust input). Older indexes fail closed with "unsupported index schema version" until `zbrain reindex`.
 - Docs: surface proof, README, site docs and agent rules synced to the current CLI; `assets/engine/*-rules.md` no longer name removed commands.
 
 ## 0.5.0 (2026-11-17) — signed approvals and trust hardening

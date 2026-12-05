@@ -71,7 +71,8 @@ integration surfaces described in [`docs/trusted-agent-gateway-spec.md`](docs/tr
 
 - `zbrain mcp serve` runs the trusted-agent gateway over stdio. Protocol frames
   stay on stdout and diagnostics stay on stderr. It speaks the MCP protocol
-  revisions `2024-11-05` through `2025-11-25` via the legacy handshake and the
+  revisions `2025-06-18` and `2025-11-25` via the legacy handshake (older
+  revisions negotiate to `2025-11-25`) and the
   stateless `2026-07-28` revision (`server/discover`, per-request `_meta`);
   tasks/MRTR/subscriptions extensions are not advertised.
 - `zbrain approval show <challenge-id>` and `zbrain approval grant <challenge-id>`
