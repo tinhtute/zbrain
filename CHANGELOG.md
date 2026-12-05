@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- `ask --as-of`: the middle link of a supersession chain (v1 → v2 → v3) now answers with v2 for a time inside v2's active window. Before, v2's own approval, recorded as a "supersede" transition, was read as its end, so the query returned `gap`. Only the terminal supersede or revoke transition ends a claim's window now. The golden row `asof-chain-middle` and its baseline are updated.
+
 ## 0.6.0 (2026-12-05) — lean runtime, gap ledger and subject map
 
 Fewer commands and owner steps, a measured answer baseline, and a security fix

@@ -1350,14 +1350,6 @@ const GOLDEN_FIXTURE: &str = include_str!("fixtures/golden/golden.json");
 /// They stay asserted as-is (the golden set freezes behavior); fixing them is
 /// out of scope for the measure phase.
 const GOLDEN_LOOKS_WRONG: &[(&str, &str)] = &[
-    // golden: looks wrong — as of 2026-07-25 the chain's middle link (v2,
-    // approved 07-20, superseded 07-30) was the active claim, but
-    // match_temporal_claim stops at v2's own approval transition (recorded
-    // with kind "supersede" at 07-20 <= as_of), so the query gaps.
-    (
-        "asof-chain-middle",
-        "middle link of a supersession chain is never active under --as-of",
-    ),
     // golden: looks wrong — the token-refresh/session-renewal pair blocks
     // when asked from the declaring side (blocked-target-outside-page) but
     // answers ready from the target side, because only returned claims'
