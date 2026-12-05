@@ -1,5 +1,4 @@
-//! search.rs — port of internal/runtime/search.go: the legacy workspace-wide
-//! markdown search used outside the FTS index (wiki/ only, token scoring).
+//! search.rs — the legacy workspace-wide markdown search used outside the FTS index (wiki/ only, token scoring).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

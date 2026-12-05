@@ -144,7 +144,7 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 pub fn ensure_directory_mode(path: &Path, mode: u32) -> Result<(), std::io::Error> {
-    // Port of Go's os.MkdirAll(path, mode) semantics: permission bits apply to
+    // MkdirAll semantics: permission bits apply to
     // every directory created along the chain, not just the leaf.
     let mut missing = Vec::new();
     let mut probe = path;

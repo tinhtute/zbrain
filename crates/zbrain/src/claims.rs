@@ -1,6 +1,6 @@
-//! claims.rs — port of internal/runtime/claim.go and claim_store.go (m2
-//! surface: parse/render/validate/digests/contradictions, WriteDraft, Read,
-//! ScanWorkspace/ScanWorkspaceTrusted, write-once canonical Markdown).
+//! claims.rs — the claim model and store: parse/render/validate/digests/
+//! contradictions, write_draft, read, scan_workspace/scan_workspace_trusted,
+//! and write-once canonical Markdown.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
@@ -78,6 +78,11 @@ pub struct Claim {
     pub tags: Vec<String>,
     pub transitions: Vec<ClaimTransition>,
     pub body: String,
+    /// `zbrain.about`: subject slugs or aliases from the workspace registry
+    /// (`ontology/subjects.yaml`). Navigation metadata only: it is rendered
+    /// but blanked from both digests, so it is never part of the signed
+    /// approval message and editing it never invalidates an approval.
+    pub about: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -307,6 +312,7 @@ struct ZbrainProfileYaml {
     conflicts_with: Vec<String>,
     contradicts: Vec<ContradictionYaml>,
     transitions: Vec<ClaimTransitionYaml>,
+    about: Vec<String>,
 }
 
 #[derive(Default)]
@@ -464,6 +470,7 @@ impl ZbrainProfileYaml {
                 .iter()
                 .map(ClaimTransitionYaml::from_map)
                 .collect::<Result<Vec<_>, _>>()?,
+            about: de::string_list(map, "about")?,
         })
     }
 }
@@ -668,6 +675,7 @@ fn parse_legacy_claim_frontmatter(
         tags: metadata.tags,
         transitions: transitions_from_yaml(metadata.transitions),
         body: String::from_utf8_lossy(body).to_string(),
+        about: Vec::new(),
     };
     if let Err(err) = validate_claim(&claim) {
         let digest_error = err.to_string().contains("claim verified.digest");
@@ -725,6 +733,7 @@ fn parse_okf_claim_frontmatter(
         tags: metadata.tags,
         transitions: transitions_from_yaml(metadata.zbrain.transitions),
         body: String::from_utf8_lossy(body).to_string(),
+        about: metadata.zbrain.about,
         ..Claim::default()
     };
     if claim.tier.is_empty() {
@@ -769,7 +778,7 @@ fn validate_claim_path_id(rel_path: &str, id: &str) -> Result<(), ClaimError> {
 }
 
 /// RenderClaimMarkdown: canonical frontmatter + body; digest premise of the
-/// whole migration (must stay byte-identical to the Go oracle).
+/// signed approvals (existing canonical files must keep rendering byte-identically).
 pub fn render_claim_markdown(claim: &Claim) -> Result<Vec<u8>, ClaimError> {
     validate_claim(claim)?;
 
@@ -813,6 +822,9 @@ pub fn render_claim_markdown(claim: &Claim) -> Result<Vec<u8>, ClaimError> {
     }
     if !claim.transitions.is_empty() {
         zbrain_entries.push(("transitions", transitions_to_yaml(&claim.transitions)));
+    }
+    if !claim.about.is_empty() {
+        zbrain_entries.push(("about", Yaml::string_list(&claim.about)));
     }
 
     let mut metadata: Vec<(&str, Yaml)> = vec![
@@ -1223,7 +1235,10 @@ pub fn validate_claim_approval(claim: &Claim) -> Result<(), ClaimError> {
 /// Digest of the current canonical serialization, hashed immediately before
 /// preparing a challenge and compared again before applying one.
 pub fn claim_canonical_digest(claim: &Claim) -> Result<String, ClaimError> {
-    let rendered = render_claim_markdown(claim)?;
+    let rendered = render_claim_markdown(&Claim {
+        about: Vec::new(),
+        ..claim.clone()
+    })?;
     Ok(format!("sha256:{}", sha256_hex(&rendered)))
 }
 
@@ -1235,6 +1250,7 @@ pub fn claim_verification_digest(claim: &Claim) -> Result<String, ClaimError> {
         verified_alg: String::new(),
         verified_key_id: String::new(),
         verified_sig: String::new(),
+        about: Vec::new(),
         ..claim.clone()
     };
     let rendered = render_claim_markdown(&unsigned)?;
@@ -2198,7 +2214,7 @@ pub fn write_claim_atomic(path: &Path, claim: &Claim) -> Result<(), ClaimError> 
 }
 
 // ---------------------------------------------------------------------------
-// Tests (port of claim_test.go and the m2-reachable claim_store_test.go set).
+// Tests.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -2262,6 +2278,39 @@ mod tests {
     }
 
     // -- claim_test.go ------------------------------------------------------
+
+    #[test]
+    fn about_round_trips_and_stays_out_of_digests() {
+        let claim = Claim {
+            about: vec!["deploy-pipeline".into(), "deployment".into()],
+            ..valid_owner_claim()
+        };
+        let rendered = String::from_utf8(render_claim_markdown(&claim).unwrap()).unwrap();
+        assert!(rendered.contains("about:"), "{rendered}");
+        let parsed =
+            parse_claim_markdown("projects", "projects/about.md", rendered.as_bytes()).unwrap();
+        assert_eq!(parsed.about, claim.about);
+        assert_eq!(
+            String::from_utf8(render_claim_markdown(&parsed).unwrap()).unwrap(),
+            rendered
+        );
+
+        let bare = Claim {
+            about: Vec::new(),
+            ..claim.clone()
+        };
+        assert!(!String::from_utf8(render_claim_markdown(&bare).unwrap())
+            .unwrap()
+            .contains("about:"));
+        assert_eq!(
+            claim_verification_digest(&claim).unwrap(),
+            claim_verification_digest(&bare).unwrap()
+        );
+        assert_eq!(
+            claim_canonical_digest(&claim).unwrap(),
+            claim_canonical_digest(&bare).unwrap()
+        );
+    }
 
     #[test]
     fn claim_id_format() {

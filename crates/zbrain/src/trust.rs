@@ -1,5 +1,4 @@
-// Port of internal/runtime/trust_validation.go: memoized support-closure
-// validation. Only approved claims with valid verification digests (and no
+// Memoized support-closure validation. Only approved claims with valid verification digests (and no
 // dependency cycles) are trusted; everything else fails closed with a
 // structured TrustValidationError.
 use std::collections::HashMap;
@@ -398,7 +397,7 @@ fn combine_trust_path(current: &[String], suffix: &[String]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Tests (port of trust_validation_test.go).
+// Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]

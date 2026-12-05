@@ -7,9 +7,8 @@ use include_dir::{include_dir, Dir, DirEntry};
 
 use crate::paths::Paths;
 
-// include_dir embeds the whole assets/ tree (also assets/view and embed.go),
-// so extraction re-applies the go:embed patterns from assets/embed.go before
-// copying; this keeps the extracted set identical to the Go binary.
+// include_dir embeds the whole assets/ tree (also assets/view), so extraction
+// filters it to the runtime set (README.md plus the EMBED_PREFIXES trees).
 pub static BUNDLED_ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../assets");
 
 const EMBED_PREFIXES: [&str; 4] = ["agents/", "engine/", "skills/", "templates/"];
@@ -46,9 +45,6 @@ pub fn extract_bundled_assets(paths: &Paths) -> Result<ExtractionResult, AssetsE
 
     let mut result = ExtractionResult::default();
     for path in files {
-        if path.ends_with(".go") {
-            continue;
-        }
         if path.starts_with("workspaces/") {
             result.skipped.push(path.to_string());
             continue;
@@ -110,7 +106,7 @@ fn collect_files<'a>(dir: &'a Dir<'a>, out: &mut Vec<&'a str>) {
     }
 }
 
-/// Files matched by the go:embed pattern in assets/embed.go.
+/// Asset paths that `setup` extracts into the runtime root.
 pub fn embedded_asset_paths() -> Vec<&'static str> {
     let mut files = Vec::new();
     collect_files(&BUNDLED_ASSETS, &mut files);
@@ -125,7 +121,7 @@ fn is_embedded(path: &str) -> bool {
     }
     for prefix in EMBED_PREFIXES {
         if let Some(rest) = path.strip_prefix(prefix) {
-            // go:embed skips dot/underscore entries while recursing.
+            // Dot and underscore entries are never extracted.
             return rest
                 .split('/')
                 .all(|component| !component.starts_with('.') && !component.starts_with('_'));

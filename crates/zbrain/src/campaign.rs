@@ -1,4 +1,4 @@
-// Port of internal/runtime/campaign.go: resumable bulk authoring of claim
+// Resumable bulk authoring of claim
 // drafts. It never approves, supersedes, revokes, or reindexes: submission
 // reuses the existing claim-draft write path, so every campaign claim is born
 // a draft.
@@ -509,7 +509,7 @@ fn validate_campaign_run_file(run: &CampaignRun, expected_run_id: &str) -> Resul
 }
 
 // ---------------------------------------------------------------------------
-// Tests (port of campaign_test.go).
+// Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1047,7 +1047,7 @@ mod tests {
         // covers the implementation half only; the test half (below) names the
         // forbidden tokens itself.
         let source = include_str!("campaign.rs")
-            .split("// Tests (port of campaign_test.go)")
+            .split("\n#[cfg(test)]")
             .next()
             .unwrap_or_default();
         for forbidden in [

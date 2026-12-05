@@ -1,8 +1,6 @@
-// Port of internal/runtime/challenge.go plus the challenge-gated lifecycle
-// entry points of internal/runtime/lifecycle.go (PrepareChallenge,
-// ApplyChallenge[Batch], validateChallengeAgainstClaim,
-// firstSupersededVerificationDigest) and the owner grant walk from
-// internal/cli (approval show/grant with TTY confirmation).
+// Owner-pinned lifecycle approvals: single-use challenges, the challenge-gated
+// lifecycle entry points (prepare, apply, apply batch) and the owner grant walk
+// (approval show/grant with TTY confirmation).
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -1552,7 +1550,7 @@ impl ClaimStore {
 }
 
 // ---------------------------------------------------------------------------
-// Owner grant walk (port of internal/cli approval show/grant). Prompts go to
+// Owner grant walk (approval show/grant). Prompts go to
 // the given diagnostics writer; confirmations come from the injectable
 // ApprovalPrompt so the ceremony is drivable without a real terminal.
 // ---------------------------------------------------------------------------
@@ -1732,9 +1730,7 @@ pub fn run_grant_batch(
 }
 
 // ---------------------------------------------------------------------------
-// Tests (port of challenge_test.go, challenge_batch_test.go, the challenge
-// subset of claim_store_test.go / transition_test.go, and grant-walk cases
-// from internal/cli/cli_test.go that are reachable without the m7 CLI).
+// Tests: challenges, batches, challenge-gated transitions and the grant walk.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]

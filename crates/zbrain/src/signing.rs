@@ -31,7 +31,7 @@ pub const APPROVAL_ALGORITHM: &str = "ed25519";
 /// copied into another workspace does not verify there.
 pub const APPROVAL_SIGNING_DOMAIN: &str = "zbrain.approval/v2";
 /// Pre-release message without the workspace. Accepted only by
-/// `claim resign` as proof for the v1 -> v2 upgrade, never for trust.
+/// `zbrain upgrade` as proof for the v1 -> v2 upgrade, never for trust.
 pub const APPROVAL_SIGNING_DOMAIN_V1: &str = "zbrain.approval/v1";
 pub const GRANT_SIGNING_DOMAIN: &str = "zbrain.grant/v1";
 pub const KEY_DIR_NAME: &str = "zbrain-keys";
@@ -532,7 +532,7 @@ pub fn verify_claim_signature(
 }
 
 /// Verify a pre-release v1 signature (no workspace binding). Only
-/// `claim resign` uses this, as proof the owner key already approved this
+/// `zbrain upgrade` uses this, as proof the owner key already approved this
 /// exact verified block; it never makes a claim trusted.
 pub fn verify_claim_signature_v1(claim: &Claim, store: &KeyStore) -> Result<(), KeyError> {
     verify_claim_with(claim, store, |key_id| approval_message_v1(claim, key_id))

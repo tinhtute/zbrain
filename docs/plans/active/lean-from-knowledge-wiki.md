@@ -69,7 +69,7 @@ updated: 2026-12-05
 - integrator (tui): after each merge, rebase the next branch, then run `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && make smoke`. `docs/proofs/eval-golden-baseline.json` must not change unless the phase is meant to change it. Only the integrator regenerates `docs/proofs/lean-baseline.json`, once per merge, and commits it with that merge. Phase agents never write that file. Phase agents run narrow checks (`--lib <mod>`, one `--test`) to keep cargo builds from thrashing.
 - file ownership (one writer per file): R5 shims are removed by whichever phase owns the file. `upgrade-command`: `cli.rs` dispatch arms and `lifecycle.rs`. `gap-ledger`: `query.rs`, `coordination.rs`, `paths.rs`, and `cli.rs` `run_status` only. `slim-graph-p1`: `claims.rs`, `index.rs`, `lint.rs`, and the new ontology and map modules. `cut-go-shims`: every other file the R5 rg lists. `docs-surface`: `README.md`, `AGENTS.md`, `CLAUDE.md`, `docs/proofs/surface.txt`, `docs/benchmark.md`, `assets/` text. R5 baseline at re-map: 53 matches in 21 files.
 - phase_slug: `measure-gate`
-  status: planned
+  status: checked
   - story_id: 01M92CVSTDGKGYGN7H3EC8TGFM
   - goal: R1, R2, R3 | depends_on: none | merge_after: none (merges first)
   - surfaces: `crates/zbrain/tests/eval_suite.rs`, `crates/zbrain/tests/fixtures/golden/`, `docs/proofs/eval-golden-baseline.json`, `scripts/lean-baseline.sh`, `docs/proofs/lean-baseline.json` | avoided: `crates/zbrain/src/`
@@ -81,7 +81,7 @@ updated: 2026-12-05
     - T3 exact per-query baseline (owner: engineer, writes `tests/eval_suite.rs`, `docs/proofs/eval-golden-baseline.json` only; depends T1). Output: the test serializes status, ids and rank per query and diffs them exactly against the committed baseline; regenerating it takes an explicit env flag. Check: `cargo test -p zbrain --test eval_suite`, plus a deliberate one-row edit to the baseline that turns the test red.
   - phase check: `cargo test --workspace && bash scripts/lean-baseline.sh | diff - docs/proofs/lean-baseline.json && cargo clippy --workspace --all-targets -- -D warnings`
 - phase_slug: `cut-go-shims`
-  status: planned
+  status: checked
   - story_id: 01M92CVSTD6A68J52X24W4SN73
   - goal: R5 (files it owns) | depends_on: none | merge_after: measure-gate
   - surfaces: `view.rs`, `campaign.rs`, `eval.rs`, `embedder.rs`, `search.rs`, `trust.rs`, `approval.rs`, `term.rs`, `evidence.rs`, `manifest.rs`, `transition.rs`, `index_state.rs`, `mcp/transport.rs` (40 matches) | avoided: files owned by other phases, signing format, digest computation, OKF claim format
@@ -90,7 +90,7 @@ updated: 2026-12-05
     - T1 `view.rs` and the other owned files (owner: engineer, writes the surfaces above only). Output: each match removed or annotated `keep: <reason>`; Go-shaped JSON helpers in `view.rs` removed; the transition journal keeps reading the old format, with a recovery test over an old journal. Check: `cargo test -p zbrain --lib`.
   - phase check: `rg -n -i 'byte-compatible|_go_json|port of' <owned files> | rg -v 'keep:'` returns nothing; after merge, the golden baseline is unchanged
 - phase_slug: `upgrade-command`
-  status: planned
+  status: checked
   - story_id: 01M92CVSTDC5XAVYM1BP5CCQKX
   - goal: R7, R5 (`cli.rs`, `lifecycle.rs`) | depends_on: none | merge_after: measure-gate
   - surfaces: `cli.rs` dispatch arms, `lifecycle.rs`, `tests/upgrade.rs`, `scripts/smoke.sh` | avoided: `signing.rs`, `approval.rs` signing logic, `key init`, `cli.rs` `run_status`, all docs (`docs-surface` owns them)
@@ -101,7 +101,7 @@ updated: 2026-12-05
     - T2 implement `upgrade` (same engineer, writes `cli.rs` dispatch, `lifecycle.rs`, `scripts/smoke.sh` only; depends T1). Output: `upgrade` dispatches to the existing migrate and resign code; the `migrate` and `claim resign` dispatch arms are removed; smoke uses `upgrade`; R5 matches in the owned files are removed or kept. Check: `cargo test -p zbrain --test upgrade && cargo run -q -p zbrain -- --help | rg -n 'migrate okf|claim resign'` returns nothing.
   - phase check: `cargo test --workspace && make smoke` (CLI count 20 in the integrator's lean-baseline)
 - phase_slug: `gap-ledger`
-  status: planned
+  status: checked
   - story_id: 01M92CVSTD1N81HCP91FSVP75N
   - goal: R11, R5 (`query.rs`, `coordination.rs`, `paths.rs`) | depends_on: none | merge_after: measure-gate
   - surfaces: `query.rs` (post-result hook), `coordination.rs` control directory, `paths.rs`, `cli.rs` `run_status` only, `mcp/gateway.rs` (`memory_status`) | avoided: MCP audit log content, `cli.rs` dispatch
@@ -112,7 +112,7 @@ updated: 2026-12-05
     - T2 implement (same engineer; depends T1). Output: the ledger plus R5 cleanup in the owned files. Check: `cargo test -p zbrain --lib query coordination paths` and the new tests.
   - phase check: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings`
 - phase_slug: `slim-graph-p1`
-  status: planned
+  status: checked
   - story_id: 01M92CVSTDHH5R1RRBSE65MRD1
   - goal: R9, R10, R5 (`claims.rs`, `index.rs`, `lint.rs`) | depends_on: measure-gate T1 commit (branches from it) | merge_after: measure-gate, cut-go-shims, upgrade-command, gap-ledger
   - surfaces: `claims.rs` (parse `zbrain.about`), `index.rs` (nodes/edges from the verified scan; map written at rebuild), `lint.rs` (unknown-`about` warning), the new `ontology/subjects.yaml` loader and map renderer modules, `tests/eval_suite.rs` golden rows, `tests/fixtures/golden/` | avoided: signing, digest inputs, query ranking, `paths.rs` (the map path comes from the existing index path helpers), `wiki/`, query result assembly
@@ -137,7 +137,7 @@ updated: 2026-12-05
     - T2 cut old revisions (owner: engineer, writes `mcp/protocol.rs`, `mcp/server.rs` tests only; depends T1, and runs only if T1 found no client on an old revision). Output: `SUPPORTED_PROTOCOL_VERSIONS` has 3 entries; a legacy initialize with an old revision negotiates to `2025-11-25`; a stateless `_meta` with an old revision gets the unsupported error. Check: `cargo test -p zbrain --lib mcp` and `rg -n '2024-11-05|2025-03-26' crates/zbrain/src/mcp` returns nothing.
   - phase check: `cargo test --workspace`
 - phase_slug: `batch-approval-adr`
-  status: planned
+  status: done
   - story_id: 01M92CVSTDA64MMKWSC5RFEDWY
   - goal: R8 | depends_on: none | merge_after: none
   - surfaces: `docs/adr/0003-batch-approval.md` | avoided: all code
@@ -148,7 +148,7 @@ updated: 2026-12-05
     - T2 write the ADR (owner: tui, writes the ADR only; depends T1). Check: `test -f docs/adr/0003-batch-approval.md`, then the owner decision is recorded in `## Decisions`.
   - phase check: `test -f docs/adr/0003-batch-approval.md && git diff --check`
 - phase_slug: `docs-surface`
-  status: planned
+  status: in-progress
   - story_id: 01M92CVSTDXRZ8RQ20W9NW26FK
   - goal: R4, plus the docs for R6, R7, R10 and R11 | depends_on: none (the R4 drift edits start at t=0) | merge_after: every other phase (merges last)
   - surfaces: `CLAUDE.md`, `AGENTS.md`, `README.md`, `docs/proofs/surface.txt`, `docs/benchmark.md`, `assets/embed.go`, `assets/` skill text naming the old commands | avoided: all code
@@ -160,10 +160,32 @@ updated: 2026-12-05
   - phase check: `make smoke && bash scripts/lean-baseline.sh | diff - docs/proofs/lean-baseline.json && git diff --check`
 
 ## Progress
-- none
+- 2026-12-05T07:01Z swarm t=0 dispatched from lean-from-kw @ a039e78. Each writer has a worktree under /Users/tinhtute/Lab/zbrain-wt/<unit>:
+  - measure-gate T1: engineer (opus), branch lean/measure-gate
+  - measure-gate T2: worker (sonnet), branch lean/measure-baseline
+  - cut-go-shims: engineer (opus), branch lean/cut-go-shims
+  - upgrade-command: engineer (opus), branch lean/upgrade-command
+  - gap-ledger: engineer (opus), branch lean/gap-ledger
+  - batch-approval-adr T1: architect, read-only
+  - Held for tui after the merge: the `run_status` gap count in `cli.rs`.
+- 2026-12-05 measure-gate T2 accepted and fast-forwarded into lean-from-kw @ 74008f8. Worker (sonnet), branch lean/measure-baseline. Verified by tui: the script output matches docs/proofs/lean-baseline.json, and only the 2 files in scope changed. Baseline values: cli 14, drift 5, owner_steps 3, loc 22467. Note: the drift MCP check counts every YYYY-MM-DD in README/AGENTS. The plan's "CLI count 20" for upgrade-command is wrong: the script counts top-level commands, so the target after upgrade is 14.
+- 2026-12-05 gap-ledger accepted by tui and held for the merge train (waits for measure-gate). Engineer (opus), branch lean/gap-ledger @ 64af5e5 (red tests at 1c99eb6). Re-run by tui in the worktree: gap_ledger 6/6, lib 427/427. Diff stays inside scope (coordination, query, paths, gateway memory_status, tests/gap_ledger.rs). Ledger file: `<ws>/.zbrain/gap-ledger.jsonl`, created 0600 with O_NOFOLLOW. Held for tui: `run_status` should call `coordination::gap_ledger_count`, emit 0 on error, and put the key last, the same as MCP.
+- 2026-12-05 measure-gate T1 accepted, lean/measure-gate @ 51e15e2. 31 queries (13 gap, 6 blocked, 12 superseded/as-of) rebuilt from the Go 90-claim spec in tests/fixtures/golden/golden.json. Re-run by tui: eval_suite 7/7. Two rows look wrong and are asserted as current behavior: (1) asof-chain-middle, where the middle link of a v1→v2→v3 chain returns gap under --as-of (match_temporal_claim); (2) a query that hits only the target of a one-way conflict answers ready. Sent T3 to the same engineer. slim-graph-p1 waits for T3 because both write eval_suite.rs (one writer per file).
+- 2026-12-05 docs-surface T1 dispatched: worker (sonnet), lean/docs-surface from f1792af.
+- 2026-12-05 cut-go-shims accepted by tui and held for the merge train. Engineer (opus), lean/cut-go-shims @ 18aa659. Re-run by tui: lib 427/427, signed_approvals 21, trust_surfaces 13. Diff stays inside the 13 owned files. 40/40 matches removed, 0 kept. Owned production LOC went from 7336 to 7195. Changes visible outside: /api/claims with spans now emits valid JSON (it was missing a comma, a bug fix), \b and \f escapes are short, and journal base64 decoding is stricter (padded only). The docs-surface T2 changelog/docs must cover these.
+- 2026-12-05 upgrade-command reported BLOCKED (scope) at 9a9eda7. Three signed_approvals.rs tests still drive `claim resign`. tui widened its scope to signed_approvals.rs plus signing.rs comments, and accepted two deviations: the doctor hint and the key-init help now name `upgrade`. Free re-brief 1 of 2.
+- 2026-12-05 docs-surface T1 accepted and held; it merges last. Worker (sonnet), lean/docs-surface @ 3ee95ab. Diff covers exactly 5 files; embed.go removed with trash; drift count is 0; smoke passed. Held for tui after the merges: stale embed.go comments in assets.rs (lines 10-11 and 113) and the /embed.go 404 test name in view.rs:980.
+- 2026-12-05 upgrade-command round 2 accepted. lean/upgrade-command @ 2955b78; it was re-run green (signed_approvals 21, upgrade 9, smoke OK). Diff covers 6 files and stays in its widened scope. Open items: `--exclude` is gone; a v1 claim copied from another workspace re-prompts on every `upgrade` run.
+- 2026-12-05 slim-graph-p1 dispatched: engineer (opus), lean/slim-graph from cc5af47 (measure-gate merged), T1→T4.
+- 2026-12-05 merge train: gap-ledger (f57d018), cut-go-shims (3db9d41) and upgrade-command (0e2af67) merged one at a time. After each merge, fmt, `cargo test --workspace` (18 targets, exact golden baseline unchanged), clippy and `make smoke` were green.
+- 2026-12-05 tui integrator edits: CLI `status` now emits `gap_ledger_count` as its last key (new test cli_status_reports_gap_ledger_count_last). The assets.rs embed.go comments are rewritten and the dead `.go` skip removed. The view.rs `escape_html_matches_go_oracle` test is renamed. The `/embed.go` 404 probe in view.rs:922 stays, because it is still a valid not-served path.
+- 2026-12-05 lean-baseline after the three merges: cli 14, drift 5, owner steps 3, production LOC 22,512, up from 22,467. That is above the R-text ceiling of 22,499 ("before R9 lands"). upgrade (+lifecycle) and gap-ledger added more than cut-go-shims removed (−141). Owner decision needed: more cuts or a re-stated LOC target.
+- 2026-12-05 verifiers (sonnet) on the merged branches. upgrade-command: CONFIRMED with requests. tui added a garbage-signature upgrade test (5a9e82c). The printed `--title` for a title starting with `--` fails, which is a parse_flags limit that predates this branch and is left as is. The JSON nests the migration summary under `migration`. cut-go-shims: CONFIRMED with 40/40 removed and trust core unchanged. Go mentions the R5 regex does not match remain in term/search/evidence/transport/eval/approval and are an optional follow-up.
+- 2026-12-05 slim-graph-p1 PASS (engineer opus, lean/slim-graph @ f9ef52a). It went through T1→T4 plus a fix. Owner-side default B: registry problems are advisory lint warnings, colliding aliases are dropped on every side, an unparseable file means an empty registry, and drops only move answers toward gap (test colliding_alias_query_is_gap). Merged by tui with one semantic-conflict fix: `about` added to view.rs full_api_claim. The golden baseline was regenerated for exactly the 5 new ids (alias-subject-ready, alias-normalized-about, subject-slug-ready, alias-draft-only-gap, alias-unused-subject-gap): 63 lines added, 0 changed. GOLDEN_BASELINE_PENDING is emptied, and tui showed that the lingering guard fails when an id stays pending. Full check green (19 targets, clippy, smoke). lean-baseline after R9: production LOC 23,054 (R9 adds ~540).
 
 ## Decisions
 - 2026-12-05 (owner, before any phase started): re-mapped for speed. Every phase starts from `lean-from-kw` at t=0, and `depends_on` became merge order. `slim-graph-p1` waits only for the measure-gate T1 commit. `start-map` was folded into `slim-graph-p1` as T4. `cut-drift-mcp` was split: R4 moved to `docs-surface` (merges last) and R6 moved to `mcp-revisions`. Shim cleanup is assigned by file owner. At most 6 agents run at once. Phase definitions were rewritten because none had started.
+- 2026-12-05 (owner): ADR 0003 accepts option C. The existing per-item batch challenge gets wired; there is no combined-suffix batch. Preconditions: batch apply validates before it consumes the token, and approve rejects demoted drafts. Implementation goes to a later plan.
 
 ## Validation
 - none

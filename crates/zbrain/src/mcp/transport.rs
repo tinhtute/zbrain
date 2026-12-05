@@ -1,7 +1,7 @@
-//! stdio transport and framing: byte-exact port of the Go SDK's stdio
-//! behavior — whitespace-separated JSON values, a mandatory `\n`/`\r` byte
-//! immediately after each value, response frames skipped, and any framing or
-//! decode error treated as fatal (the session ends with no error frame).
+//! stdio transport and framing: whitespace-separated JSON values, a
+//! mandatory `\n`/`\r` byte immediately after each value, response frames
+//! skipped, and any framing or decode error treated as fatal (the session
+//! ends with no error frame).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
@@ -13,16 +13,12 @@ use crate::mcp::protocol::{decode_frame, Frame, RpcRequest, TransportError};
 
 /// Byte stream framing: yields the next JSON value or `None` at clean EOF.
 ///
-/// Mirrors the Go SDK's stdio read loop (`json.Decoder` + the trailing-byte
-/// check): values may be separated by a `\n` or `\r` (plus further
-/// whitespace); any other byte immediately after a value is a fatal
-/// "invalid trailing data" error, matching `newIOConn`.
-///
-/// Hardening beyond the Go oracle: the buffer is capped at
-/// [`MAX_FRAME_BYTES`]. A stdio peer streaming more bytes than that without
+/// Values may be separated by a `\n` or `\r` (plus further whitespace); any
+/// other byte immediately after a value is a fatal "invalid trailing data"
+/// error. The buffer is capped at [`MAX_FRAME_BYTES`]. A stdio peer streaming more bytes than that without
 /// completing a value fails the session instead of growing memory without
 /// bound. Legitimate frames (including large `initialize` payloads) are far
-/// below the cap, so parity with the oracle is unaffected.
+/// below the cap.
 pub struct FrameReader<R: Read> {
     inner: R,
     buf: Vec<u8>,
@@ -305,8 +301,7 @@ impl MemoryTransport {
     }
 }
 
-/// Diagnostics writer guarded by a mutex — the port of Go's
-/// `safeWriter`/`ensureSafeWriter`: stderr never interleaves and stdout
+/// Diagnostics writer guarded by a mutex: stderr never interleaves and stdout
 /// carries only protocol frames.
 #[derive(Default)]
 pub struct SafeStderr {

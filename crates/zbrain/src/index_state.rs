@@ -1,5 +1,4 @@
-//! index_state.rs — port of internal/runtime/index_state.go: the published
-//! trust-input manifest and rebuild outcome stored inside the index database.
+//! index_state.rs — the published trust-input manifest and rebuild outcome stored inside the index database.
 
 use std::collections::HashSet;
 

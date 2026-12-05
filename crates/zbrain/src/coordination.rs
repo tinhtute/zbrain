@@ -14,6 +14,8 @@ use crate::paths::{set_permissions, Paths};
 pub const WORKSPACE_CONTROL_DIRECTORY_NAME: &str = ".zbrain";
 pub const COORDINATION_LOCK_FILE_NAME: &str = "coordination.lock";
 pub const GENERATION_FILE_NAME: &str = "generation.json";
+/// Append-only JSON Lines record of `ask` queries that answered `gap`.
+pub const GAP_LEDGER_FILE_NAME: &str = "gap-ledger.jsonl";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceGeneration {
@@ -316,6 +318,80 @@ fn validate_workspace_control_file(path: &Path) -> Result<(), ControlValidationE
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Gap ledger: one JSON line per `ask` that answered `gap`, holding only the
+// query text, the time and the workspace. Never answers, claim ids or claim
+// content (PROJECT.md non-goal: session transcript storage).
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct GapLedgerEntry<'a> {
+    query: &'a str,
+    at: String,
+    workspace: &'a str,
+}
+
+/// Appends one `{query, at, workspace}` line to the workspace gap ledger,
+/// creating it with mode `0600`. The file is opened `O_NOFOLLOW` and must be a
+/// regular file inside the workspace control directory.
+pub fn append_gap_ledger(
+    paths: &Paths,
+    workspace: &str,
+    query: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), LockError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let root = validate_workspace(paths, workspace)?;
+    let control_directory = root.join(WORKSPACE_CONTROL_DIRECTORY_NAME);
+    ensure_workspace_control_directory(&root, &control_directory)?;
+    let path = control_directory.join(GAP_LEDGER_FILE_NAME);
+    validate_workspace_control_file(&path).map_err(|err| {
+        LockError::Io(
+            "validate gap ledger".into(),
+            std::io::Error::other(err.to_string()),
+        )
+    })?;
+    let entry = GapLedgerEntry {
+        query,
+        at: crate::clock::rfc3339(at),
+        workspace,
+    };
+    let mut line = serde_json::to_vec(&entry)
+        .map_err(|err| LockError::Io("encode gap ledger".into(), std::io::Error::other(err)))?;
+    line.push(b'\n');
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .map_err(|err| LockError::Io("open gap ledger".into(), err))?;
+    let info = file
+        .metadata()
+        .map_err(|err| LockError::Io("stat gap ledger".into(), err))?;
+    if !info.is_file() {
+        return Err(LockError::NotRegularFile(path.display().to_string()));
+    }
+    // fchmod on the open fd, as for the coordination lock.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|err| LockError::Io("set gap ledger permissions".into(), err))?;
+    file.write_all(&line)
+        .map_err(|err| LockError::Io("append gap ledger".into(), err))
+}
+
+/// Number of entries in the workspace gap ledger; `0` when it does not exist.
+pub fn gap_ledger_count(paths: &Paths, workspace: &str) -> Result<u64, BoundaryError> {
+    let path = workspace_control_path(paths, workspace, GAP_LEDGER_FILE_NAME)?;
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .count() as u64),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(err) => Err(BoundaryError::Io(err)),
+    }
+}
+
 #[derive(Debug)]
 pub enum GenerationError {
     Io(std::io::Error),
@@ -507,7 +583,7 @@ pub fn ensure_workspace_generation(
 }
 
 // ---------------------------------------------------------------------------
-// Test hooks (port of workspaceGenerationHooks) — injection points at
+// Test hooks — injection points at
 // generation boundaries for later phases' failure tests.
 // ---------------------------------------------------------------------------
 
@@ -542,8 +618,7 @@ pub const WORKSPACE_GENERATION_HOOK_TRUSTED_QUERY_AFTER_LOCKING: &str =
     "trusted-query-after-locking";
 
 // ---------------------------------------------------------------------------
-// Canonical mutation barrier (port of beginCanonicalMutationUnlocked and the
-// index dirty-marker it drives). The full IndexStore lands in m4; only the
+// Canonical mutation barrier (and the index dirty-marker it drives). The full IndexStore lands in m4; only the
 // boundary-validated dirty path is needed here.
 // ---------------------------------------------------------------------------
 
@@ -842,6 +917,44 @@ mod tests {
         std::fs::write(&path, b"{\"current\":null,\"published\":1}\n").unwrap();
         let err = read_workspace_generation(&paths, "research").unwrap_err();
         assert!(matches!(err, GenerationError::CurrentRequired));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gap_ledger_appends_lines_and_counts_them() {
+        let (dir, paths) = fixture("gapledger");
+        assert_eq!(gap_ledger_count(&paths, "research").unwrap(), 0);
+        let at = Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap();
+        append_gap_ledger(&paths, "research", "first\nquery", at).unwrap();
+        append_gap_ledger(&paths, "research", "second", at).unwrap();
+        assert_eq!(gap_ledger_count(&paths, "research").unwrap(), 2);
+        let path = paths
+            .workspaces_dir
+            .join("research/.zbrain")
+            .join(GAP_LEDGER_FILE_NAME);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text.lines().next().unwrap(),
+            r#"{"query":"first\nquery","at":"2026-08-01T09:00:00Z","workspace":"research"}"#
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gap_ledger_rejects_symlink() {
+        let (dir, paths) = fixture("gapledger-symlink");
+        let control = paths.workspaces_dir.join("research/.zbrain");
+        std::fs::create_dir_all(&control).unwrap();
+        let outside = dir.join("outside-ledger");
+        std::fs::write(&outside, b"").unwrap();
+        std::os::unix::fs::symlink(&outside, control.join(GAP_LEDGER_FILE_NAME)).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap();
+        assert!(append_gap_ledger(&paths, "research", "q", at).is_err());
+        assert!(gap_ledger_count(&paths, "research").is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
