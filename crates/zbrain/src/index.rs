@@ -1630,7 +1630,7 @@ create table rebuild_state (
   manifest_digest text not null,
   rebuilt_at text not null
 );
-pragma user_version = 3;
+pragma user_version = 4;
 "#,
     )?;
     conn.execute_batch(graph::GRAPH_SCHEMA)?;
