@@ -2695,9 +2695,8 @@ mod tests {
 
     #[test]
     fn fixture_legacy_claim_parses() {
-        let path = std::env::current_dir()
-            .unwrap()
-            .join("tests/fixtures/claim-legacy.md");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claim-legacy.md");
         let contents = std::fs::read(path).unwrap();
         let parsed = parse_claim_markdown(
             "projects",
