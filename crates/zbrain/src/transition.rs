@@ -90,7 +90,7 @@ pub fn new_pending_transition_id() -> Result<String, std::io::Error> {
     Ok(format!("txn_{}", hex_lower(&buf)))
 }
 
-fn getrandom_fill(buf: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn getrandom_fill(buf: &mut [u8]) -> std::io::Result<()> {
     // Fill from the OS CSPRNG via /dev/urandom.
     use std::io::Read;
     let mut file = std::fs::File::open("/dev/urandom")?;

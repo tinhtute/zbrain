@@ -8,6 +8,7 @@
 - Viewer: `/api/claims` with spans now returns valid JSON (it was invalid before); JSON control characters use the short `\b` and `\f` escapes.
 - MCP: protocol revisions `2024-11-05` and `2025-03-26` are retired. A legacy initialize that asks for them negotiates to `2025-11-25`, and `server/discover` advertises `2026-07-28`, `2025-11-25` and `2025-06-18`.
 - Index schema version 4 (the registry is a trust input). Older indexes fail closed with "unsupported index schema version" until `zbrain reindex`.
+- Security: `ed25519-dalek` 2.2 → 3.0 (pulls `curve25519-dalek` 5.1) for RUSTSEC-2026-0620. Signatures are byte-identical (RFC 8032 test vector pinned), so existing approvals and keys keep verifying. New owner keys take their seed from `/dev/urandom`, and the `rand_core` dependency is gone.
 - Docs: surface proof, README, site docs and agent rules synced to the current CLI; `assets/engine/*-rules.md` no longer name removed commands.
 
 ## 0.5.0 (2026-11-17) — signed approvals and trust hardening
