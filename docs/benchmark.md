@@ -1,5 +1,7 @@
 # Benchmark — FTS5/perf baseline
 
+> **Historical note (2026-12-05):** the numbers below were measured with the Go-era harness and are kept for reference only. The current Rust benchmark is `crates/zbrain/tests/bench_100k.rs`.
+
 This document tracks the disposable SQLite FTS5 baseline for `zbrain` trusted memory retrieval.
 
 > **Hardware note:** single run on local machine, not vendor comparison. Report `rustc --version`, `ls -lh dist/zbrain`, and `uname -a` alongside numbers. Use the JSON artifact for diffing across commits.

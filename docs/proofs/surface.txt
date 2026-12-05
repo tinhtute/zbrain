@@ -1,5 +1,5 @@
 === zbrain --help ===
-zbrain - Go-native OKF trusted memory CLI
+zbrain - OKF trusted memory CLI
 
 Usage:
   zbrain <command> [arguments]
