@@ -3,7 +3,7 @@ id: 01M910E2CAF9H9XTTGMAD3PVN1
 type: plan
 intake_id: 01M910E2CAMD2A0GNCDKKMXMDV
 lane: high-risk
-status: active
+status: completed
 created: 2026-12-05
 updated: 2026-12-05
 ---
@@ -202,7 +202,7 @@ updated: 2026-12-05
 ## Current State and Next Action
 - active_phase: none
 - planning_status: planned
-- lifecycle_status: validated (every phase checked or done; R8 implementation goes to a later plan)
+- lifecycle_status: completed (every phase checked or done; R8 implementation goes to a later plan)
 - blockers: none
-- open_items: harness-improvement-trust-inputs.md awaits a fresh rerun; flaky-test probe for signing::tests::revoked_key_rejects_every_claim_it_signed (optional)
-- exact_next_action: owner decides whether to open a PR from `lean-from-kw` to `master`; after that, move this plan to `docs/plans/completed/`
+- open_items: harness-improvement-trust-inputs.md awaits a fresh rerun; `claims::tests::fixture_legacy_claim_parses` fails with NotFound (claims.rs:2701) when 4 lib test binaries run at once (24/24 stress panics; serial runs pass); the signing flake did not reproduce in 3000 direct runs
+- exact_next_action: owner reviews and merges the `lean-from-kw` → `master` PR; R8 (ADR 0003 option C) goes to a new plan
