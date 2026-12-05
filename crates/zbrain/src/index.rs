@@ -418,6 +418,21 @@ impl IndexStore {
             ));
         }
 
+        // The registry lives outside the trust directories, so its creation is
+        // invisible to the directory fast path: compare presence directly.
+        let registry_present =
+            std::fs::symlink_metadata(workspace_root.join(crate::ontology::SUBJECTS_PATH))
+                .is_ok_and(|info| info.file_type().is_file());
+        let registry_recorded = manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == crate::ontology::SUBJECTS_PATH);
+        if registry_present != registry_recorded {
+            return msg(format!(
+                "workspace {workspace:?} index is stale; subject registry {:?} changed after index; run zbrain reindex",
+                crate::ontology::SUBJECTS_PATH
+            ));
+        }
         let recorded_mtimes = read_trust_input_mtimes(&conn).map_err(|err| {
             IndexError::Message(format!(
                 "workspace {workspace:?} index freshness metadata is missing or malformed: {err}; run zbrain reindex"
@@ -1366,6 +1381,9 @@ pub(crate) fn is_trust_directory_path(path: &str) -> bool {
 }
 
 pub(crate) fn is_trust_input_path(path: &str) -> bool {
+    if path == crate::ontology::SUBJECTS_PATH {
+        return true;
+    }
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() >= 3
         && parts[0] == "wiki"

@@ -336,6 +336,14 @@ pub(crate) fn validate_trust_input(entry: &TrustInput) -> Result<(), IndexError>
                 )));
             }
         }
+        crate::manifest::TRUST_INPUT_KIND_REGISTRY => {
+            if entry.path != crate::ontology::SUBJECTS_PATH {
+                return Err(IndexError::Message(format!(
+                    "registry path must be {}",
+                    crate::ontology::SUBJECTS_PATH
+                )));
+            }
+        }
         other => {
             return Err(IndexError::Message(format!(
                 "kind {other:?} is not supported"

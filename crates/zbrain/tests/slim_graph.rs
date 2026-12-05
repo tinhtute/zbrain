@@ -466,6 +466,104 @@ subjects:
 
 /// An unparseable registry is an empty registry: lint names the problem,
 /// reindex still succeeds with a clean state, and the map has no subjects.
+/// The registry is a freshness input: editing `subjects.yaml` after a
+/// reindex makes the index stale, so a removed alias cannot keep answering
+/// ready from the old expansion. ask fails closed until the next reindex.
+#[test]
+fn registry_edit_makes_the_index_stale() {
+    let fixture = fixture("registry-stale");
+    write_subjects(
+        &fixture,
+        "version: 1
+subjects:
+  tide-gauge:
+    kind: system
+    aliases: [harbor]
+",
+    );
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000020",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["tide-gauge"],
+        ),
+    );
+    reindex(&fixture);
+    assert_eq!(ask(&fixture, "harbor")["status"], "ready");
+
+    write_subjects(
+        &fixture,
+        "version: 1
+subjects:
+  tide-gauge:
+    kind: system
+",
+    );
+    let stale = zbrain::query::trusted_query(
+        &fixture.paths,
+        zbrain::query::TrustedQueryOptions {
+            workspace: "research".to_string(),
+            query: "harbor".to_string(),
+            limit: 10,
+            ..Default::default()
+        },
+    );
+    assert!(
+        stale.is_err(),
+        "stale registry must fail closed: {:?}",
+        stale.map(|r| serde_json::to_value(&r).unwrap())
+    );
+    let mcp = memory_ask(&fixture, "harbor");
+    assert!(!mcp.contains(r#""status":"ready""#), "{mcp}");
+
+    reindex(&fixture);
+    assert_eq!(ask(&fixture, "harbor")["status"], "gap");
+}
+
+#[test]
+fn registry_created_after_index_makes_it_stale() {
+    let fixture = fixture("registry-created");
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000021",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["tide-gauge"],
+        ),
+    );
+    reindex(&fixture);
+    assert_eq!(ask(&fixture, "harbor")["status"], "gap");
+
+    write_subjects(
+        &fixture,
+        "version: 1
+subjects:
+  tide-gauge:
+    kind: system
+    aliases: [harbor]
+",
+    );
+    let stale = zbrain::query::trusted_query(
+        &fixture.paths,
+        zbrain::query::TrustedQueryOptions {
+            workspace: "research".to_string(),
+            query: "harbor".to_string(),
+            limit: 10,
+            ..Default::default()
+        },
+    );
+    assert!(
+        stale.is_err(),
+        "new registry must fail closed until reindex"
+    );
+
+    reindex(&fixture);
+    assert_eq!(ask(&fixture, "harbor")["status"], "ready");
+}
+
 #[test]
 fn unparseable_registry_is_empty_and_index_stays_clean() {
     let fixture = fixture("registry-unparseable");

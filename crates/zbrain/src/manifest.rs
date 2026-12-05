@@ -12,6 +12,7 @@ use crate::workspace::WIKI_TIERS;
 pub const TRUST_INPUT_KIND_CLAIM: &str = "claim";
 pub const TRUST_INPUT_KIND_EVIDENCE_METADATA: &str = "evidence_metadata";
 pub const TRUST_INPUT_KIND_EVIDENCE_RAW: &str = "evidence_raw";
+pub const TRUST_INPUT_KIND_REGISTRY: &str = "registry";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustInput {
@@ -101,6 +102,14 @@ pub fn build_trust_input_manifest(
 
     let sources_root = root.join("evidence").join("sources");
     walk_trust_input_evidence(&root, &sources_root, &mut |path, kind| add(path, kind))?;
+
+    // The subject registry steers alias retrieval, so an edit must make the
+    // index stale. A missing or non-regular file is an empty registry, which
+    // reindex already treats as such, so it adds no entry.
+    let registry = root.join(crate::ontology::SUBJECTS_PATH);
+    if std::fs::symlink_metadata(&registry).is_ok_and(|info| info.file_type().is_file()) {
+        add(&registry, TRUST_INPUT_KIND_REGISTRY)?;
+    }
 
     let mut entries: Vec<TrustInput> = Vec::with_capacity(inputs.len());
     for input in &inputs {
