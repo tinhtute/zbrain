@@ -869,6 +869,33 @@ where status in ({status_placeholders}) and id in ({id_placeholders})"
         Ok(results)
     }
 
+    /// Returns `(declaring, target)` pairs for every indexed claim that
+    /// declares `conflicts_with` one of `targets`, whatever its status. The
+    /// rows are candidates only: the caller must re-check each declarer
+    /// against its canonical file. The caller must already hold the workspace
+    /// lock and have validated freshness.
+    pub(crate) fn conflict_declarers_unlocked(
+        &self,
+        workspace: &str,
+        targets: &[String],
+    ) -> Result<Vec<(String, String)>, IndexError> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = open_index(&self.database_path(workspace)?)?;
+        let placeholders = vec!["?"; targets.len()].join(",");
+        let sql = format!(
+            "select source, target from claim_conflicts where target in ({placeholders}) order by source, target"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(targets), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub(crate) fn search_unlocked_internal(
         &self,
         workspace: &str,
@@ -1630,7 +1657,13 @@ create table rebuild_state (
   manifest_digest text not null,
   rebuilt_at text not null
 );
-pragma user_version = 4;
+create table claim_conflicts (
+  source text not null,
+  target text not null,
+  primary key (source, target)
+);
+create index claim_conflicts_by_target on claim_conflicts(target);
+pragma user_version = 5;
 "#,
     )?;
     conn.execute_batch(graph::GRAPH_SCHEMA)?;
@@ -1679,6 +1712,12 @@ pub(crate) fn insert_indexed_claim(
             about,
         ],
     )?;
+    for target in &claim.conflicts_with {
+        tx.execute(
+            "insert or ignore into claim_conflicts(source, target) values (?, ?)",
+            rusqlite::params![claim.id, target],
+        )?;
+    }
     Ok(())
 }
 

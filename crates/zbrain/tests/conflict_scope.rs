@@ -1,7 +1,8 @@
 //! Declared conflicts are checked against the whole workspace, not only the
 //! returned page (audit 2026-11-09, break 6, repro 03). A claim returned by
-//! `ask` blocks when any claim it declares `conflicts_with` is approved and
-//! trusted at the query instant, even when that target ranks outside the page.
+//! `ask` blocks when any claim it declares `conflicts_with`, or any claim that
+//! declares `conflicts_with` it, is approved and trusted at the query instant,
+//! even when that other claim ranks outside the page.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -418,5 +419,219 @@ fn conflict_inside_page_still_blocks() {
         response.claims
     );
     assert_eq!(response.conflicts.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Target side: a conflict declared one-way still blocks a query that returns
+// only the claim it names (fail closed in both directions).
+
+/// The target is the only match; its declarer ranks outside the page.
+#[test]
+fn declared_conflict_blocks_query_on_target() {
+    let (dir, paths) = conflict_paths("target-side");
+    let t1 = Utc.with_ymd_and_hms(2026, 8, 5, 10, 0, 0).unwrap();
+    write_approved(
+        &paths,
+        t1,
+        &conflict_claim(TARGET, "Window B", "deploy window is tuesday\n", &[]),
+    );
+    write_approved(
+        &paths,
+        t1,
+        &conflict_claim(
+            DECLARING,
+            "Window A",
+            "deploy window is friday\n",
+            &[TARGET],
+        ),
+    );
+    rebuild(&paths);
+
+    let response = ask(&paths, "tuesday", 10, "");
+    assert_eq!(
+        response.status, QUERY_STATUS_BLOCKED,
+        "claims={:?}",
+        response.claims
+    );
+    assert_eq!(response.conflicts.len(), 1);
+    let mut ids = response.conflicts[0].claim_ids.clone();
+    ids.sort();
+    assert_eq!(ids, vec![DECLARING.to_string(), TARGET.to_string()]);
+    let mcp = mcp_memory_ask(&paths, "tuesday");
+    assert_eq!(mcp["status"], QUERY_STATUS_BLOCKED, "{mcp}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A draft declarer is not trusted, so it does not block its target.
+#[test]
+fn draft_declarer_does_not_block_target() {
+    let (dir, paths) = conflict_paths("draft-declarer");
+    let t1 = Utc.with_ymd_and_hms(2026, 8, 5, 10, 0, 0).unwrap();
+    write_approved(
+        &paths,
+        t1,
+        &conflict_claim(TARGET, "Window B", "deploy window is tuesday\n", &[]),
+    );
+    store_at(&paths, t1)
+        .write_draft(
+            "research",
+            conflict_claim(
+                DECLARING,
+                "Window A",
+                "deploy window is friday\n",
+                &[TARGET],
+            ),
+        )
+        .unwrap();
+    rebuild(&paths);
+
+    let response = ask(&paths, "tuesday", 10, "");
+    assert_eq!(
+        response.status, QUERY_STATUS_READY,
+        "claims={:?}",
+        response.claims
+    );
+    assert!(response.conflicts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stale declarer is not trusted context, so it blocks nothing.
+#[test]
+fn stale_declarer_does_not_block_target() {
+    let (dir, paths) = conflict_paths("stale-declarer");
+    let t1 = Utc.with_ymd_and_hms(2026, 8, 5, 10, 0, 0).unwrap();
+    write_approved(
+        &paths,
+        t1,
+        &conflict_claim(TARGET, "Window B", "deploy window is tuesday\n", &[]),
+    );
+    let mut declaring = conflict_claim(
+        DECLARING,
+        "Window A",
+        "deploy window is friday\n",
+        &[TARGET],
+    );
+    declaring.stale_after = "2026-08-10T00:00:00Z".into();
+    write_approved(&paths, t1, &declaring);
+    rebuild(&paths);
+
+    let response = ask(&paths, "tuesday", 10, "");
+    assert_eq!(
+        response.status, QUERY_STATUS_READY,
+        "claims={:?}",
+        response.claims
+    );
+    assert!(response.conflicts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--as-of` checks the declarer at the same instant: approved later, it does
+/// not block; once approved, it blocks.
+#[test]
+fn declarer_approved_after_as_of_does_not_block_target() {
+    let (dir, paths) = conflict_paths("as-of-declarer");
+    let t1 = Utc.with_ymd_and_hms(2026, 8, 5, 10, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2026, 8, 20, 10, 0, 0).unwrap();
+    write_approved(
+        &paths,
+        t1,
+        &conflict_claim(TARGET, "Window B", "deploy window is tuesday\n", &[]),
+    );
+    write_approved(
+        &paths,
+        t2,
+        &conflict_claim(
+            DECLARING,
+            "Window A",
+            "deploy window is friday\n",
+            &[TARGET],
+        ),
+    );
+    rebuild(&paths);
+
+    let before = ask(&paths, "tuesday", 10, "2026-08-15T00:00:00Z");
+    assert_eq!(
+        before.status, QUERY_STATUS_READY,
+        "claims={:?}",
+        before.claims
+    );
+    assert!(before.conflicts.is_empty());
+
+    let after = ask(&paths, "tuesday", 10, "2026-08-25T00:00:00Z");
+    assert_eq!(
+        after.status, QUERY_STATUS_BLOCKED,
+        "claims={:?}",
+        after.claims
+    );
+    assert_eq!(after.conflicts.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A superseded declarer blocks its target under `--as-of` only while its
+/// historical approval signature verifies.
+#[test]
+fn unsigned_historical_declarer_does_not_block_target() {
+    let (dir, paths) = conflict_paths("unsigned-declarer");
+    let t1 = Utc.with_ymd_and_hms(2026, 8, 5, 10, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2026, 8, 20, 10, 0, 0).unwrap();
+    write_approved(
+        &paths,
+        t1,
+        &conflict_claim(TARGET, "Window B", "deploy window is tuesday\n", &[]),
+    );
+    write_approved(
+        &paths,
+        t1,
+        &conflict_claim(
+            DECLARING,
+            "Window A",
+            "deploy window is friday\n",
+            &[TARGET],
+        ),
+    );
+    let replacement = conflict_claim(
+        "clm_cccccccccccccccccccccccccccccccc",
+        "Window A replacement",
+        "deploy window is thursday\n",
+        &[],
+    );
+    store_at(&paths, t2)
+        .write_superseding_draft("research", DECLARING, replacement.clone())
+        .unwrap();
+    store_at(&paths, t2)
+        .approve("research", &replacement.id)
+        .unwrap();
+    rebuild(&paths);
+
+    let now = ask(&paths, "tuesday", 10, "");
+    assert_eq!(now.status, QUERY_STATUS_READY, "claims={:?}", now.claims);
+
+    let signed = ask(&paths, "tuesday", 10, "2026-08-15T00:00:00Z");
+    assert_eq!(
+        signed.status, QUERY_STATUS_BLOCKED,
+        "claims={:?}",
+        signed.claims
+    );
+
+    let mut declaring = ClaimStore::new(paths.clone())
+        .read("research", DECLARING)
+        .unwrap();
+    declaring.verified_alg.clear();
+    declaring.verified_key_id.clear();
+    declaring.verified_sig.clear();
+    write_claim_file(
+        &paths,
+        DECLARING,
+        &render_claim_markdown(&declaring).unwrap(),
+    );
+    rebuild(&paths);
+
+    let unsigned = ask(&paths, "tuesday", 10, "2026-08-15T00:00:00Z");
+    assert_eq!(
+        unsigned.status, QUERY_STATUS_READY,
+        "claims={:?}",
+        unsigned.claims
+    );
+    assert!(unsigned.conflicts.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

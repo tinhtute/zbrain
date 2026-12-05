@@ -9,7 +9,7 @@ use crate::index::IndexError;
 use crate::manifest::{trust_input_manifest_digest, TrustInput, TrustInputManifest};
 
 /// 4: the subject registry joined the trust-input manifest (kind `registry`).
-pub const INDEX_SCHEMA_VERSION: i64 = 4;
+pub const INDEX_SCHEMA_VERSION: i64 = 5;
 pub const INDEX_STATE_SINGLETON: i64 = 1;
 
 pub const REBUILD_STATUS_CLEAN: &str = "clean";
@@ -781,6 +781,11 @@ mod tests {
         assert!(
             validate_index_state_schema(&conn).is_err(),
             "pre-registry indexes (schema 3) must be rebuilt"
+        );
+        conn.execute_batch("pragma user_version = 4").unwrap();
+        assert!(
+            validate_index_state_schema(&conn).is_err(),
+            "indexes without the conflict table (schema 4) must be rebuilt"
         );
         conn.execute_batch(&format!("pragma user_version = {INDEX_SCHEMA_VERSION}"))
             .unwrap();

@@ -1349,17 +1349,7 @@ const GOLDEN_FIXTURE: &str = include_str!("fixtures/golden/golden.json");
 /// Rows whose recorded expectation is current behavior that looks wrong.
 /// They stay asserted as-is (the golden set freezes behavior); fixing them is
 /// out of scope for the measure phase.
-const GOLDEN_LOOKS_WRONG: &[(&str, &str)] = &[
-    // golden: looks wrong — the token-refresh/session-renewal pair blocks
-    // when asked from the declaring side (blocked-target-outside-page) but
-    // answers ready from the target side, because only returned claims'
-    // conflicts_with declarations are checked. query.rs documents the
-    // one-way rule; no test or spec pins the target-side outcome.
-    (
-        "ready-conflict-one-way-target",
-        "a declared conflict does not block a query that matches only its target",
-    ),
-];
+const GOLDEN_LOOKS_WRONG: &[(&str, &str)] = &[];
 
 /// Rows added after the committed baseline was generated. Each is asserted
 /// against its fixture expectation like any other row and left out of the

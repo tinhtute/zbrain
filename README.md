@@ -340,8 +340,8 @@ status: draft | approved | superseded | revoked
 - `reindex` rejects invalid claims, invalid evidence, broken supporting-claim
   closures, and stale or legacy-unindexed trust inputs without rewriting them.
 - `ask` fails closed for dirty, missing, stale, or rejected indexes.
-- Explicit claim conflicts return `status: "blocked"`; no matching trusted
-  claim returns `status: "gap"`.
+- Explicit claim conflicts return `status: "blocked"` from either side of the
+  declaration; no matching trusted claim returns `status: "gap"`.
 
 ## Testing
 

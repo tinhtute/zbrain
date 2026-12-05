@@ -339,16 +339,21 @@
       ]
     },
     {
-      "id": "ready-conflict-one-way-target",
+      "id": "blocked-conflict-target-side",
       "categories": [
-        "ready"
+        "blocked"
       ],
       "query": "session renewal cadence",
-      "status": "ready",
+      "status": "blocked",
       "claims": [
         "clm_c2000000000000000000000000000002"
       ],
-      "note": "golden: looks wrong — the same pair blocks from the declaring side; see GOLDEN_LOOKS_WRONG in eval_suite.rs"
+      "conflicts": [
+        [
+          "clm_c2000000000000000000000000000001",
+          "clm_c2000000000000000000000000000002"
+        ]
+      ]
     },
     {
       "id": "ready-conflict-target-superseded",

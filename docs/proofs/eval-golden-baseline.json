@@ -101,12 +101,16 @@
           "rank": 1
         }
       ],
-      "conflicts": [],
-      "id": "ready-conflict-one-way-target",
-      "looks_wrong": "a declared conflict does not block a query that matches only its target",
+      "conflicts": [
+        [
+          "clm_c2000000000000000000000000000001",
+          "clm_c2000000000000000000000000000002"
+        ]
+      ],
+      "id": "blocked-conflict-target-side",
       "promotion_candidates": [],
       "query": "session renewal cadence",
-      "status": "ready"
+      "status": "blocked"
     },
     {
       "claims": [

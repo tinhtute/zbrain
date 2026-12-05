@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Upgrade (do this first)
+1. `zbrain reindex` — the index schema is now 5 (it adds a reverse lookup for
+   declared conflicts), so 0.6.0 indexes fail closed with "unsupported index
+   schema version" until rebuilt.
+
+### Changed
+- Declared conflicts block in both directions. A query that returns only the target of a `conflicts_with` declaration now answers `blocked` with the pair, the same as a query that returns the declaring claim. Before, only returned claims' own declarations were checked, so the target side answered `ready`. The declarer must be trusted at the query instant (approved and signed, or historically verified under `--as-of`, and not stale); a draft or stale declarer blocks nothing. The golden row `ready-conflict-one-way-target` is now `blocked-conflict-target-side`.
+
 ### Fixed
 - `ask --as-of`: the middle link of a supersession chain (v1 → v2 → v3) now answers with v2 for a time inside v2's active window. Before, v2's own approval, recorded as a "supersede" transition, was read as its end, so the query returned `gap`. Only the terminal supersede or revoke transition ends a claim's window now. The golden row `asof-chain-middle` and its baseline are updated.
 
