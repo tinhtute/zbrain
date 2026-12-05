@@ -1358,6 +1358,15 @@ const GOLDEN_LOOKS_WRONG: &[(&str, &str)] = &[
         "asof-chain-middle",
         "middle link of a supersession chain is never active under --as-of",
     ),
+    // golden: looks wrong — the token-refresh/session-renewal pair blocks
+    // when asked from the declaring side (blocked-target-outside-page) but
+    // answers ready from the target side, because only returned claims'
+    // conflicts_with declarations are checked. query.rs documents the
+    // one-way rule; no test or spec pins the target-side outcome.
+    (
+        "ready-conflict-one-way-target",
+        "a declared conflict does not block a query that matches only its target",
+    ),
 ];
 
 fn golden_time(value: &serde_json::Value) -> chrono::DateTime<Utc> {

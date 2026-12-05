@@ -316,7 +316,8 @@
       "status": "ready",
       "claims": [
         "clm_c2000000000000000000000000000002"
-      ]
+      ],
+      "note": "golden: looks wrong — the same pair blocks from the declaring side; see GOLDEN_LOOKS_WRONG in eval_suite.rs"
     },
     {
       "id": "ready-conflict-target-superseded",
