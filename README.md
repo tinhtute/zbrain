@@ -88,10 +88,16 @@ integration surfaces described in [`docs/trusted-agent-gateway-spec.md`](docs/tr
   and retires the previous keys so their claims keep verifying. When approved
   claims already exist, `key init` lists them per workspace (id, title,
   approval time, digest), asks for each batch digest suffix, honors
-  `--exclude`, and signs the confirmed claims before it commits the key; run
-  `migrate okf` before it. An approved claim without a valid signature stays
-  untrusted; the owner supersedes or revokes it. `zbrain claim resign` only
-  upgrades a claim with a valid pre-release v1 signature.
+  `--exclude` (only `key init` takes it), and signs the confirmed claims
+  before it commits the key; run `zbrain upgrade` before it. An approved claim
+  without a valid signature stays untrusted; the owner supersedes or revokes it.
+- `zbrain upgrade [--workspace <name>]` brings a workspace to the current trust
+  format: it converts legacy claim files to OKF, then upgrades claims with a
+  valid pre-release v1 signature to the workspace-bound v2 signature in one TTY
+  batch, then lists every approved claim that still has no valid signature with
+  the `claim supersede` and `claim revoke` commands that retire it. It never
+  signs a legacy claim. JSON output nests the migration summary under
+  `migration`.
 
 All three surfaces reuse workspace boundaries and fail-closed trust validation;
 canonical Markdown and immutable evidence remain the trust inputs.
@@ -200,10 +206,9 @@ zbrain evidence add --file <path> --origin <uri-or-path> [--media-type <type>] [
 zbrain evidence check [--workspace <name>]
 zbrain claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]
 zbrain claim approve <id> [--workspace <name>]
-zbrain claim resign [--workspace <name>] [--exclude <id>]...
 zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]
 zbrain claim revoke <id> --reason <text> [--workspace <name>]
-zbrain migrate okf [--workspace <name>]
+zbrain upgrade [--workspace <name>]
 zbrain reindex [--workspace <name>] [--embed]
 zbrain ask [--workspace <name>] [--include <name>]... [--embed] <query>
 zbrain status [--workspace <name>]
@@ -253,9 +258,22 @@ Evidence-based claims must pass an evidence ID from `evidence add` using
 verified evidence. `--include <name>` adds an explicit read-only secondary
 workspace; it is never implicit.
 
-Use `migrate okf` for legacy `schema: zbrain.claim/v1` files. It reports
-whether reapproval is required; migration does not silently make an old
-approval trusted.
+Use `zbrain upgrade` for legacy `schema: zbrain.claim/v1` files. Migration
+does not silently make an old approval trusted: approved claims without a valid
+owner signature are listed with supersede and revoke commands.
+
+Optional claim frontmatter `zbrain.about` names subject slugs or aliases from
+the advisory workspace registry `ontology/subjects.yaml` (registry problems are
+lint warnings, colliding aliases are dropped, an unparseable registry reads as
+empty). `reindex` builds the subject graph from verified claims only and
+writes a derived "Where to start" map (at most 40 lines) to
+`<ZBRAIN_HOME>/indexes/<workspace>.map.md` (mode `0600`); `ask` and MCP never
+return it.
+
+Every `ask` or `memory_ask` that returns `gap` appends `{query, at,
+workspace}` to `<workspace>/.zbrain/gap-ledger.jsonl` (mode `0600`; no answers
+or session content). `zbrain status` and MCP `memory_status` report
+`gap_ledger_count`.
 
 ### Optional hybrid retrieval
 
