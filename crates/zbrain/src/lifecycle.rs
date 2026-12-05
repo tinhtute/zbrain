@@ -1,6 +1,6 @@
-// Port of internal/runtime/lifecycle.go plus the lifecycle half of
-// claim_store.go: approve (with verified.at/by/digest), supersede chains (via
-// the pending-transition journal), revoke, and OKF migration. The
+// Claim lifecycle: approve (with verified.at/by/digest), supersede chains (via
+// the pending-transition journal), revoke, OKF migration, and the signing
+// batches behind `upgrade` and `key init`. The
 // challenge-gated entry points (PrepareChallenge/ApplyChallenge[Batch]) stay
 // with the approval-campaign phase (m6); these direct owner paths are the
 // shareable core.
@@ -64,6 +64,16 @@ pub struct ResignReport {
     pub already_signed: Vec<String>,
     pub excluded: Vec<String>,
     pub skipped: Vec<ResignSkip>,
+}
+
+/// One approved claim without a valid owner signature, as `upgrade` lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnsignedApprovedClaim {
+    pub id: String,
+    pub title: String,
+    pub tier: String,
+    pub basis: String,
+    pub reason: String,
 }
 
 /// What lets a confirmed claim be signed: a valid v1 owner signature to
@@ -305,7 +315,7 @@ impl ClaimStore {
     }
 
     /// Approved claims in `workspace` without a valid v2 signature, split
-    /// into those `claim resign` can upgrade (valid v1 signature) and those
+    /// into those `upgrade` can re-sign (valid v1 signature) and those
     /// that stay untrusted until superseded or revoked. Empty when no key.
     pub fn unsigned_approved_claims(
         &self,
@@ -315,26 +325,65 @@ impl ClaimStore {
             Ok(store) => store,
             Err(_) => return Ok((Vec::new(), Vec::new())),
         };
-        let scan = self.scan_workspace_inner(workspace, false)?;
         let mut upgradable = Vec::new();
         let mut unsigned = Vec::new();
-        for claim in scan
-            .claims
-            .iter()
-            .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
-            .filter(|claim| {
-                crate::signing::verify_claim_signature(claim, workspace, &store).is_err()
-            })
-        {
-            if crate::signing::verify_claim_signature_v1(claim, &store).is_ok() {
-                upgradable.push(claim.id.clone());
+        for (claim, has_v1) in self.approved_without_v2(workspace, &store)? {
+            if has_v1 {
+                upgradable.push(claim.id);
             } else {
-                unsigned.push(claim.id.clone());
+                unsigned.push(claim.id);
             }
         }
         upgradable.sort();
         unsigned.sort();
         Ok((upgradable, unsigned))
+    }
+
+    /// Every approved claim in `workspace` without a valid v2 signature, by
+    /// id, with what the owner needs to retire it. Run after the re-sign step,
+    /// a v1 claim still listed here is one the re-sign refuses (for example a
+    /// copy whose id exists in another workspace). Errors when no key opens.
+    pub fn unsigned_approved_details(
+        &self,
+        workspace: &str,
+    ) -> Result<Vec<UnsignedApprovedClaim>, ClaimError> {
+        let keys = crate::signing::KeyStore::open(&self.paths)
+            .map_err(|err| message(format!("approval signing key unavailable: {err}")))?;
+        let mut out: Vec<UnsignedApprovedClaim> = self
+            .approved_without_v2(workspace, &keys)?
+            .into_iter()
+            .map(|(claim, has_v1)| UnsignedApprovedClaim {
+                reason: if has_v1 {
+                    "valid v1 signature the re-sign batch refused or skipped".to_string()
+                } else {
+                    "no valid owner signature".to_string()
+                },
+                id: claim.id,
+                title: claim.title,
+                tier: claim.tier,
+                basis: claim.basis,
+            })
+            .collect();
+        out.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(out)
+    }
+
+    fn approved_without_v2(
+        &self,
+        workspace: &str,
+        keys: &crate::signing::KeyStore,
+    ) -> Result<Vec<(Claim, bool)>, ClaimError> {
+        let scan = self.scan_workspace_inner(workspace, false)?;
+        Ok(scan
+            .claims
+            .into_iter()
+            .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
+            .filter(|claim| crate::signing::verify_claim_signature(claim, workspace, keys).is_err())
+            .map(|claim| {
+                let has_v1 = crate::signing::verify_claim_signature_v1(&claim, keys).is_ok();
+                (claim, has_v1)
+            })
+            .collect())
     }
 
     /// Upgrade the confirmed `targets` from a v1 to a v2 signature, except
@@ -814,7 +863,7 @@ pub struct ClaimMigrationSummary {
 }
 
 // ---------------------------------------------------------------------------
-// Tests (port of the lifecycle subset of claim_store_test.go).
+// Tests: the claim lifecycle and OKF migration.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]

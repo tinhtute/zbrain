@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/smoke.sh — full lifecycle smoke against the Rust zbrain binary in an
 # isolated ZBRAIN_HOME (mirrors the `make smoke` target): setup, workspace
-# create/current, evidence add, claim draft/approve, reindex, ask.
+# create/current, evidence add, claim draft/approve, upgrade, reindex, ask.
 #
 # Usage: scripts/smoke.sh [--bin PATH]
 #   Defaults to `cargo run -q -p zbrain --` (debug build).
@@ -72,6 +72,8 @@ evidence_id="$(printf '%s' "$evidence_json" | python3 -c 'import json,sys; print
 claim_json="$(printf 'trusted smoke answer\n' | zbrain claim draft --tier projects --title 'Smoke Claim' --basis evidence --evidence "$evidence_id")"
 claim_id="$(printf '%s' "$claim_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 python3 "$owner_approve" --bin "$approve_bin" "$claim_id"
+upgrade_json="$(zbrain upgrade)"
+printf '%s' "$upgrade_json" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["unsigned"] == [] and r["resign"]["already_signed"], r'
 zbrain reindex
 zbrain ask trusted smoke
 zbrain status > /dev/null
