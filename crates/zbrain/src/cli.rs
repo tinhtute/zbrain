@@ -1,8 +1,7 @@
-//! cli.rs — port of internal/cli/cli.go: manual arg parsing, dispatch,
-//! JSON/text output, and exit-code semantics for every command.
+//! cli.rs — manual arg parsing, dispatch, JSON/text output, and exit-code
+//! semantics for every command.
 //!
-//! The parser is intentionally manual (no clap): Go parses flags by hand and
-//! the surface discipline (unknown-flag errors, `--flag value` shape, help
+//! The parser is intentionally manual (no clap): the surface discipline (unknown-flag errors, `--flag value` shape, help
 //! gating) is part of the user-visible contract.
 
 use std::collections::HashMap;
@@ -166,7 +165,7 @@ impl App {
             "workspace" => self.run_workspace(&args[1..]),
             "evidence" => self.run_evidence(&args[1..]),
             "claim" => self.run_claim(&args[1..]),
-            "migrate" => self.run_migrate(&args[1..]),
+            "upgrade" => self.run_upgrade(&args[1..]),
             "reindex" => self.run_reindex(&args[1..]),
             "ask" => self.run_ask(&args[1..]),
             "status" => self.run_status(&args[1..]),
@@ -299,7 +298,7 @@ impl App {
                     .map_err(|err| CliError::failure(err.to_string()))?;
                 if !upgradable.is_empty() {
                     findings.push(format!(
-                        "{} approved claims carry a pre-release v1 signature; run `zbrain claim resign --workspace {}`",
+                        "{} approved claims carry a pre-release v1 signature; run `zbrain upgrade --workspace {}`",
                         upgradable.len(),
                         workspace
                     ));
@@ -724,7 +723,7 @@ impl App {
     fn run_claim(&mut self, args: &[String]) -> Result<(), CliError> {
         if args.is_empty() {
             return Err(CliError::usage(
-                "claim requires a subcommand: draft, approve, resign, supersede, or revoke",
+                "claim requires a subcommand: draft, approve, supersede, or revoke",
             ));
         }
         if help_requested(args) {
@@ -737,7 +736,6 @@ impl App {
         match args[0].as_str() {
             "draft" => self.run_claim_draft(&args[1..]),
             "approve" => self.run_claim_approve(&args[1..]),
-            "resign" => self.run_claim_resign(&args[1..]),
             "supersede" => self.run_claim_supersede(&args[1..]),
             "revoke" => self.run_claim_revoke(&args[1..]),
             other => Err(CliError::failure(format!(
@@ -848,69 +846,111 @@ impl App {
         self.write_claim_mutation(&workspace, &claim)
     }
 
-    /// Batch owner ceremony: upgrade approved claims that carry a valid v1
-    /// owner signature to v2. Lists id, title, approval time, and digest, honors
-    /// `--exclude`, and binds the ordered (id, digest) list with the same
-    /// action digest the approval ceremony uses.
-    fn run_claim_resign(&mut self, args: &[String]) -> Result<(), CliError> {
+    /// `zbrain upgrade`: bring a workspace to the current trust format in
+    /// order. (1) OKF migration of legacy claim files. (2) When the owner key
+    /// exists, the v1 -> v2 re-sign batch over claims whose v1 owner signature
+    /// verifies, in one TTY ceremony. (3) List every approved claim that still
+    /// has no valid signature, with the commands that retire it. It never
+    /// signs a legacy claim; ADR 0002 keeps that to `key init`. Each step is
+    /// re-detected on the next run, so an aborted ceremony leaves a re-runnable
+    /// state and a second run with nothing to do writes nothing.
+    fn run_upgrade(&mut self, args: &[String]) -> Result<(), CliError> {
         if help_requested(args) {
-            self.print_claim_resign_help();
+            self.print_upgrade_help();
             return Ok(());
         }
-        let parsed = parse_flags(args, &["workspace", "exclude"])?;
+        let parsed = parse_flags(args, &["workspace"])?;
         if !parsed.rest.is_empty() {
             return Err(CliError::usage(
-                "usage: zbrain claim resign [--workspace <name>] [--exclude <id>]...",
+                "usage: zbrain upgrade [--workspace <name>]",
             ));
         }
         let workspace = self.resolve_workspace(parsed.single("workspace"))?;
-        let excludes = parsed.all("exclude");
         let store = ClaimStore::with_clock(self.paths.clone(), self.clock.clone());
-        let candidates = store
-            .resign_candidates(&workspace)
+        let migration = store
+            .migrate_okf(&workspace)
             .map_err(|err| CliError::failure(err.to_string()))?;
-        #[derive(Serialize)]
-        struct ResignOutput {
-            schema_version: u32,
-            workspace: String,
-            #[serde(flatten)]
-            report: crate::lifecycle::ResignReport,
-        }
-        if candidates.is_empty() {
-            // Nothing to upgrade; the report still names every claim that
-            // stays untrusted and why.
-            let report = store
-                .resign_approved(&workspace, &[], &excludes)
+        // Before `key init` every approved claim is legacy and `key init`
+        // signs it; nothing here may. A key path that exists must open, so a
+        // symlinked or loose key fails closed instead of skipping the step.
+        let owner_key = std::fs::symlink_metadata(&self.paths.key_dir).is_ok();
+        let mut resign = None;
+        let mut unsigned = None;
+        if owner_key {
+            crate::signing::KeyStore::open(&self.paths).map_err(|err| {
+                CliError::failure(format!("approval signing key unavailable: {err}"))
+            })?;
+            let candidates = store
+                .resign_candidates(&workspace)
                 .map_err(|err| CliError::failure(err.to_string()))?;
-            return write_json(
-                &mut self.stdout,
-                &ResignOutput {
-                    schema_version: 1,
-                    workspace,
-                    report,
-                },
+            let targets = if candidates.is_empty() {
+                Vec::new()
+            } else {
+                let mut prompt = self.make_prompt()?;
+                self.confirm_signing_batch(&mut *prompt, &workspace, "resign", &candidates, &[])?
+            };
+            let report = store
+                .resign_approved(&workspace, &targets, &[])
+                .map_err(|err| CliError::failure(err.to_string()))?;
+            if !report.signed.is_empty() {
+                IndexStore::new(self.paths.clone())
+                    .mark_dirty(&workspace)
+                    .map_err(|err| CliError::failure(err.to_string()))?;
+            }
+            resign = Some(report);
+            unsigned = Some(
+                store
+                    .unsigned_approved_details(&workspace)
+                    .map_err(|err| CliError::failure(err.to_string()))?
+                    .into_iter()
+                    .map(|claim| UnsignedClaimEntry::new(&workspace, claim))
+                    .collect(),
             );
         }
-        let mut prompt = self.make_prompt()?;
-        let targets =
-            self.confirm_signing_batch(&mut *prompt, &workspace, "resign", &candidates, &excludes)?;
-        let report = store
-            .resign_approved(&workspace, &targets, &excludes)
-            .map_err(|err| CliError::failure(err.to_string()))?;
-        IndexStore::new(self.paths.clone())
-            .mark_dirty(&workspace)
-            .map_err(|err| CliError::failure(err.to_string()))?;
+        let mut index_fresh = true;
+        let mut index_fresh_error = String::new();
+        if let Err(err) = IndexStore::new(self.paths.clone()).check_fresh(&workspace) {
+            index_fresh = false;
+            index_fresh_error = err.to_string();
+        }
+        #[derive(Serialize)]
+        struct UpgradeOutput {
+            schema_version: u32,
+            workspace: String,
+            owner_key: bool,
+            migration: crate::lifecycle::ClaimMigrationSummary,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            resign: Option<crate::lifecycle::ResignReport>,
+            /// Absent before `key init`: every approved claim is still
+            /// legacy then, and `key init` is what signs it.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            unsigned: Option<Vec<UnsignedClaimEntry>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            note: Option<&'static str>,
+            index_fresh: bool,
+            #[serde(skip_serializing_if = "String::is_empty")]
+            index_fresh_error: String,
+        }
         write_json(
             &mut self.stdout,
-            &ResignOutput {
+            &UpgradeOutput {
                 schema_version: 1,
                 workspace,
-                report,
+                owner_key,
+                migration,
+                resign,
+                unsigned,
+                note: (!owner_key).then_some(
+                    "no owner key yet: run `zbrain key init` to sign approved claims; \
+                     re-sign and the unsigned list run once the key exists",
+                ),
+                index_fresh,
+                index_fresh_error,
             },
         )
     }
 
-    /// The batch signing ceremony shared by `claim resign` and `key init`:
+    /// The batch signing ceremony shared by `upgrade` and `key init`:
     /// list each claim, print the batch action digest bound to the workspace,
     /// and require its last 16 hex characters. Returns the confirmed targets.
     fn confirm_signing_batch(
@@ -1247,60 +1287,6 @@ impl App {
         self.write_claim_mutation(&workspace, &claim)
     }
 
-    fn run_migrate(&mut self, args: &[String]) -> Result<(), CliError> {
-        if args.is_empty() {
-            return Err(CliError::usage("migrate requires subcommand: okf"));
-        }
-        if help_requested(args) {
-            self.print_migrate_help();
-            return Ok(());
-        }
-        if args[0].starts_with('-') {
-            return Err(unknown_flag(&args[0]));
-        }
-        if args[0] != "okf" {
-            return Err(CliError::usage("migrate requires subcommand: okf"));
-        }
-        if help_requested(&args[1..]) {
-            self.print_migrate_okf_help();
-            return Ok(());
-        }
-        let parsed = parse_flags(&args[1..], &["workspace"])?;
-        if !parsed.rest.is_empty() {
-            return Err(CliError::usage(
-                "usage: zbrain migrate okf [--workspace <name>]",
-            ));
-        }
-        let workspace = self.resolve_workspace(parsed.single("workspace"))?;
-        let summary = ClaimStore::new(self.paths.clone())
-            .migrate_okf(&workspace)
-            .map_err(|err| CliError::failure(err.to_string()))?;
-        let mut index_fresh = true;
-        let mut index_fresh_error = String::new();
-        if let Err(err) = IndexStore::new(self.paths.clone()).check_fresh(&workspace) {
-            index_fresh = false;
-            index_fresh_error = err.to_string();
-        }
-        #[derive(Serialize)]
-        struct MigrateOutput {
-            schema_version: u32,
-            index_fresh: bool,
-            #[serde(skip_serializing_if = "String::is_empty")]
-            index_fresh_error: String,
-            #[serde(flatten)]
-            summary: crate::lifecycle::ClaimMigrationSummary,
-        }
-        write_json(
-            &mut self.stdout,
-            &MigrateOutput {
-                schema_version: 1,
-                index_fresh,
-                index_fresh_error,
-                summary,
-            },
-        )
-    }
-
     fn write_claim_mutation(&mut self, workspace: &str, claim: &Claim) -> Result<(), CliError> {
         #[derive(Serialize)]
         struct ClaimMutationOutput<'a> {
@@ -1502,6 +1488,65 @@ pub fn new_app(paths: Paths) -> App {
     }
 }
 
+/// One approved claim `upgrade` leaves unsigned, with the owner commands that
+/// retire it. The supersede command reads the replacement body from stdin.
+#[derive(Serialize)]
+struct UnsignedClaimEntry {
+    id: String,
+    title: String,
+    reason: String,
+    supersede: String,
+    revoke: String,
+}
+
+impl UnsignedClaimEntry {
+    fn new(workspace: &str, claim: crate::lifecycle::UnsignedApprovedClaim) -> Self {
+        let mut supersede = format!(
+            "zbrain claim supersede {} --tier {} --title {} --basis {}",
+            shell_word(&claim.id),
+            shell_word(&claim.tier),
+            shell_word(&claim.title),
+            shell_word(&claim.basis)
+        );
+        for (flag, ids) in [
+            ("--evidence", &claim.evidence_ids),
+            ("--support", &claim.supporting_claim_ids),
+            ("--conflicts-with", &claim.conflicts_with),
+        ] {
+            for id in ids {
+                supersede.push_str(&format!(" {flag} {}", shell_word(id)));
+            }
+        }
+        supersede.push_str(&format!(" --workspace {}", shell_word(workspace)));
+        let revoke = format!(
+            "zbrain claim revoke {} --reason {} --workspace {}",
+            shell_word(&claim.id),
+            shell_word("<reason>"),
+            shell_word(workspace)
+        );
+        Self {
+            id: claim.id,
+            title: claim.title,
+            reason: claim.reason,
+            supersede,
+            revoke,
+        }
+    }
+}
+
+/// Quote `value` as one POSIX shell word; plain words stay bare.
+fn shell_word(value: &str) -> String {
+    let plain = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./:@%+=,".contains(c));
+    if plain {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 fn drift_status_str(status: crate::evidence::EvidenceDriftStatus) -> &'static str {
     match status {
         crate::evidence::EvidenceDriftStatus::Unchanged => "unchanged",
@@ -1529,10 +1574,9 @@ impl App {
              \x20 evidence check [--workspace <name>]\n\
              \x20 claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n\
              \x20 claim approve <id> [--workspace <name>]\n\
-             \x20 claim resign [--workspace <name>] [--exclude <id>]...\n\
              \x20 claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n\
              \x20 claim revoke <id> --reason <text> [--workspace <name>]\n\
-             \x20 migrate okf [--workspace <name>]\n\
+             \x20 upgrade [--workspace <name>]\n\
              \x20 reindex [--workspace <name>] [--embed]\n\
              \x20 ask [--workspace <name>] [--include <name>]... [--embed] <query>\n\
              \x20 status [--workspace <name>]\n\
@@ -1607,7 +1651,7 @@ impl App {
     fn print_claim_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage:\n  zbrain claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n  zbrain claim approve <id> [--workspace <name>]\n  zbrain claim resign [--workspace <name>] [--exclude <id>]...\n  zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n  zbrain claim revoke <id> --reason <text> [--workspace <name>]\n\nManage the four-state OKF claim lifecycle.\n"
+            "Usage:\n  zbrain claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n  zbrain claim approve <id> [--workspace <name>]\n  zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n  zbrain claim revoke <id> --reason <text> [--workspace <name>]\n\nManage the four-state OKF claim lifecycle.\n"
         );
     }
 
@@ -1625,13 +1669,6 @@ impl App {
         );
     }
 
-    fn print_claim_resign_help(&mut self) {
-        let _ = write!(
-            self.stdout,
-            "Usage: zbrain claim resign [--workspace <name>] [--exclude <id>]...\n\nUpgrade approved claims that carry a valid pre-release v1 owner signature to\nthe workspace-bound v2 signature, in one TTY ceremony. The command lists each\nclaim's id, title, approval time, and digest, prints the batch action digest,\nand asks for its last 16 hex characters. It never signs a claim without a\nvalid signature, or a v1 claim whose id also exists in another workspace:\nsupersede or revoke those. Re-running is a no-op.\n"
-        );
-    }
-
     fn print_key_help(&mut self) {
         let _ = write!(
             self.stdout,
@@ -1642,7 +1679,7 @@ impl App {
     fn print_key_init_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain key init [--exclude <id>]... | zbrain key init --recover\n\nCreate the owner approval key at $XDG_CONFIG_HOME/zbrain-keys\n(fallback ~/.config/zbrain-keys): directory 0700, files 0600. Refuses a\nsymlinked key path, a path inside ZBRAIN_HOME, looser modes, and an existing\nkey (rotation is a separate ceremony).\n\nWhen approved claims exist, each workspace's claims are listed (id, title,\napproval time, digest) and the owner confirms the batch digest suffix in a\nTTY. Confirmed claims are signed with the new key; claims named with\n--exclude stay unsigned and untrusted. The key is committed last, so a\nrefused or interrupted run writes no key. Run `zbrain migrate okf` first.\n\n--recover  After private-key loss: generate a new key, print its key id, and\n           write it only when the owner types that id. Previous keys are\n           retired, so existing claims keep verifying.\n"
+            "Usage: zbrain key init [--exclude <id>]... | zbrain key init --recover\n\nCreate the owner approval key at $XDG_CONFIG_HOME/zbrain-keys\n(fallback ~/.config/zbrain-keys): directory 0700, files 0600. Refuses a\nsymlinked key path, a path inside ZBRAIN_HOME, looser modes, and an existing\nkey (rotation is a separate ceremony).\n\nWhen approved claims exist, each workspace's claims are listed (id, title,\napproval time, digest) and the owner confirms the batch digest suffix in a\nTTY. Confirmed claims are signed with the new key; claims named with\n--exclude stay unsigned and untrusted. The key is committed last, so a\nrefused or interrupted run writes no key. Run `zbrain upgrade` first.\n\n--recover  After private-key loss: generate a new key, print its key id, and\n           write it only when the owner types that id. Previous keys are\n           retired, so existing claims keep verifying.\n"
         );
     }
 
@@ -1660,15 +1697,11 @@ impl App {
         );
     }
 
-    fn print_migrate_help(&mut self) {
+    fn print_upgrade_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain migrate okf [--workspace <name>]\n\nConvert legacy zbrain claim files to OKF concepts.\n"
+            "Usage: zbrain upgrade [--workspace <name>]\n\nBring a workspace to the current trust format. Steps run in order and each\nis re-detected on the next run, so re-running after an interrupted run is\nsafe and a run with nothing to do writes nothing:\n\n  1. Convert legacy zbrain claim files to OKF concepts.\n  2. With an owner key: upgrade approved claims that carry a valid\n     pre-release v1 owner signature to the workspace-bound v2 signature, in\n     one TTY ceremony (id, title, approval time, digest, then the last 16\n     hex characters of the batch action digest).\n  3. List every approved claim that still has no valid owner signature,\n     with the supersede and revoke commands that retire it. Supersede reads\n     the replacement body from stdin and writes a draft; the old claim is\n     retired when the owner approves that draft.\n\nIt never signs a claim without a valid signature: legacy claims are signed\nonly by `zbrain key init`. Run `zbrain upgrade` before `zbrain key init`.\n"
         );
-    }
-
-    fn print_migrate_okf_help(&mut self) {
-        self.print_migrate_help();
     }
 
     fn print_reindex_help(&mut self) {
@@ -2261,5 +2294,27 @@ mod tests {
             .grant("research", &prepared.challenge.id)
             .unwrap();
         assert!(!granted.token.is_empty());
+    }
+
+    #[test]
+    fn shell_word_quotes_one_shell_word() {
+        for value in [
+            "research",
+            "",
+            "two words",
+            "it's",
+            "$(touch x)",
+            "a`b`",
+            "--flag=1",
+        ] {
+            let quoted = shell_word(value);
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("printf '%s' {quoted}"))
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), value, "{quoted}");
+        }
+        assert_eq!(shell_word("research"), "research");
     }
 }
