@@ -13,7 +13,7 @@ cargo run -q -p zbrain -- --help
 cargo run -q -p zbrain -- workspace --help
 cargo run -q -p zbrain -- evidence --help
 cargo run -q -p zbrain -- claim --help
-cargo run -q -p zbrain -- migrate --help
+cargo run -q -p zbrain -- upgrade --help
 cargo run -q -p zbrain -- reindex --help
 cargo run -q -p zbrain -- ask --help
 cargo run -q -p zbrain -- status --help
@@ -27,7 +27,7 @@ cargo run -q -p zbrain -- approval grant --help
 ```
 
 The shipped surface includes `setup`, workspace creation/current selection,
-evidence capture, the claim lifecycle, `migrate okf`, `reindex`, `ask`,
+evidence capture, the claim lifecycle, `upgrade`, `reindex`, `ask`,
 `status`, `doctor`, `mcp serve`, `view`, `approval show`, `approval grant`,
 and `version`.
 
@@ -160,8 +160,8 @@ or repeated `Host` returns `421` with an empty body.
 Run these from the project root:
 
 ```bash
-go test ./...
-go vet ./...
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 make build
 make smoke
 git diff --check
@@ -170,9 +170,8 @@ git diff --check
 The optional focused gates are:
 
 ```bash
-go test -race ./internal/runtime ./internal/cli ./internal/view ./internal/mcp
-CGO_ENABLED=0 go build ./cmd/zbrain
-ZBRAIN_BENCH_100K=1 go test ./internal/runtime -run '^TestAskP95At100K$' -count=1 -v
+cargo build --release
+ZBRAIN_BENCH_100K=1 cargo test -p zbrain --test bench_100k --release -- --nocapture
 ```
 
 The scale benchmark is a release signal for the 100k-claim query path; a p95

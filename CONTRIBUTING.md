@@ -107,9 +107,9 @@ The normal lifecycle is:
 6. `zbrain reindex`
 7. `zbrain ask <query>`
 
-Use `status` and `doctor` to inspect index health. Use `migrate okf` for legacy
-`schema: zbrain.claim/v1` files; migrated approvals may require explicit
-reapproval.
+Use `status` and `doctor` to inspect index health. Use `zbrain upgrade` for legacy
+`schema: zbrain.claim/v1` files; it never signs a legacy claim, and unsigned
+approved claims must be superseded or revoked.
 
 ## Tests and verification
 

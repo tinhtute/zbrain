@@ -37,7 +37,7 @@ zbrain claim draft --tier <tier> --title <title> --basis <owner|evidence|derived
 zbrain claim approve <id> [--workspace <name>]
 zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]
 zbrain claim revoke <id> --reason <text> [--workspace <name>]
-zbrain migrate okf [--workspace <name>]
+zbrain upgrade [--workspace <name>]
 zbrain reindex [--workspace <name>] [--embed]
 zbrain ask [--workspace <name>] [--include <name>]... [--embed] <query>
 zbrain status [--workspace <name>]
@@ -217,7 +217,7 @@ itself an error. `reindex` never repairs, rewrites, or silently backfills a
 claim. The operator must use the normal claim lifecycle to correct it.
 
 Legacy approved documents that do not carry an OKF verification digest are not
-a special trust exception: migrate them with `zbrain migrate okf` and approve
+a special trust exception: migrate them with `zbrain upgrade` and approve
 them again, or they remain invalid and excluded.
 
 ## 7. Evidence Model

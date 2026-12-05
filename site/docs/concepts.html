@@ -84,7 +84,7 @@ status: draft | approved | superseded | revoked</code></pre>
         <li><code>claim supersede &lt;id&gt;</code> is how approved claims are replaced: the replacement carries the supplied <code>--tier</code>, <code>--title</code>, and <code>--basis</code>. Supersession, not in-place editing.</li>
         <li><code>claim revoke &lt;id&gt; --reason &lt;text&gt;</code> marks a claim revoked with a recorded reason.</li>
       </ul>
-      <p>Use <code>migrate okf</code> for legacy <code>schema: zbrain.claim/v1</code> files. It reports whether reapproval is required; migration does not silently make an old approval trusted.</p>
+      <p>Use <code>upgrade</code> for legacy <code>schema: zbrain.claim/v1</code> files. It converts them to OKF, upgrades valid v1 signatures, and lists unsigned approved claims with the supersede or revoke command for each; it never signs a legacy claim.</p>
     </section>
 
     <section>
