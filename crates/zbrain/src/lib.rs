@@ -17,6 +17,7 @@ pub mod lifecycle;
 pub mod lint;
 pub mod manifest;
 pub mod mcp;
+pub mod ontology;
 pub mod paths;
 pub mod query;
 pub mod search;

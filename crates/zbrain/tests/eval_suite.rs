@@ -1445,6 +1445,7 @@ fn golden_claim(op: &serde_json::Value, at: chrono::DateTime<Utc>) -> Claim {
         conflicts_with: golden_strings(&op["conflicts_with"]),
         stale_after: op["stale_after"].as_str().unwrap_or_default().to_string(),
         body: format!("{}\n", golden_str(op, "body")),
+        about: golden_strings(&op["about"]),
         ..Claim::default()
     }
 }
@@ -1454,6 +1455,11 @@ fn golden_claim(op: &serde_json::Value, at: chrono::DateTime<Utc>) -> Claim {
 fn build_golden_corpus(fixture: &serde_json::Value) -> (std::path::PathBuf, Paths) {
     let key_init_at = golden_time(&fixture["key_init_at"]);
     let (dir, paths) = golden_paths(key_init_at);
+    if let Some(subjects) = fixture["ontology_subjects"].as_str() {
+        let ontology = paths.workspaces_dir.join("research/ontology");
+        std::fs::create_dir_all(&ontology).unwrap();
+        std::fs::write(ontology.join("subjects.yaml"), subjects).unwrap();
+    }
     let mut last = key_init_at;
     for op in fixture["ops"].as_array().expect("ops array") {
         let at = golden_time(&op["at"]);

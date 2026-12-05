@@ -1,4 +1,4 @@
-// Port of internal/runtime/lint.go: read-only workspace hygiene findings.
+// Read-only workspace hygiene findings.
 // Findings are diagnostic strings only; callers must not rewrite canonical
 // files from them.
 use std::collections::{BTreeMap, HashSet};
@@ -82,6 +82,31 @@ pub fn structural_findings_at(
         }
     }
 
+    // Slim graph phase 1: an `about` value the registry does not know is a
+    // warning, and so is a malformed registry entry; neither fails closed.
+    match crate::ontology::Registry::load(paths, workspace) {
+        Err(err) => findings.push(format!(
+            "warning: {} cannot be read: {err}",
+            crate::ontology::SUBJECTS_PATH
+        )),
+        Ok(registry) => {
+            for problem in &registry.problems {
+                findings.push(format!("warning: {problem}"));
+            }
+            for claim in &scan.claims {
+                for value in &claim.about {
+                    if registry.resolve(value).is_none() {
+                        findings.push(format!(
+                            "warning: claim {} about {value:?} is not a subject or alias in {}",
+                            claim.id,
+                            crate::ontology::SUBJECTS_PATH
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     for invalid in &scan.invalid {
         findings.push(format!(
             "claim {} is invalid: {}",
@@ -156,7 +181,7 @@ fn list_evidence_snapshots(
 }
 
 // ---------------------------------------------------------------------------
-// Tests (port of lint_test.go).
+// Tests.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -230,6 +255,35 @@ mod tests {
                 clock,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn structural_findings_warn_on_unknown_about() {
+        let (dir, paths, clock) = fixture("unknown-about");
+        let ontology = paths.workspaces_dir.join("research/ontology");
+        std::fs::create_dir_all(&ontology).unwrap();
+        std::fs::write(
+            ontology.join("subjects.yaml"),
+            "version: 1\nsubjects:\n  deploy-pipeline: {kind: system, aliases: [deployment]}\n  broken: {kind: widget}\n",
+        )
+        .unwrap();
+        let mut known = valid_owner_claim();
+        known.about = vec!["deploy-pipeline".into(), "Deployment".into()];
+        write_draft_claim(&paths, &clock, known);
+        let mut unknown = valid_owner_claim();
+        unknown.id = "clm_fedcba9876543210fedcba9876543210".into();
+        unknown.about = vec!["release-policy".into()];
+        write_draft_claim(&paths, &clock, unknown);
+
+        let findings = structural_findings(&paths, "research").unwrap();
+        assert_eq!(
+            findings,
+            vec![
+                "warning: claim clm_fedcba9876543210fedcba9876543210 about \"release-policy\" is not a subject or alias in ontology/subjects.yaml".to_string(),
+                "warning: ontology/subjects.yaml: subject \"broken\" kind \"widget\" is not one of system, component, concept, tool, team, project".to_string(),
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
