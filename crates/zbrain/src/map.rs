@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::graph::{Graph, EDGE_ABOUT, NODE_CLAIM};
+use crate::index::graph::{Graph, EDGE_ABOUT, NODE_CLAIM};
 use crate::ontology::{Registry, SUBJECTS_PATH};
 
 /// Hard cap on map lines, header included.

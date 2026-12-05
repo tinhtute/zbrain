@@ -14,7 +14,7 @@ use zbrain::claims::{
 };
 use zbrain::clock::FixedClock;
 use zbrain::config::ensure_config;
-use zbrain::graph::{Graph, EDGE_ABOUT, NODE_CLAIM, NODE_SUBJECT};
+use zbrain::index::graph::{Graph, EDGE_ABOUT, NODE_CLAIM, NODE_SUBJECT};
 use zbrain::index::IndexStore;
 use zbrain::map::MAP_MAX_LINES;
 use zbrain::mcp::transport::MemoryTransport;
