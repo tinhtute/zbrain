@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.6.0 (2026-12-05) — lean runtime, gap ledger and subject map
+
+Fewer commands and owner steps, a measured answer baseline, and a security fix
+for the signing dependency. The signing and fail-closed trust core is unchanged.
+
+### Upgrade (do this first)
+1. `zbrain upgrade` — replaces `migrate okf` and `claim resign`, which are
+   removed. It migrates pre-OKF claims, re-signs v1 signatures as v2, and lists
+   unsigned approved claims with a supersede and a revoke command each.
+2. `zbrain reindex` — the index schema is now 4, so older indexes fail closed
+   with "unsupported index schema version" until rebuilt.
+3. MCP clients pinned to `2024-11-05` or `2025-03-26` now negotiate
+   `2025-11-25`.
+
+### Changed
 - `zbrain upgrade [--workspace <name>]` replaces `migrate okf` and `claim resign` (both removed). It runs the OKF migration, then the v1 to v2 resign TTY batch, then lists unsigned approved claims with a supersede and a revoke command each. It never signs a legacy claim; before `key init` it prints a note to run `key init`. `--exclude` exists only on `key init`. JSON nests the migration summary under `migration`.
 - Every `ask`/`memory_ask` that returns `gap` appends `{query, at, workspace}` to `<workspace>/.zbrain/gap-ledger.jsonl` (mode 0600; no answers or session content). `zbrain status` and MCP `memory_status` report `gap_ledger_count`.
 - Optional claim frontmatter `zbrain.about` plus the advisory workspace registry `ontology/subjects.yaml` (problems are lint warnings, colliding aliases are dropped, an unparseable registry reads as empty). `reindex` builds the graph from verified claims only and writes a derived "Where to start" map (at most 40 lines) at `<ZBRAIN_HOME>/indexes/<workspace>.map.md` (mode 0600); `ask` and MCP never return it. `zbrain.about` is outside the digest and the signature, so editing it keeps an approved claim trusted. Editing, creating or deleting the registry makes `ask` fail closed until `reindex`.

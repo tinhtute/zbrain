@@ -34,7 +34,7 @@ cargo run -q -p zbrain -- --help
 cargo run -q -p zbrain -- workspace --help
 cargo run -q -p zbrain -- evidence --help
 cargo run -q -p zbrain -- claim --help
-cargo run -q -p zbrain -- migrate --help
+cargo run -q -p zbrain -- upgrade --help
 cargo run -q -p zbrain -- reindex --help
 cargo run -q -p zbrain -- ask --help
 cargo run -q -p zbrain -- status --help
