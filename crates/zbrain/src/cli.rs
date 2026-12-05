@@ -875,7 +875,7 @@ impl App {
         // symlinked or loose key fails closed instead of skipping the step.
         let owner_key = std::fs::symlink_metadata(&self.paths.key_dir).is_ok();
         let mut resign = None;
-        let mut unsigned = Vec::new();
+        let mut unsigned = None;
         if owner_key {
             crate::signing::KeyStore::open(&self.paths).map_err(|err| {
                 CliError::failure(format!("approval signing key unavailable: {err}"))
@@ -898,12 +898,14 @@ impl App {
                     .map_err(|err| CliError::failure(err.to_string()))?;
             }
             resign = Some(report);
-            for claim in store
-                .unsigned_approved_details(&workspace)
-                .map_err(|err| CliError::failure(err.to_string()))?
-            {
-                unsigned.push(UnsignedClaimEntry::new(&workspace, claim));
-            }
+            unsigned = Some(
+                store
+                    .unsigned_approved_details(&workspace)
+                    .map_err(|err| CliError::failure(err.to_string()))?
+                    .into_iter()
+                    .map(|claim| UnsignedClaimEntry::new(&workspace, claim))
+                    .collect(),
+            );
         }
         let mut index_fresh = true;
         let mut index_fresh_error = String::new();
@@ -919,7 +921,10 @@ impl App {
             migration: crate::lifecycle::ClaimMigrationSummary,
             #[serde(skip_serializing_if = "Option::is_none")]
             resign: Option<crate::lifecycle::ResignReport>,
-            unsigned: Vec<UnsignedClaimEntry>,
+            /// Absent before `key init`: every approved claim is still
+            /// legacy then, and `key init` is what signs it.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            unsigned: Option<Vec<UnsignedClaimEntry>>,
             index_fresh: bool,
             #[serde(skip_serializing_if = "String::is_empty")]
             index_fresh_error: String,
@@ -1490,14 +1495,23 @@ struct UnsignedClaimEntry {
 
 impl UnsignedClaimEntry {
     fn new(workspace: &str, claim: crate::lifecycle::UnsignedApprovedClaim) -> Self {
-        let supersede = format!(
-            "zbrain claim supersede {} --tier {} --title {} --basis {} --workspace {}",
+        let mut supersede = format!(
+            "zbrain claim supersede {} --tier {} --title {} --basis {}",
             shell_word(&claim.id),
             shell_word(&claim.tier),
             shell_word(&claim.title),
-            shell_word(&claim.basis),
-            shell_word(workspace)
+            shell_word(&claim.basis)
         );
+        for (flag, ids) in [
+            ("--evidence", &claim.evidence_ids),
+            ("--support", &claim.supporting_claim_ids),
+            ("--conflicts-with", &claim.conflicts_with),
+        ] {
+            for id in ids {
+                supersede.push_str(&format!(" {flag} {}", shell_word(id)));
+            }
+        }
+        supersede.push_str(&format!(" --workspace {}", shell_word(workspace)));
         let revoke = format!(
             "zbrain claim revoke {} --reason {} --workspace {}",
             shell_word(&claim.id),
@@ -1680,7 +1694,7 @@ impl App {
     fn print_upgrade_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain upgrade [--workspace <name>]\n\nBring a workspace to the current trust format. Steps run in order and each\nis re-detected on the next run, so re-running after an interrupted run is\nsafe and a run with nothing to do writes nothing:\n\n  1. Convert legacy zbrain claim files to OKF concepts.\n  2. With an owner key: upgrade approved claims that carry a valid\n     pre-release v1 owner signature to the workspace-bound v2 signature, in\n     one TTY ceremony (id, title, approval time, digest, then the last 16\n     hex characters of the batch action digest).\n  3. List every approved claim that still has no valid owner signature,\n     with the supersede and revoke commands that retire it (supersede reads\n     the replacement body from stdin).\n\nIt never signs a claim without a valid signature: legacy claims are signed\nonly by `zbrain key init`. Run `zbrain upgrade` before `zbrain key init`.\n"
+            "Usage: zbrain upgrade [--workspace <name>]\n\nBring a workspace to the current trust format. Steps run in order and each\nis re-detected on the next run, so re-running after an interrupted run is\nsafe and a run with nothing to do writes nothing:\n\n  1. Convert legacy zbrain claim files to OKF concepts.\n  2. With an owner key: upgrade approved claims that carry a valid\n     pre-release v1 owner signature to the workspace-bound v2 signature, in\n     one TTY ceremony (id, title, approval time, digest, then the last 16\n     hex characters of the batch action digest).\n  3. List every approved claim that still has no valid owner signature,\n     with the supersede and revoke commands that retire it. Supersede reads\n     the replacement body from stdin and writes a draft; the old claim is\n     retired when the owner approves that draft.\n\nIt never signs a claim without a valid signature: legacy claims are signed\nonly by `zbrain key init`. Run `zbrain upgrade` before `zbrain key init`.\n"
         );
     }
 
@@ -2274,5 +2288,27 @@ mod tests {
             .grant("research", &prepared.challenge.id)
             .unwrap();
         assert!(!granted.token.is_empty());
+    }
+
+    #[test]
+    fn shell_word_quotes_one_shell_word() {
+        for value in [
+            "research",
+            "",
+            "two words",
+            "it's",
+            "$(touch x)",
+            "a`b`",
+            "--flag=1",
+        ] {
+            let quoted = shell_word(value);
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("printf '%s' {quoted}"))
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), value, "{quoted}");
+        }
+        assert_eq!(shell_word("research"), "research");
     }
 }

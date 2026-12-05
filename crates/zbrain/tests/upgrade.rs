@@ -426,3 +426,154 @@ fn second_upgrade_run_is_a_no_op() {
     );
     assert_eq!(wiki_snapshot(&fx), snapshot);
 }
+
+/// Split a listed command the way a POSIX shell would, dropping `zbrain`.
+fn shell_argv(command: &str) -> Vec<String> {
+    let rest = command
+        .strip_prefix("zbrain ")
+        .unwrap_or_else(|| panic!("not a zbrain command: {command}"));
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("printf '%s\\0' {rest}"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{command}");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split_terminator('\0')
+        .map(str::to_string)
+        .collect()
+}
+
+fn add_evidence(fx: &Fixture, cli: &mut Cli) -> String {
+    let source = fx.dir.join("source.txt");
+    std::fs::write(&source, "evidence bytes\n").unwrap();
+    let source = source.to_str().unwrap().to_string();
+    let out = cli.run_ok(&[
+        "evidence",
+        "add",
+        "--file",
+        &source,
+        "--origin",
+        &source,
+        "--media-type",
+        "text/plain",
+    ]);
+    let out: Value = serde_json::from_str(&out).unwrap();
+    out["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn listed_retire_commands_run_as_printed() {
+    let fx = fixture("retire");
+    let supersede_id = "clm_00000000000000000000000000000004";
+    let revoke_id = "clm_00000000000000000000000000000005";
+    let mut cli = Cli::new(fx.paths.clone());
+    cli.run_ok(&["key", "init"]);
+    let evidence = add_evidence(&fx, &mut cli);
+    // An evidence-basis claim with a shell-hostile title: the supersede
+    // command must carry its evidence ids and quote the title.
+    let mut claim = approved_claim(supersede_id, "It's $(not) run", "evidence body\n");
+    claim.basis = "evidence".into();
+    claim.evidence_ids = vec![evidence.clone()];
+    claim.verified_digest = String::new();
+    claim.verified_digest = claim_verification_digest(&claim).unwrap();
+    std::fs::create_dir_all(claim_path(&fx, supersede_id).parent().unwrap()).unwrap();
+    std::fs::write(
+        claim_path(&fx, supersede_id),
+        render_claim_markdown(&claim).unwrap(),
+    )
+    .unwrap();
+    write_unsigned_claim(&fx, revoke_id, "Revoke me", "revoke body\n");
+
+    let report = cli.upgrade_no_prompt();
+    assert_eq!(
+        unsigned_ids(&report),
+        vec![supersede_id.to_string(), revoke_id.to_string()],
+        "{report}"
+    );
+    let supersede = shell_argv(report["unsigned"][0]["supersede"].as_str().unwrap());
+    assert!(
+        supersede.contains(&"It's $(not) run".to_string()),
+        "{supersede:?}"
+    );
+    assert!(supersede.contains(&evidence), "{supersede:?}");
+    let revoke: Vec<String> = shell_argv(report["unsigned"][1]["revoke"].as_str().unwrap())
+        .into_iter()
+        .map(|arg| {
+            if arg == "<reason>" {
+                "retired".to_string()
+            } else {
+                arg
+            }
+        })
+        .collect();
+
+    cli.app.stdin = Box::new(Cursor::new(b"replacement body\n".to_vec()));
+    let argv: Vec<&str> = supersede.iter().map(String::as_str).collect();
+    let out: Value = serde_json::from_str(&cli.run_ok(&argv)).unwrap();
+    assert_eq!(out["status"], "draft", "{out}");
+    let argv: Vec<&str> = revoke.iter().map(String::as_str).collect();
+    let out: Value = serde_json::from_str(&cli.run_ok(&argv)).unwrap();
+    assert_eq!(out["status"], "revoked", "{out}");
+
+    // The superseded claim is retired once the owner approves its
+    // replacement; the revoked one is gone from the list now.
+    let report = cli.upgrade_no_prompt();
+    assert!(
+        !unsigned_ids(&report).contains(&revoke_id.to_string()),
+        "{report}"
+    );
+}
+
+#[test]
+fn upgrade_after_key_init_migrates_then_lists_a_legacy_approved_claim() {
+    let fx = fixture("okf-after-key");
+    let id = "clm_dddddddddddddddddddddddddddddddd";
+    let mut cli = Cli::new(fx.paths.clone());
+    cli.run_ok(&["key", "init"]);
+    let verified_at = "2026-07-30T09:00:00Z";
+    let mut claim = Claim {
+        claim_type: OKF_CLAIM_TYPE.into(),
+        id: id.into(),
+        tier: "projects".into(),
+        status: CLAIM_STATUS_APPROVED.into(),
+        title: "Store claim".into(),
+        basis: CLAIM_BASIS_OWNER.into(),
+        created_at: "2026-07-30T09:00:00Z".into(),
+        created_by: "owner".into(),
+        verified_at: verified_at.into(),
+        verified_by: "owner".into(),
+        body: "\nStore body\n".into(),
+        ..Claim::default()
+    };
+    let digest = claim_verification_digest(&claim).unwrap();
+    claim.verified_digest = digest.clone();
+    let legacy = format!(
+        "---\nschema: zbrain.claim/v1\nid: {id}\nstatus: approved\ntitle: Store claim\nbasis: owner\ncreated_at: 2026-07-30T09:00:00Z\ncreated_by: owner\nverified:\n  at: {verified_at}\n  by: owner\n  digest: {digest}\n---\n\nStore body\n"
+    );
+    std::fs::create_dir_all(claim_path(&fx, id).parent().unwrap()).unwrap();
+    std::fs::write(claim_path(&fx, id), legacy).unwrap();
+
+    // Migrated, listed, never signed, and no prompt.
+    let report = cli.upgrade_no_prompt();
+    assert_eq!(report["migration"]["migrated"], 1, "{report}");
+    assert_eq!(report["migration"]["reapproval_required"], 0, "{report}");
+    assert_eq!(unsigned_ids(&report), vec![id.to_string()], "{report}");
+    let contents = std::fs::read_to_string(claim_path(&fx, id)).unwrap();
+    assert!(contents.contains("type: zbrain.claim"), "{contents}");
+    assert!(!contents.contains("sig: "), "{contents}");
+    assert_eq!(approved_count(&fx), 0);
+}
+
+#[test]
+fn upgrade_before_key_init_lists_nothing_for_key_init_to_sign() {
+    let fx = fixture("no-key");
+    let id = "clm_00000000000000000000000000000006";
+    write_unsigned_claim(&fx, id, "Pre-key fact", "pre-key body\n");
+    let mut cli = Cli::new(fx.paths.clone());
+    let report = cli.upgrade_no_prompt();
+    assert_eq!(report["owner_key"], false, "{report}");
+    assert!(report.get("resign").is_none(), "{report}");
+    assert!(report.get("unsigned").is_none(), "{report}");
+}

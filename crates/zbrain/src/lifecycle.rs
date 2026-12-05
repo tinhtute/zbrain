@@ -73,6 +73,9 @@ pub struct UnsignedApprovedClaim {
     pub title: String,
     pub tier: String,
     pub basis: String,
+    pub evidence_ids: Vec<String>,
+    pub supporting_claim_ids: Vec<String>,
+    pub conflicts_with: Vec<String>,
     pub reason: String,
 }
 
@@ -362,6 +365,9 @@ impl ClaimStore {
                 title: claim.title,
                 tier: claim.tier,
                 basis: claim.basis,
+                evidence_ids: claim.evidence_ids,
+                supporting_claim_ids: claim.supporting_claim_ids,
+                conflicts_with: claim.conflicts_with,
             })
             .collect();
         out.sort_by(|left, right| left.id.cmp(&right.id));
