@@ -126,7 +126,7 @@ updated: 2026-12-05
     - T4 start map (same engineer, writes the map renderer module, `index.rs` rebuild hook, tests; depends T2). Output: snapshot and trust tests first, then the renderer; `reindex` writes at most 40 lines at `indexes/<workspace>.map.md` with mode `0600`; `ask`/`memory_ask` never return it. Check: `cargo test -p zbrain --lib index` and the new tests.
   - phase check: `cargo test --workspace && cargo test -p zbrain --test eval_suite` (expected-fail rows flipped to pass; the integrator regenerates the golden baseline only for those rows) `&& make smoke`
 - phase_slug: `mcp-revisions`
-  status: planned
+  status: checked
   - story_id: 01M92CVSTDGEEHRHZ1G88H3P2T
   - goal: R6 | depends_on: none (T1 starts at t=0) | merge_after: measure-gate
   - surfaces: `docs/proofs/mcp-client-revisions.md`, `crates/zbrain/src/mcp/protocol.rs`, `crates/zbrain/src/mcp/server.rs` tests | avoided: trust, signing, query code, all docs (`docs-surface` owns them)
@@ -184,12 +184,17 @@ updated: 2026-12-05
 - 2026-12-05 slim-graph-p1 PASS (engineer opus, lean/slim-graph @ f9ef52a). It went through T1→T4 plus a fix. Owner-side default B: registry problems are advisory lint warnings, colliding aliases are dropped on every side, an unparseable file means an empty registry, and drops only move answers toward gap (test colliding_alias_query_is_gap). Merged by tui with one semantic-conflict fix: `about` added to view.rs full_api_claim. The golden baseline was regenerated for exactly the 5 new ids (alias-subject-ready, alias-normalized-about, subject-slug-ready, alias-draft-only-gap, alias-unused-subject-gap): 63 lines added, 0 changed. GOLDEN_BASELINE_PENDING is emptied, and tui showed that the lingering guard fails when an id stays pending. Full check green (19 targets, clippy, smoke). lean-baseline after R9: production LOC 23,054 (R9 adds ~540).
 - 2026-12-05 slim-graph verifier (sonnet): APPROVE_WITH_REQUESTS, 4 items. (1) `zbrain.about` is outside the digest and the signature: kept by the owner (see Decisions). (2) A registry edit did not stale the index. Fixed by tui in 9a61e31: `ontology/subjects.yaml` is a trust input when it is a regular file, and the freshness check compares registry presence, so an edit, deletion or creation fails closed until reindex (tests registry_edit_makes_the_index_stale and registry_created_after_index_makes_it_stale). (3) `doctor` exits 2 on the new registry lint warnings: kept, because AGENTS.md already says doctor exits 2 on domain findings. (4) The index `user_version` was not bumped: no change, since the index is disposable and the manifest mismatch already forces a reindex. Full check green after the fix. A one-off failure of `signing::tests::revoked_key_rejects_every_claim_it_signed` did not reproduce in 4 more lib runs. lean-baseline: production LOC 23,089.
 - 2026-12-05 docs-surface T2 merged last (worker sonnet, lean/docs-surface @ 067c1b4; merge clean). tui integrator edits: README and CHANGELOG now say that `zbrain.about` is unsigned and that registry edits fail closed until reindex. The site's "Go-native" labels became "Rust-native". `docs/cli-contract.md` §6 keeps its historical Go verification block. Full check green. lean-baseline: cli 14, drift 0, owner steps 3, production LOC 23,089. All swarm agents are finished. Still open for the owner: the LOC target (23,089 vs 22,499) and the R6 MCP revision survey (mcp-revisions stays planned).
+- 2026-12-05 mcp-revisions done by tui; T1 survey skipped by owner decision. Tests first: 4 red (negotiation, discover list, retired handshake, schema 3 rejected), then green. `SUPPORTED_PROTOCOL_VERSIONS` has 3 entries, and a legacy initialize asking for `2024-11-05`/`2025-03-26` negotiates to `2025-11-25`. Deviation from the R6 text: a `_meta` version older than `2026-07-28` already took the legacy path (`protocol.rs` validate_request_meta, SEP-2575), so no stateless request can name a retired revision and there is no new -32022 case. The R6 rg still matches inside `crates/zbrain/src/mcp`, but only in the retirement tests and one doc comment. Index schema bumped to 4 (owner overrode tui's default). Worktrees and the 7 `lean/*` branches were removed with `git worktree remove` and `git branch -d` (all clean and merged). Full check green; lean-baseline: cli 14, drift 0, owner steps 3, production LOC 23,086.
 
 ## Decisions
 - 2026-12-05 (owner, before any phase started): re-mapped for speed. Every phase starts from `lean-from-kw` at t=0, and `depends_on` became merge order. `slim-graph-p1` waits only for the measure-gate T1 commit. `start-map` was folded into `slim-graph-p1` as T4. `cut-drift-mcp` was split: R4 moved to `docs-surface` (merges last) and R6 moved to `mcp-revisions`. Shim cleanup is assigned by file owner. At most 6 agents run at once. Phase definitions were rewritten because none had started.
 - 2026-12-05 (owner): ADR 0003 accepts option C. The existing per-item batch challenge gets wired; there is no combined-suffix batch. Preconditions: batch apply validates before it consumes the token, and approve rejects demoted drafts. Implementation goes to a later plan.
 
 - 2026-12-05 (owner): `zbrain.about` stays outside the digest and the signature and can be edited in place. The owner accepts the retrieval-steering risk.
+- 2026-12-05 (owner): LOC target re-baselined. The pre-R9 result of 22,512 against 22,499 counts as a near-miss (+13). The new ceiling is 23,089, so future work may only lower it.
+- 2026-12-05 (owner): R6 cut without the client survey. Risk accepted: a client on `2024-11-05`/`2025-03-26` is negotiated to `2025-11-25`.
+- 2026-12-05 (owner): `doctor` keeps exiting 2 on registry lint warnings; the index schema is bumped to 4.
+- 2026-12-05 (owner): remove the merged worktrees and `lean/*` branches.
 
 ## Validation
 - 2026-12-05 lean-from-kw after the full merge train: `cargo fmt --check`, `cargo test --workspace --no-fail-fast` (all targets, golden baseline exact), `cargo clippy -D warnings`, `make smoke` and `git diff --check` are green. lean-baseline: cli 14, drift 0, owner steps 3, production LOC 23,089. Registry freshness covers edit, creation and deletion, and a symlinked registry is ignored (slim_graph 13/13).
@@ -197,7 +202,7 @@ updated: 2026-12-05
 ## Current State and Next Action
 - active_phase: none
 - planning_status: planned
-- lifecycle_status: in-progress (measure-gate, cut-go-shims, upgrade-command, gap-ledger, slim-graph-p1 and docs-surface are checked; batch-approval-adr is done; mcp-revisions is planned)
-- blockers: owner decisions
-- open_items: LOC target (23,089 vs 22,499 ceiling); R6 MCP revision survey; tui-decided defaults the owner may overrule (doctor exits 2 on registry lint warnings; index user_version not bumped); worktrees under /Users/tinhtute/Lab/zbrain-wt and lean/* branches still exist (removal needs owner approval)
-- exact_next_action: owner answers the LOC target and the R6 survey; then dispatch mcp-revisions from lean-from-kw
+- lifecycle_status: validated (every phase checked or done; R8 implementation goes to a later plan)
+- blockers: none
+- open_items: harness-improvement-trust-inputs.md awaits a fresh rerun; flaky-test probe for signing::tests::revoked_key_rejects_every_claim_it_signed (optional)
+- exact_next_action: owner decides whether to open a PR from `lean-from-kw` to `master`; after that, move this plan to `docs/plans/completed/`
