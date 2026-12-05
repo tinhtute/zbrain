@@ -1178,6 +1178,19 @@ mod tests {
                 r##"{"id":"evd_1","origin":"file:///a\u003cb\u003e\u0026c","captured_at":"2026-01-01T00:00:00Z","media_type":"text/plain","byte_length":12,"sha256":"ab","deduped":true}"##
             )
         );
+        let body = ApiEvidenceBody {
+            evidence: ApiEvidence::from(&evidence),
+            content: "x<y>\n",
+        };
+        let got = String::from_utf8(api_json(&body)).unwrap();
+        let want_content = r##""x\u003cy\u003e\n""##;
+        assert_eq!(
+            got,
+            format!(
+                "{{\"evidence\":{},\"content\":{want_content}}}\n",
+                r##"{"id":"evd_1","origin":"file:///a\u003cb\u003e\u0026c","captured_at":"2026-01-01T00:00:00Z","media_type":"text/plain","byte_length":12,"sha256":"ab","deduped":true}"##
+            )
+        );
     }
 
     fn full_api_claim() -> crate::claims::Claim {
