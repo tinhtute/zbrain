@@ -248,6 +248,17 @@ impl IndexStore {
         self.paths.indexes_dir.join(format!("{workspace}.sqlite"))
     }
 
+    /// The derived "Where to start" map written by `rebuild` (owner-only,
+    /// never under `wiki/`, never read by `ask` or MCP).
+    pub fn map_path(&self, workspace: &str) -> Result<PathBuf, IndexError> {
+        validate_workspace(&self.paths, workspace)?;
+        Ok(self.map_path_unchecked(workspace))
+    }
+
+    fn map_path_unchecked(&self, workspace: &str) -> PathBuf {
+        self.paths.indexes_dir.join(format!("{workspace}.map.md"))
+    }
+
     fn dirty_path_unchecked(&self, workspace: &str) -> PathBuf {
         self.paths.indexes_dir.join(format!("{workspace}.dirty"))
     }
@@ -577,6 +588,7 @@ impl IndexStore {
             )));
         };
 
+        let map_tmp_slot: std::cell::RefCell<Option<PathBuf>> = std::cell::RefCell::new(None);
         let result = (|| -> Result<IndexSummary, IndexError> {
             let conn = Connection::open(&tmp_path)?;
             create_index_schema(&conn)?;
@@ -641,6 +653,9 @@ impl IndexStore {
                 ..IndexSummary::default()
             };
 
+            // Navigation metadata: a missing or unreadable registry yields
+            // no subjects; lint/doctor report the registry problems.
+            let registry = Registry::load(&self.paths, workspace).unwrap_or_default();
             let tx = conn.unchecked_transaction()?;
             for claim in &scan.claims {
                 match claim.status.as_str() {
@@ -648,12 +663,10 @@ impl IndexStore {
                     CLAIM_STATUS_DRAFT => summary.draft += 1,
                     _ => {}
                 }
-                insert_indexed_claim(&tx, claim)?;
+                insert_indexed_claim(&tx, claim, &about_search_text(claim, &registry))?;
             }
-            // Navigation metadata: a missing or unreadable registry yields
-            // a subject-less graph; lint/doctor report the registry problems.
-            let registry = Registry::load(&self.paths, workspace).unwrap_or_default();
-            Graph::build(&scan.claims, &registry).write(&tx)?;
+            let graph = Graph::build(&scan.claims, &registry);
+            graph.write(&tx)?;
             let state = index_state::RebuildState {
                 status: rebuild_status.to_string(),
                 invalid_count,
@@ -674,6 +687,11 @@ impl IndexStore {
                 crate::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_BEFORE_PUBLICATION,
             );
 
+            let map_tmp =
+                create_temp_file(&self.paths.indexes_dir, &format!("{workspace}.map.md."))?;
+            *map_tmp_slot.borrow_mut() = Some(map_tmp.clone());
+            std::fs::write(&map_tmp, crate::map::render(workspace, &graph, &registry))?;
+
             let publication_lock = acquire_workspace_lock(&self.paths, workspace, true)?;
             let publish = (|| -> Result<(), IndexError> {
                 validated_index_paths(&self.paths, workspace)?;
@@ -689,6 +707,17 @@ impl IndexStore {
                         "workspace {workspace:?} changed during rebuild; run zbrain reindex"
                     ));
                 }
+                let map_path = self.map_path_unchecked(workspace);
+                if let Ok(metadata) = std::fs::symlink_metadata(&map_path) {
+                    if !metadata.file_type().is_file() {
+                        return msg(format!(
+                            "index map path {} is not a regular file",
+                            map_path.display()
+                        ));
+                    }
+                }
+                set_permissions(&map_tmp, DERIVED_INDEX_MODE)?;
+                std::fs::rename(&map_tmp, &map_path)?;
                 set_permissions(&tmp_path, DERIVED_INDEX_MODE)?;
                 let database_path = self.database_path_unchecked(workspace);
                 std::fs::rename(&tmp_path, &database_path)?;
@@ -729,6 +758,9 @@ impl IndexStore {
             Ok(summary) => Ok(summary),
             Err(err) => {
                 cleanup(&tmp_path);
+                if let Some(map_tmp) = map_tmp_slot.borrow_mut().take() {
+                    let _ = std::fs::remove_file(map_tmp);
+                }
                 Err(err)
             }
         }
@@ -1535,25 +1567,27 @@ create table claims (
   stale_after text not null,
   tags text not null,
   body text not null,
-  verification_digest text not null
+  verification_digest text not null,
+  about text not null default ''
 );
 create virtual table claims_fts using fts5(
   title,
   description,
   tags,
   body,
+  about,
   content='claims',
   content_rowid='rowid'
 );
 create trigger claims_ai after insert on claims begin
-  insert into claims_fts(rowid, title, description, tags, body) values (new.rowid, new.title, new.description, new.tags, new.body);
+  insert into claims_fts(rowid, title, description, tags, body, about) values (new.rowid, new.title, new.description, new.tags, new.body, new.about);
 end;
 create trigger claims_ad after delete on claims begin
-  insert into claims_fts(claims_fts, rowid, title, description, tags, body) values ('delete', old.rowid, old.title, old.description, old.tags, old.body);
+  insert into claims_fts(claims_fts, rowid, title, description, tags, body, about) values ('delete', old.rowid, old.title, old.description, old.tags, old.body, old.about);
 end;
 create trigger claims_au after update on claims begin
-  insert into claims_fts(claims_fts, rowid, title, description, tags, body) values ('delete', old.rowid, old.title, old.description, old.tags, old.body);
-  insert into claims_fts(rowid, title, description, tags, body) values (new.rowid, new.title, new.description, new.tags, new.body);
+  insert into claims_fts(claims_fts, rowid, title, description, tags, body, about) values ('delete', old.rowid, old.title, old.description, old.tags, old.body, old.about);
+  insert into claims_fts(rowid, title, description, tags, body, about) values (new.rowid, new.title, new.description, new.tags, new.body, new.about);
 end;
 create table trust_inputs (
   path text not null primary key,
@@ -1587,12 +1621,32 @@ pragma user_version = 3;
     Ok(())
 }
 
+/// Search text for a claim's `zbrain.about`: each value that resolves to a
+/// registry subject expands to the subject slug and all its aliases, so a
+/// query by any alias finds the claim; an unresolved value is kept as is.
+/// Lives in its own FTS column, outside every field that is checked against
+/// the canonical claim.
+pub(crate) fn about_search_text(claim: &Claim, registry: &Registry) -> String {
+    let mut terms: Vec<&str> = Vec::new();
+    for value in &claim.about {
+        match registry.resolve(value) {
+            Some(subject) => {
+                terms.push(&subject.slug);
+                terms.extend(subject.aliases.iter().map(String::as_str));
+            }
+            None => terms.push(value),
+        }
+    }
+    terms.join(" ")
+}
+
 pub(crate) fn insert_indexed_claim(
     tx: &rusqlite::Transaction<'_>,
     claim: &Claim,
+    about: &str,
 ) -> Result<(), IndexError> {
     tx.execute(
-        "insert into claims(id, path, tier, type, status, title, description, stale_after, tags, body, verification_digest) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "insert into claims(id, path, tier, type, status, title, description, stale_after, tags, body, verification_digest, about) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rusqlite::params![
             claim.id,
             claim.path,
@@ -1605,6 +1659,7 @@ pub(crate) fn insert_indexed_claim(
             claim.tags.join(" "),
             claim.body,
             claim.verified_digest,
+            about,
         ],
     )?;
     Ok(())

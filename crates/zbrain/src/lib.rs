@@ -17,6 +17,7 @@ pub mod index_state;
 pub mod lifecycle;
 pub mod lint;
 pub mod manifest;
+pub mod map;
 pub mod mcp;
 pub mod ontology;
 pub mod paths;

@@ -3,6 +3,7 @@
 //! "Where to start" map. Every test runs in a temp ZBRAIN_HOME with a temp
 //! owner key directory.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -15,6 +16,9 @@ use zbrain::clock::FixedClock;
 use zbrain::config::ensure_config;
 use zbrain::graph::{Graph, EDGE_ABOUT, NODE_CLAIM, NODE_SUBJECT};
 use zbrain::index::IndexStore;
+use zbrain::map::MAP_MAX_LINES;
+use zbrain::mcp::transport::MemoryTransport;
+use zbrain::mcp::{McpOptions, Server, ZbrainRegistry};
 use zbrain::paths::{Options, Paths};
 use zbrain::workspace::create_workspace;
 
@@ -185,4 +189,225 @@ fn drafts_are_excluded_from_the_graph() {
     assert_eq!(graph.edges[0].source, approved.id);
     assert_eq!(graph.edges[0].target, "tide-gauge");
     assert_eq!(graph.edges[0].kind, EDGE_ABOUT);
+}
+
+fn map_text(fixture: &Fixture) -> String {
+    let path = IndexStore::new(fixture.paths.clone())
+        .map_path("research")
+        .unwrap();
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// The "Where to start" map is a deterministic snapshot of subjects, aliases
+/// and approved-claim counts. Drafts do not count.
+#[test]
+fn map_snapshot_lists_subjects_aliases_and_counts() {
+    let fixture = fixture("map-snapshot");
+    write_subjects(&fixture, SUBJECTS);
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000004",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["estuary"],
+        ),
+    );
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000005",
+            "Canary Gate",
+            "canary gate holds each build",
+            &[],
+        ),
+    );
+    store(&fixture)
+        .write_draft(
+            "research",
+            draft(
+                "clm_a0000000000000000000000000000006",
+                "Glaze Recipe",
+                "glaze recipe needs cone six",
+                &["kiln-firing"],
+            ),
+        )
+        .unwrap();
+    reindex(&fixture);
+    assert_eq!(
+        map_text(&fixture),
+        "# Where to start: research
+
+Derived by `zbrain reindex` from approved claims; navigation only, not trusted memory.
+
+## Subjects
+
+- tide-gauge (system): 1 claim; aliases: estuary, hydrology
+- kiln-firing (concept): 0 claims; aliases: ceramics
+- (no subject): 1 claim
+"
+    );
+}
+
+/// More subjects than fit: the map stays within the line cap and says how
+/// many subjects it left out.
+#[test]
+fn map_stays_within_line_cap() {
+    let fixture = fixture("map-cap");
+    let mut registry = String::from("version: 1\nsubjects:\n");
+    for index in 0..45 {
+        registry.push_str(&format!("  subject-{index:02}:\n    kind: concept\n"));
+    }
+    write_subjects(&fixture, &registry);
+    reindex(&fixture);
+    let text = map_text(&fixture);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(MAP_MAX_LINES, 40);
+    assert_eq!(lines.len(), MAP_MAX_LINES, "{text}");
+    assert_eq!(lines[6], "- subject-00 (concept): 0 claims");
+    assert_eq!(
+        lines[MAP_MAX_LINES - 1],
+        "- 12 more subjects in ontology/subjects.yaml"
+    );
+}
+
+/// The map is a derived index artifact: owner-only 0600 under indexes/,
+/// never under wiki/.
+#[test]
+fn map_is_owner_only_and_outside_wiki() {
+    let fixture = fixture("map-mode");
+    write_subjects(&fixture, SUBJECTS);
+    reindex(&fixture);
+    let path = IndexStore::new(fixture.paths.clone())
+        .map_path("research")
+        .unwrap();
+    assert_eq!(path, fixture.paths.indexes_dir.join("research.map.md"));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let mut stack = vec![fixture.paths.workspaces_dir.join("research")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(entry.path());
+            } else {
+                let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                assert!(
+                    !text.contains("Where to start"),
+                    "map content leaked into {}",
+                    entry.path().display()
+                );
+            }
+        }
+    }
+}
+
+fn memory_ask(fixture: &Fixture, query: &str) -> String {
+    let call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": "memory_ask", "arguments": {"workspace": "research", "query": query}},
+    });
+    let requests = format!(
+        "{}\n{}\n{call}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"zbrain-test","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    );
+    let registry = ZbrainRegistry::new(fixture.paths.clone(), Box::new(FixedClock::new(at())));
+    let mut server = Server::new(
+        registry,
+        McpOptions {
+            version: "test".to_string(),
+            ..Default::default()
+        },
+    );
+    let mut transport = MemoryTransport::with_requests(requests.into_bytes());
+    server.run(&mut transport).unwrap();
+    String::from_utf8(transport.into_writer()).unwrap()
+}
+
+fn ask(fixture: &Fixture, query: &str) -> serde_json::Value {
+    let response = zbrain::query::trusted_query(
+        &fixture.paths,
+        zbrain::query::TrustedQueryOptions {
+            workspace: "research".to_string(),
+            query: query.to_string(),
+            limit: 10,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    serde_json::to_value(&response).unwrap()
+}
+
+/// ask and memory_ask never read or return the map: a query that matches
+/// only map text is a gap, and no response names the map.
+#[test]
+fn map_is_absent_from_ask_and_memory_ask() {
+    let fixture = fixture("map-absent");
+    write_subjects(&fixture, SUBJECTS);
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000007",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["estuary"],
+        ),
+    );
+    reindex(&fixture);
+    assert!(map_text(&fixture).contains("Where to start"));
+    for query in ["where start", "navigation", "kiln firing", "ceramics"] {
+        let lib = ask(&fixture, query);
+        assert_eq!(lib["status"], "gap", "{query}: {lib}");
+        let mcp = memory_ask(&fixture, query);
+        assert!(mcp.contains(r#""status":"gap""#), "{query}: {mcp}");
+        for raw in [lib.to_string(), mcp] {
+            assert!(!raw.contains("map.md"), "{query}: {raw}");
+            assert!(!raw.contains("Where to start"), "{query}: {raw}");
+        }
+    }
+}
+
+/// An alias in a query resolves to the subject: claims about the subject (by
+/// slug or by any alias) match, through both lib ask and MCP memory_ask.
+#[test]
+fn alias_resolves_to_subject() {
+    let fixture = fixture("alias");
+    write_subjects(&fixture, SUBJECTS);
+    let by_alias = approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000008",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["estuary"],
+        ),
+    );
+    let by_slug = approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000009",
+            "Datum Shift",
+            "datum shift requires survey",
+            &["tide-gauge"],
+        ),
+    );
+    reindex(&fixture);
+    let lib = ask(&fixture, "hydrology");
+    assert_eq!(lib["status"], "ready", "{lib}");
+    let mut ids: Vec<&str> = lib["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|claim| claim["id"].as_str().unwrap())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, [by_alias.id.as_str(), by_slug.id.as_str()]);
+    let mcp = memory_ask(&fixture, "hydrology");
+    assert!(
+        mcp.contains(&by_alias.id) && mcp.contains(&by_slug.id),
+        "{mcp}"
+    );
 }
