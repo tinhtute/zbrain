@@ -1307,22 +1307,21 @@ fn match_temporal_claim(canonical: &Claim, filter: &TemporalFilter) -> bool {
         if canonical.status == crate::claims::CLAIM_STATUS_SUPERSEDED
             || canonical.status == crate::claims::CLAIM_STATUS_REVOKED
         {
-            let mut was_active_at_as_of = false;
-            for trans in &canonical.transitions {
-                if trans.kind == crate::claims::CLAIM_TRANSITION_SUPERSEDE
-                    || trans.kind == crate::claims::CLAIM_TRANSITION_REVOKE
-                {
-                    let Ok(trans_time) = parse_rfc3339(&trans.at) else {
-                        return false;
-                    };
-                    if trans_time > as_of {
-                        was_active_at_as_of = true;
-                    } else {
-                        return false;
-                    }
-                }
+            // Only the terminal transition ends the active window. A claim
+            // born by supersession also carries a "supersede" transition for
+            // its own approval, which must not count as its end.
+            let Some(end) = canonical.transitions.last() else {
+                return false;
+            };
+            if end.kind != crate::claims::CLAIM_TRANSITION_SUPERSEDE
+                && end.kind != crate::claims::CLAIM_TRANSITION_REVOKE
+            {
+                return false;
             }
-            if !was_active_at_as_of {
+            let Ok(end_time) = parse_rfc3339(&end.at) else {
+                return false;
+            };
+            if end_time <= as_of {
                 return false;
             }
         }

@@ -634,9 +634,10 @@
       ],
       "query": "backup rotation schedule",
       "as_of": "2026-07-25T00:00:00Z",
-      "status": "gap",
-      "claims": [],
-      "note": "golden: looks wrong — v2 was active on 2026-07-25 but gaps; see GOLDEN_LOOKS_WRONG in eval_suite.rs"
+      "status": "ready",
+      "claims": [
+        "clm_b1000000000000000000000000000002"
+      ]
     },
     {
       "id": "asof-chain-head",

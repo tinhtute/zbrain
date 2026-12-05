@@ -393,13 +393,17 @@
     },
     {
       "as_of": "2026-07-25T00:00:00Z",
-      "claims": [],
+      "claims": [
+        {
+          "id": "clm_b1000000000000000000000000000002",
+          "rank": 1
+        }
+      ],
       "conflicts": [],
       "id": "asof-chain-middle",
-      "looks_wrong": "middle link of a supersession chain is never active under --as-of",
       "promotion_candidates": [],
       "query": "backup rotation schedule",
-      "status": "gap"
+      "status": "ready"
     },
     {
       "as_of": "2026-08-15T00:00:00Z",

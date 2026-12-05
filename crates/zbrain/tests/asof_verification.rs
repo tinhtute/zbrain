@@ -340,6 +340,49 @@ fn asof_legit_superseded_claim_surfaces_approved() {
 }
 
 #[test]
+fn asof_middle_link_of_supersession_chain_surfaces_approved() {
+    let (dir, paths) = asof_paths("chain-middle");
+    let t1 = Utc.with_ymd_and_hms(2026, 7, 10, 10, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2026, 7, 20, 10, 0, 0).unwrap();
+    let t3 = Utc.with_ymd_and_hms(2026, 7, 30, 10, 0, 0).unwrap();
+    let v1 = asof_claim(
+        "clm_00000000000000000000000000000001",
+        "Rotation",
+        "asof chain marker\n",
+    );
+    store_at(&paths, t1)
+        .write_draft("research", v1.clone())
+        .unwrap();
+    store_at(&paths, t1).approve("research", &v1.id).unwrap();
+    let v2 = asof_claim(
+        "clm_00000000000000000000000000000002",
+        "Rotation v2",
+        "asof chain marker v2\n",
+    );
+    store_at(&paths, t2)
+        .write_superseding_draft("research", &v1.id, v2.clone())
+        .unwrap();
+    store_at(&paths, t2).approve("research", &v2.id).unwrap();
+    let v3 = asof_claim(
+        "clm_00000000000000000000000000000003",
+        "Rotation v3",
+        "asof chain marker v3\n",
+    );
+    store_at(&paths, t3)
+        .write_superseding_draft("research", &v2.id, v3.clone())
+        .unwrap();
+    store_at(&paths, t3).approve("research", &v3.id).unwrap();
+    rebuild(&paths);
+
+    let response = ask_as_of(&paths, "asof chain marker", "2026-07-25T00:00:00Z");
+    let claims = response.claims.as_ref().unwrap();
+    assert_eq!(claims.len(), 1, "{response:?}");
+    assert_eq!(claims[0].id, v2.id);
+    assert_eq!(claims[0].status, CLAIM_STATUS_APPROVED);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn asof_legit_revoked_claim_surfaces_approved() {
     let (dir, paths) = asof_paths("legit-revoked");
     let t1 = Utc.with_ymd_and_hms(2026, 8, 5, 10, 0, 0).unwrap();
