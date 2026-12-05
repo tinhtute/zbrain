@@ -269,7 +269,7 @@ empty). `reindex` builds the subject graph from verified claims only and
 writes a derived "Where to start" map (at most 40 lines) to
 `<ZBRAIN_HOME>/indexes/<workspace>.map.md` (mode `0600`); `ask` and MCP never
 return it. `zbrain.about` is outside the claim digest and the owner signature,
-so editing it keeps an approved claim trusted. The registry is a freshness
+so editing it keeps an approved claim trusted once `zbrain reindex` runs. The registry is a freshness
 input: editing, creating or deleting `ontology/subjects.yaml` makes `ask` fail
 closed until `zbrain reindex`.
 

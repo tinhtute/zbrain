@@ -192,12 +192,12 @@ updated: 2026-12-05
 - 2026-12-05 (owner): `zbrain.about` stays outside the digest and the signature and can be edited in place. The owner accepts the retrieval-steering risk.
 
 ## Validation
-- none
+- 2026-12-05 lean-from-kw after the full merge train: `cargo fmt --check`, `cargo test --workspace --no-fail-fast` (all targets, golden baseline exact), `cargo clippy -D warnings`, `make smoke` and `git diff --check` are green. lean-baseline: cli 14, drift 0, owner steps 3, production LOC 23,089. Registry freshness covers edit, creation and deletion, and a symlinked registry is ignored (slim_graph 13/13).
 
 ## Current State and Next Action
 - active_phase: none
 - planning_status: planned
-- lifecycle_status: planned
-- blockers: none
-- open_items: none
-- exact_next_action: swarm t=0 on `lean-from-kw`: measure-gate (T1 engineer, T2 worker), cut-go-shims, upgrade-command, gap-ledger, batch-approval-adr architect; ní starts the R6 survey; slim-graph-p1 joins at the measure-gate T1 commit and docs-surface T1 when a slot frees
+- lifecycle_status: in-progress (measure-gate, cut-go-shims, upgrade-command, gap-ledger, slim-graph-p1 and docs-surface are checked; batch-approval-adr is done; mcp-revisions is planned)
+- blockers: owner decisions
+- open_items: LOC target (23,089 vs 22,499 ceiling); R6 MCP revision survey; tui-decided defaults the owner may overrule (doctor exits 2 on registry lint warnings; index user_version not bumped); worktrees under /Users/tinhtute/Lab/zbrain-wt and lean/* branches still exist (removal needs owner approval)
+- exact_next_action: owner answers the LOC target and the R6 survey; then dispatch mcp-revisions from lean-from-kw

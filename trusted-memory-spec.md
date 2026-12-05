@@ -193,7 +193,10 @@ from `zbrain ask`.
 
 `ClaimVerificationDigest` hashes the canonical output of
 `RenderClaimMarkdown` after removing `verified.at`, `verified.by`, and
-`verified.digest` from the value being hashed. The digest therefore covers the
+`verified.digest` (and the `verified` signature fields) plus the optional
+`zbrain.about` subject list from the value being hashed. `zbrain.about` is
+retrieval metadata: editing it does not invalidate an approval, and the edited
+claim serves again after `zbrain reindex`. The digest therefore covers the
 canonical claim metadata and body, including the claim identity, tier, basis,
 relations, tags, sources, status, and generated metadata that the renderer
 emits.
@@ -273,6 +276,11 @@ addition, deletion, or symlink under canonical wiki or evidence inputs makes
 the next `zbrain ask` fail closed with the offending path and instructs the
 operator to run `zbrain reindex`; retrieval is restored only after a clean
 rebuild.
+
+The workspace subject registry `ontology/subjects.yaml` is a trust input when
+it is a regular file (a symlink or other non-regular entry reads as an empty
+registry). Editing, creating, or deleting it after a rebuild makes `zbrain ask`
+fail closed until `zbrain reindex`.
 
 The full trust-input digest check belongs at the index boundary, so normal queries do not
 need to reopen and rehash the entire workspace or every returned owner claim. The

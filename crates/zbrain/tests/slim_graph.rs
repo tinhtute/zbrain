@@ -565,6 +565,97 @@ subjects:
 }
 
 #[test]
+fn registry_deleted_after_index_makes_it_stale() {
+    let fixture = fixture("registry-deleted");
+    write_subjects(
+        &fixture,
+        "version: 1
+subjects:
+  tide-gauge:
+    kind: system
+    aliases: [harbor]
+",
+    );
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000022",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["tide-gauge"],
+        ),
+    );
+    reindex(&fixture);
+    assert_eq!(ask(&fixture, "harbor")["status"], "ready");
+
+    std::fs::remove_file(
+        fixture
+            .paths
+            .workspaces_dir
+            .join("research/ontology/subjects.yaml"),
+    )
+    .unwrap();
+    let stale = zbrain::query::trusted_query(
+        &fixture.paths,
+        zbrain::query::TrustedQueryOptions {
+            workspace: "research".to_string(),
+            query: "harbor".to_string(),
+            limit: 10,
+            ..Default::default()
+        },
+    );
+    assert!(
+        stale.is_err(),
+        "deleted registry must fail closed until reindex"
+    );
+
+    reindex(&fixture);
+    assert_eq!(ask(&fixture, "harbor")["status"], "gap");
+}
+
+#[test]
+fn symlinked_registry_is_ignored_and_index_stays_fresh() {
+    let fixture = fixture("registry-symlink");
+    let target = fixture.paths.workspaces_dir.join("subjects-elsewhere.yaml");
+    std::fs::write(
+        &target,
+        "version: 1
+subjects:
+  tide-gauge:
+    kind: system
+    aliases: [harbor]
+",
+    )
+    .unwrap();
+    let dir = fixture.paths.workspaces_dir.join("research/ontology");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&target, dir.join("subjects.yaml")).unwrap();
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000023",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["tide-gauge"],
+        ),
+    );
+    reindex(&fixture);
+    assert_eq!(ask(&fixture, "harbor")["status"], "gap");
+
+    std::fs::write(
+        &target,
+        "version: 1
+subjects:
+  tide-gauge:
+    kind: system
+    aliases: [harbor, quay]
+",
+    )
+    .unwrap();
+    assert_eq!(ask(&fixture, "quay")["status"], "gap");
+}
+
+#[test]
 fn unparseable_registry_is_empty_and_index_stays_clean() {
     let fixture = fixture("registry-unparseable");
     write_subjects(&fixture, "version: [1\nsubjects: {\n");
