@@ -34,3 +34,4 @@
 
 ## What are we working on right now?
 - plan: none in flight. Last completed: `docs/plans/completed/lean-from-knowledge-wiki.md` (measure → cut → add, borrowing from knowledge-wiki; merged in #34). `docs/plans/active/harness-improvement-trust-inputs.md` awaits a fresh rerun.
+- production LOC ceiling (`scripts/lean-baseline.sh`): 23,159. The owner raised it from 23,089 on 2026-12-05 for two-way conflict blocking (#40); later work may only lower it.

@@ -313,6 +313,14 @@ references, citation spans, and relevance metadata. The query schema is version
 raw evidence, invalid claims, or conflicts into trusted context merely to avoid
 a gap.
 
+A declared conflict blocks in both directions. `conflicts_with` is written on
+one claim, but a query returns `blocked` when a returned claim declares a
+conflict with another trusted claim, and also when another trusted claim
+declares a conflict with a returned claim. The other claim counts whether or
+not it ranks inside the returned page, and it must pass the same trust checks
+(approved and signed, or historically verified under `--as-of`, and not
+stale) at the query instant.
+
 An approved claim is trusted only before its `stale_after` instant: at or past
 it, plain `ask`, `ask --as-of`, MCP `memory_ask`, and `doctor` treat it as
 stale. A stale claim is not trusted context, so it is neither returned nor

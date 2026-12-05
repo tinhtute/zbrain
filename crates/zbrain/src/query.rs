@@ -977,11 +977,13 @@ fn record_conflict(
     });
 }
 
-/// Collects the declared conflicts of every returned claim. A target inside
-/// the returned page is already trusted by the main loop; a target outside it
-/// is looked up by id in the same workspace and must pass the same trust rule
-/// before it blocks. Conflicts are declared one-way in the claim format, so
-/// only the returned claim's declarations are checked.
+/// Collects declared conflicts in both directions. A returned claim blocks on
+/// each claim it declares `conflicts_with`, and on each claim that declares
+/// `conflicts_with` it. The other side, when inside the returned page, is
+/// already trusted by the main loop; outside it, it is looked up by id in the
+/// same workspace and must pass the same trust rule before it blocks. An
+/// indexed declaration is only a candidate: the declarer's canonical file must
+/// still name the returned claim.
 fn find_query_conflicts(
     paths: &Paths,
     idx: &IndexStore,
@@ -1032,6 +1034,38 @@ fn find_query_conflicts(
                 query_claim.id.clone(),
                 other.clone(),
             ));
+        }
+    }
+    for (workspace, page) in &by_workspace {
+        let targets: Vec<String> = page.iter().cloned().collect();
+        let declared = idx.conflict_declarers_unlocked(workspace, &targets)?;
+        let declarers: Vec<String> = declared
+            .iter()
+            .map(|(source, _)| source.clone())
+            .filter(|source| !page.contains(source))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if declarers.is_empty() {
+            continue;
+        }
+        let Some(manifest) = manifests.get(workspace) else {
+            return Err(IndexError::Message(format!(
+                "workspace {workspace:?} has no published trust manifest"
+            )));
+        };
+        let rows =
+            idx.claims_by_ids_with_statuses_unlocked(workspace, &declarers, trusted_statuses)?;
+        for row in rows {
+            let Some(canonical) = trusted_claim_at(paths, workspace, manifest, &row, temporal)?
+            else {
+                continue;
+            };
+            for (source, target) in &declared {
+                if *source == canonical.id && canonical.conflicts_with.contains(target) {
+                    record_conflict(&mut conflicts, &mut seen, workspace, source, target);
+                }
+            }
         }
     }
     if outside.is_empty() {
