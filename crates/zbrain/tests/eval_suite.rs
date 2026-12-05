@@ -1369,6 +1369,18 @@ const GOLDEN_LOOKS_WRONG: &[(&str, &str)] = &[
     ),
 ];
 
+/// Rows added after the committed baseline was generated. Each is asserted
+/// against its fixture expectation like any other row, but the exact
+/// baseline exempts it only while the committed file has no row with its id;
+/// once the integrator regenerates the baseline the row is held byte-exact.
+const GOLDEN_BASELINE_PENDING: &[&str] = &[
+    "alias-subject-ready",
+    "alias-normalized-about",
+    "subject-slug-ready",
+    "alias-draft-only-gap",
+    "alias-unused-subject-gap",
+];
+
 fn golden_time(value: &serde_json::Value) -> chrono::DateTime<Utc> {
     chrono::DateTime::parse_from_rfc3339(value.as_str().expect("timestamp string"))
         .expect("RFC3339 timestamp")
@@ -1672,6 +1684,9 @@ fn eval_golden_outcome() {
             "looks-wrong row {row_id} not in fixture"
         );
     }
+    for row_id in GOLDEN_BASELINE_PENDING {
+        assert!(ids.contains(row_id), "pending row {row_id} not in fixture");
+    }
 
     let (dir, paths) = build_golden_corpus(&fixture);
     let mut failures = Vec::new();
@@ -1694,10 +1709,20 @@ fn eval_golden_outcome() {
             conflicts: want_conflicts,
             promotion_candidates: golden_strings(&row["promotion_candidates"]),
         };
+        // An expected-fail row records a feature that has not landed yet:
+        // every layer must still disagree with it, and it stays out of the
+        // exact baseline. An unexpected pass fails so the marker is removed.
+        let expected_fail = row["expected_fail"].as_str();
         let mut observed = None;
         for layer in ["lib:trusted_query", "cli:zbrain ask", "mcp:memory_ask"] {
             let got = golden_outcome(layer, row_id, &golden_ask(layer, &paths, query, as_of));
-            if got != want {
+            if let Some(reason) = expected_fail {
+                if got == want {
+                    failures.push(format!(
+                        "{layer} {row_id} ({query:?}): expected-fail row passes; drop its expected_fail marker ({reason})"
+                    ));
+                }
+            } else if got != want {
                 failures.push(format!(
                     "{layer} {row_id} ({query:?} as_of={as_of:?}):\n  want {want:?}\n  got  {got:?}"
                 ));
@@ -1707,7 +1732,9 @@ fn eval_golden_outcome() {
                 Some(first) => assert_eq!(first, &got, "{layer} {row_id}: layers disagree"),
             }
         }
-        baseline_rows.push(golden_baseline_row(row, &observed.unwrap()));
+        if expected_fail.is_none() {
+            baseline_rows.push(golden_baseline_row(row, &observed.unwrap()));
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
@@ -1719,11 +1746,10 @@ fn eval_golden_outcome() {
 
     // Exact per-query baseline (plan R2/T3). Regenerate only on purpose with
     // ZBRAIN_GOLDEN_UPDATE=1; a normal run never writes it.
-    let current = golden_baseline_text(baseline_rows);
     let baseline_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/proofs/eval-golden-baseline.json");
     if std::env::var("ZBRAIN_GOLDEN_UPDATE").as_deref() == Ok("1") {
-        std::fs::write(&baseline_path, &current).unwrap();
+        std::fs::write(&baseline_path, golden_baseline_text(baseline_rows)).unwrap();
         return;
     }
     let committed = std::fs::read_to_string(&baseline_path).unwrap_or_else(|err| {
@@ -1732,6 +1758,20 @@ fn eval_golden_outcome() {
             baseline_path.display()
         )
     });
+    let committed_ids: Vec<String> = serde_json::from_str::<serde_json::Value>(&committed)
+        .ok()
+        .and_then(|document| document["rows"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_string))
+        .collect();
+    let not_yet_committed: Vec<&str> = GOLDEN_BASELINE_PENDING
+        .iter()
+        .copied()
+        .filter(|id| !committed_ids.iter().any(|committed_id| committed_id == id))
+        .collect();
+    baseline_rows.retain(|row| !not_yet_committed.contains(&golden_str(row, "id")));
+    let current = golden_baseline_text(baseline_rows);
     if committed != current {
         panic!(
             "golden baseline drift in docs/proofs/eval-golden-baseline.json; if the change is intended, regenerate with ZBRAIN_GOLDEN_UPDATE=1 and record why in the plan's Progress\n{}",
