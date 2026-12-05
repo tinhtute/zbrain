@@ -74,7 +74,7 @@ impl Registry {
         let document = match crate::yaml::de::document(bytes) {
             Ok(document) => document,
             Err(err) => {
-                registry.problem(format!("{err}"));
+                registry.problem(format!("cannot be parsed: {err}"));
                 return registry;
             }
         };
@@ -178,24 +178,40 @@ impl Registry {
             registry.subjects.insert(slug, subject);
         }
 
-        // Pass 2: aliases may not collide with a slug or another alias.
+        // Pass 2: an alias may not collide with a slug or another subject's
+        // alias. A collision has no winner: every colliding entry is dropped
+        // (the alias from every subject, and a colliding slug stops resolving),
+        // so a dropped name can only move an answer toward gap.
         let slugs: BTreeSet<String> = registry.subjects.keys().cloned().collect();
-        let mut alias_owner: BTreeMap<String, String> = BTreeMap::new();
+        let mut alias_owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (slug, links) in &raw_links {
             for alias in &links.aliases {
                 if alias.is_empty() {
                     registry.problem(format!("subject {slug:?} has an empty alias"));
-                } else if slugs.contains(alias) {
-                    registry.problem(format!(
-                        "subject {slug:?} alias {alias:?} collides with subject {alias:?}"
-                    ));
-                } else if let Some(owner) = alias_owner.get(alias) {
-                    registry.problem(format!(
-                        "subject {slug:?} alias {alias:?} is already an alias of {owner:?}"
-                    ));
-                } else {
-                    alias_owner.insert(alias.clone(), slug.clone());
+                } else if alias != slug {
+                    alias_owners
+                        .entry(alias.clone())
+                        .or_default()
+                        .insert(slug.clone());
                 }
+            }
+        }
+        let mut alias_owner: BTreeMap<String, String> = BTreeMap::new();
+        let mut unresolvable_slugs: BTreeSet<String> = BTreeSet::new();
+        for (alias, owners) in alias_owners {
+            let owners_list = owners.iter().cloned().collect::<Vec<_>>().join(", ");
+            if slugs.contains(&alias) {
+                registry.problem(format!(
+                    "alias {alias:?} of {owners_list} collides with subject {alias:?}; the alias is dropped and {alias:?} no longer resolves"
+                ));
+                unresolvable_slugs.insert(alias);
+            } else if owners.len() > 1 {
+                registry.problem(format!(
+                    "alias {alias:?} collides across subjects {owners_list}; dropped from all of them"
+                ));
+            } else {
+                let owner = owners.into_iter().next().expect("one owner");
+                alias_owner.insert(alias, owner);
             }
         }
         for (alias, slug) in &alias_owner {
@@ -238,9 +254,11 @@ impl Registry {
         }
 
         for subject in registry.subjects.values() {
-            registry
-                .lookup
-                .insert(subject.slug.clone(), subject.slug.clone());
+            if !unresolvable_slugs.contains(&subject.slug) {
+                registry
+                    .lookup
+                    .insert(subject.slug.clone(), subject.slug.clone());
+            }
         }
         for (alias, slug) in alias_owner {
             registry.lookup.insert(alias, slug);
@@ -383,15 +401,18 @@ subjects:
         for want in [
             "\"Bad_Slug\" must be lowercase",
             "kind \"widget\" is not one of",
-            "alias \"beta\" collides with subject",
-            "alias \"shared\" is already an alias of \"alpha\"",
+            "alias \"beta\" of alpha collides with subject \"beta\"",
+            "alias \"shared\" collides across subjects alpha, beta; dropped from all of them",
             "unknown field \"colour\"",
             "\"alpha\" part_of forms a cycle",
         ] {
             assert!(problems.contains(want), "missing {want:?} in\n{problems}");
         }
         assert!(!registry.subjects.contains_key("Bad_Slug"));
-        assert_eq!(registry.resolve("shared").unwrap().slug, "alpha");
+        assert!(registry.resolve("shared").is_none());
+        assert!(registry.resolve("beta").is_none());
+        assert!(registry.subjects["alpha"].aliases.is_empty());
+        assert!(registry.subjects["beta"].aliases.is_empty());
         assert!(registry.subjects.values().all(|s| s.part_of.is_empty()));
     }
 

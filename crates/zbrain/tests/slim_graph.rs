@@ -411,3 +411,84 @@ fn alias_resolves_to_subject() {
         "{mcp}"
     );
 }
+
+/// A colliding alias has no winner: it is dropped from every subject, a
+/// warning names it, and a query by that alias is a gap (never ready, never
+/// a different claim), through both lib ask and MCP memory_ask. Claims
+/// tagged with the dropped alias add nothing to search either.
+#[test]
+fn colliding_alias_query_is_gap() {
+    let fixture = fixture("alias-collision");
+    write_subjects(
+        &fixture,
+        "version: 1
+subjects:
+  tide-gauge:
+    kind: system
+    aliases: [harbor]
+  kiln-firing:
+    kind: concept
+    aliases: [harbor]
+",
+    );
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000010",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["tide-gauge"],
+        ),
+    );
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000011",
+            "Glaze Recipe",
+            "glaze recipe needs cone six",
+            &["harbor"],
+        ),
+    );
+    let findings = zbrain::lint::structural_findings(&fixture.paths, "research").unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("alias \"harbor\" collides across subjects")),
+        "{findings:?}"
+    );
+    reindex(&fixture);
+    let lib = ask(&fixture, "harbor");
+    assert_eq!(lib["status"], "gap", "{lib}");
+    let mcp = memory_ask(&fixture, "harbor");
+    assert!(mcp.contains(r#""status":"gap""#), "{mcp}");
+    assert!(map_text(&fixture).contains("- tide-gauge (system): 1 claim\n"));
+}
+
+/// An unparseable registry is an empty registry: lint names the problem,
+/// reindex still succeeds with a clean state, and the map has no subjects.
+#[test]
+fn unparseable_registry_is_empty_and_index_stays_clean() {
+    let fixture = fixture("registry-unparseable");
+    write_subjects(&fixture, "version: [1\nsubjects: {\n");
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000012",
+            "Canary Gate",
+            "canary gate holds each build",
+            &["tide-gauge"],
+        ),
+    );
+    let findings = zbrain::lint::structural_findings(&fixture.paths, "research").unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("ontology/subjects.yaml: cannot be parsed")),
+        "{findings:?}"
+    );
+    let summary = IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    assert_eq!(summary.rebuild_state, zbrain::index::REBUILD_STATUS_CLEAN);
+    assert!(map_text(&fixture).contains("- No subjects yet"));
+}

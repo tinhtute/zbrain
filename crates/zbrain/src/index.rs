@@ -1623,18 +1623,17 @@ pragma user_version = 3;
 
 /// Search text for a claim's `zbrain.about`: each value that resolves to a
 /// registry subject expands to the subject slug and all its aliases, so a
-/// query by any alias finds the claim; an unresolved value is kept as is.
+/// query by any alias finds the claim. An unresolved value (unknown, or
+/// dropped by a registry collision) adds nothing, so unsigned navigation
+/// metadata can only reach claims through a clean registry entry.
 /// Lives in its own FTS column, outside every field that is checked against
 /// the canonical claim.
 pub(crate) fn about_search_text(claim: &Claim, registry: &Registry) -> String {
     let mut terms: Vec<&str> = Vec::new();
     for value in &claim.about {
-        match registry.resolve(value) {
-            Some(subject) => {
-                terms.push(&subject.slug);
-                terms.extend(subject.aliases.iter().map(String::as_str));
-            }
-            None => terms.push(value),
+        if let Some(subject) = registry.resolve(value) {
+            terms.push(&subject.slug);
+            terms.extend(subject.aliases.iter().map(String::as_str));
         }
     }
     terms.join(" ")

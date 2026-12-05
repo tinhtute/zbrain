@@ -1370,9 +1370,11 @@ const GOLDEN_LOOKS_WRONG: &[(&str, &str)] = &[
 ];
 
 /// Rows added after the committed baseline was generated. Each is asserted
-/// against its fixture expectation like any other row, but the exact
-/// baseline exempts it only while the committed file has no row with its id;
-/// once the integrator regenerates the baseline the row is held byte-exact.
+/// against its fixture expectation like any other row and left out of the
+/// exact baseline comparison. The exemption cannot linger: the test fails
+/// once the committed baseline has a row with a listed id, so regenerating
+/// the baseline forces the id out of this list. Committed rows stay
+/// byte-strict.
 const GOLDEN_BASELINE_PENDING: &[&str] = &[
     "alias-subject-ready",
     "alias-normalized-about",
@@ -1771,12 +1773,16 @@ fn eval_golden_outcome() {
         .iter()
         .filter_map(|row| row["id"].as_str().map(str::to_string))
         .collect();
-    let not_yet_committed: Vec<&str> = GOLDEN_BASELINE_PENDING
+    let lingering: Vec<&str> = GOLDEN_BASELINE_PENDING
         .iter()
         .copied()
-        .filter(|id| !committed_ids.iter().any(|committed_id| committed_id == id))
+        .filter(|id| committed_ids.iter().any(|committed_id| committed_id == id))
         .collect();
-    baseline_rows.retain(|row| !not_yet_committed.contains(&golden_str(row, "id")));
+    assert!(
+        lingering.is_empty(),
+        "rows {lingering:?} are in the committed baseline; remove them from GOLDEN_BASELINE_PENDING so they are held byte-exact"
+    );
+    baseline_rows.retain(|row| !GOLDEN_BASELINE_PENDING.contains(&golden_str(row, "id")));
     let current = golden_baseline_text(baseline_rows);
     if committed != current {
         panic!(
