@@ -251,7 +251,7 @@ fn doctor_names_the_supersede_path_for_an_unsigned_claim() {
     let output = cli.stdout();
     assert!(result.is_err(), "{output}");
     assert!(output.contains("supersede or revoke"), "{output}");
-    assert!(!output.contains("zbrain claim resign"), "{output}");
+    assert!(!output.contains("zbrain upgrade"), "{output}");
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn doctor_names_the_resign_command_for_a_v1_signature() {
     let result = cli.run(&["doctor"]);
     let output = cli.stdout();
     assert!(result.is_err(), "{output}");
-    assert!(output.contains("zbrain claim resign"), "{output}");
+    assert!(output.contains("zbrain upgrade"), "{output}");
 }
 
 #[test]
@@ -281,16 +281,13 @@ fn claim_approve_records_a_signature() {
     assert!(contents.contains("sig: "), "{contents}");
 }
 
-fn resign_via_cli(cli: &mut Cli, excludes: &[&str]) -> String {
+/// `zbrain upgrade` answering its re-sign batch; returns the `resign` report.
+fn resign_via_cli(cli: &mut Cli) -> String {
     let store = ClaimStore::with_clock(cli.app.paths.clone(), cli.app.clock.clone());
     let candidates = store.resign_candidates("research").unwrap();
-    cli.app.prompt = PromptSource::Scripted(vec![ceremony_suffix("resign", &candidates, excludes)]);
-    let mut argv = vec!["claim", "resign"];
-    for id in excludes {
-        argv.push("--exclude");
-        argv.push(id);
-    }
-    cli.run_ok(&argv)
+    cli.app.prompt = PromptSource::Scripted(vec![ceremony_suffix("resign", &candidates, &[])]);
+    let out: serde_json::Value = serde_json::from_str(&cli.run_ok(&["upgrade"])).unwrap();
+    out["resign"].to_string()
 }
 
 fn ceremony_suffix(operation: &str, candidates: &[ResignCandidate], excludes: &[&str]) -> String {
@@ -536,7 +533,7 @@ fn resign_upgrades_a_v1_signature() {
         .unwrap();
     assert_eq!(summary.approved, 0, "v1 must not verify as v2: {summary:?}");
 
-    let report: serde_json::Value = serde_json::from_str(&resign_via_cli(&mut cli, &[])).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&resign_via_cli(&mut cli)).unwrap();
     assert_eq!(report["signed"], serde_json::json!([id]), "{report}");
     let summary = IndexStore::new(fx.paths.clone())
         .rebuild("research")
@@ -545,7 +542,7 @@ fn resign_upgrades_a_v1_signature() {
     assert_eq!(summary.invalid, 0, "{summary:?}");
 
     let before = std::fs::read_to_string(claim_path(&fx, id)).unwrap();
-    let report: serde_json::Value = serde_json::from_str(&resign_via_cli(&mut cli, &[])).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&resign_via_cli(&mut cli)).unwrap();
     assert_eq!(report["signed"], serde_json::json!([]), "{report}");
     assert_eq!(
         report["already_signed"],
@@ -585,8 +582,8 @@ fn resign_refuses_a_stripped_tampered_claim() {
 
     let store = ClaimStore::with_clock(fx.paths.clone(), cli.app.clock.clone());
     assert!(store.resign_candidates("research").unwrap().is_empty());
-    let out = cli.run_ok(&["claim", "resign"]);
-    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let out: serde_json::Value = serde_json::from_str(&cli.run_ok(&["upgrade"])).unwrap();
+    let report = out["resign"].clone();
     assert_eq!(report["signed"], serde_json::json!([]), "{report}");
     assert!(
         report["skipped"][0]["reason"]

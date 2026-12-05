@@ -1,5 +1,5 @@
 === zbrain --help ===
-zbrain - Go-native OKF trusted memory CLI
+zbrain - Rust-native OKF trusted memory CLI
 
 Usage:
   zbrain <command> [arguments]
@@ -15,7 +15,7 @@ Commands:
   claim approve <id> [--workspace <name>]
   claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]
   claim revoke <id> --reason <text> [--workspace <name>]
-  migrate okf [--workspace <name>]
+  upgrade [--workspace <name>]
   reindex [--workspace <name>] [--embed]
   ask [--workspace <name>] [--include <name>]... [--embed] <query>
   status [--workspace <name>]
@@ -24,6 +24,7 @@ Commands:
   view
   approval show <challenge-id>
   approval grant <challenge-id>
+  key init [--exclude <id>]... | key init --recover
   version
 
 Use `zbrain <command> --help` for command-specific help.
@@ -56,10 +57,25 @@ Usage:
 
 Manage the four-state OKF claim lifecycle.
 
-=== zbrain migrate --help ===
-Usage: zbrain migrate okf [--workspace <name>]
+=== zbrain upgrade --help ===
+Usage: zbrain upgrade [--workspace <name>]
 
-Convert legacy zbrain claim files to OKF concepts.
+Bring a workspace to the current trust format. Steps run in order and each
+is re-detected on the next run, so re-running after an interrupted run is
+safe and a run with nothing to do writes nothing:
+
+  1. Convert legacy zbrain claim files to OKF concepts.
+  2. With an owner key: upgrade approved claims that carry a valid
+     pre-release v1 owner signature to the workspace-bound v2 signature, in
+     one TTY ceremony (id, title, approval time, digest, then the last 16
+     hex characters of the batch action digest).
+  3. List every approved claim that still has no valid owner signature,
+     with the supersede and revoke commands that retire it. Supersede reads
+     the replacement body from stdin and writes a draft; the old claim is
+     retired when the owner approves that draft.
+
+It never signs a claim without a valid signature: legacy claims are signed
+only by `zbrain key init`. Run `zbrain upgrade` before `zbrain key init`.
 
 === zbrain reindex --help ===
 Usage: zbrain reindex [--workspace <name>] [--embed]
@@ -108,4 +124,3 @@ Usage:
   zbrain approval grant <challenge-id>
 
 Run the local owner-pinned approval ceremony for a lifecycle challenge.
-

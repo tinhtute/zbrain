@@ -13,13 +13,9 @@ pub const PROTOCOL_VERSION_20251125: &str = "2025-11-25";
 
 /// Versions advertised by `server/discover` and accepted by the stateless
 /// per-request `_meta` path (go-sdk `supportedProtocolVersions`).
-pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = [
-    "2026-07-28",
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-    "2024-11-05",
-];
+/// `2025-03-26` and `2024-11-05` are retired: a legacy initialize that asks
+/// for them negotiates to 2025-11-25.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2026-07-28", "2025-11-25", "2025-06-18"];
 
 // Standard JSON-RPC 2.0 error codes.
 pub const CODE_PARSE_ERROR: i64 = -32700;
@@ -839,8 +835,10 @@ mod tests {
     fn negotiated_version_matches_go_sdk() {
         assert_eq!(negotiated_version("2025-06-18"), "2025-06-18");
         assert_eq!(negotiated_version("2025-11-25"), "2025-11-25");
-        assert_eq!(negotiated_version("2025-03-26"), "2025-03-26");
-        assert_eq!(negotiated_version("2024-11-05"), "2024-11-05");
+        // Retired revisions negotiate to the 2025-11-25 cap.
+        assert_eq!(negotiated_version("2025-03-26"), "2025-11-25");
+        assert_eq!(negotiated_version("2024-11-05"), "2025-11-25");
+        assert_eq!(SUPPORTED_PROTOCOL_VERSIONS.len(), 3);
         // Unsupported legacy versions fall back to the 2025-11-25 cap.
         assert_eq!(negotiated_version("1999-01-01"), "2025-11-25");
         assert_eq!(negotiated_version(""), "2025-11-25");

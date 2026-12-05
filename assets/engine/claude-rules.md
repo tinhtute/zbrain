@@ -35,7 +35,7 @@ In the command summaries below, `"$value"` means one argv value and `[...]` mean
 | Promote a valid draft claim (owner only) | `zbrain claim approve "$id" [--workspace "$workspace"]` in an interactive terminal; the owner confirms the last 16 hex characters of the action digest. A piped or agent-shell caller is refused — hand the draft to the owner. |
 | Replace an approved claim | `zbrain claim supersede "$id" --tier "$tier" --title "$title" --basis "$basis" [--evidence "$evidence_id"]... [--support "$support_id"]... [--conflicts-with "$conflict_id"]... [--workspace "$workspace"]` then approve the replacement |
 | Revoke a claim | `zbrain claim revoke "$id" --reason "$reason" [--workspace "$workspace"]` |
-| Convert legacy claim files | `zbrain migrate okf [--workspace "$workspace"]` |
+| Upgrade legacy claim files and v1 signatures | `zbrain upgrade [--workspace "$workspace"]` (owner TTY; never signs a legacy claim; lists unsigned approved claims with supersede/revoke commands) |
 | Rebuild the derived index | `zbrain reindex [--workspace "$workspace"]` |
 | Retrieve trusted context | `zbrain ask [--workspace "$workspace"] [--include "$include"]... "$query"` |
 

@@ -16,7 +16,7 @@
   <header class="nav-mast">
     <div class="nav-mast__bar">
       <a class="nav-mast__brand" href="../index.html">zbrain</a>
-      <span class="label">GO-NATIVE · LOCAL-FIRST</span>
+      <span class="label">RUST-NATIVE · LOCAL-FIRST</span>
       <button id="nav-toggle" class="nav-mast__toggle" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
     </div>
     <nav id="nav-links" class="nav-mast__links" aria-label="Primary">
@@ -29,7 +29,7 @@
   </header>
   <main>
     <h1>CLI reference</h1>
-    <p>zbrain - Go-native OKF trusted memory CLI</p>
+    <p>zbrain - Rust-native OKF trusted memory CLI</p>
     <p>Usage:</p>
     <pre><code>zbrain &lt;command&gt; [arguments]
 zbrain &lt;command&gt; --help</code></pre>
@@ -65,8 +65,8 @@ zbrain &lt;command&gt; --help</code></pre>
           <p class="specimen__desc"><code>Usage: zbrain claim approve &lt;id&gt; [--workspace &lt;name&gt;]</code><br>Promote a valid draft claim through the owner ceremony: confirm the last 16 hex characters of the action digest in an interactive TTY.</p>
         </li>
         <li class="specimen__item">
-          <p class="specimen__term">migrate</p>
-          <p class="specimen__desc"><code>Usage: zbrain migrate okf [--workspace &lt;name&gt;]</code><br>Convert legacy zbrain claim files to OKF concepts.</p>
+          <p class="specimen__term">upgrade</p>
+          <p class="specimen__desc"><code>Usage: zbrain upgrade [--workspace &lt;name&gt;]</code><br>Bring a workspace to the current trust format: convert legacy claim files to OKF, upgrade v1 signatures to v2, and list unsigned approved claims with supersede/revoke commands. Never signs a legacy claim.</p>
         </li>
       </ul>
     </section>
@@ -133,7 +133,7 @@ zbrain &lt;command&gt; --help</code></pre>
     <section>
       <h2>Root help</h2>
       <p>The full shipped root help output:</p>
-      <pre><code>zbrain - Go-native OKF trusted memory CLI
+      <pre><code>zbrain - Rust-native OKF trusted memory CLI
 
 Usage:
   zbrain &lt;command&gt; [arguments]
@@ -144,11 +144,12 @@ Commands:
   workspace create &lt;name&gt;
   workspace current
   evidence add --file &lt;path&gt; --origin &lt;uri-or-path&gt; [--media-type &lt;type&gt;] [--workspace &lt;name&gt;]
+  evidence check [--workspace &lt;name&gt;]
   claim draft --tier &lt;tier&gt; --title &lt;title&gt; --basis &lt;owner|evidence|derived&gt; [--evidence &lt;id&gt;]... [--support &lt;id&gt;]... [--conflicts-with &lt;id&gt;]... [--workspace &lt;name&gt;]
   claim approve &lt;id&gt; [--workspace &lt;name&gt;]
   claim supersede &lt;id&gt; --tier &lt;tier&gt; --title &lt;title&gt; --basis &lt;owner|evidence|derived&gt; [--evidence &lt;id&gt;]... [--support &lt;id&gt;]... [--conflicts-with &lt;id&gt;]... [--workspace &lt;name&gt;]
   claim revoke &lt;id&gt; --reason &lt;text&gt; [--workspace &lt;name&gt;]
-  migrate okf [--workspace &lt;name&gt;]
+  upgrade [--workspace &lt;name&gt;]
   reindex [--workspace &lt;name&gt;] [--embed]
   ask [--workspace &lt;name&gt;] [--include &lt;name&gt;]... [--embed] &lt;query&gt;
   status [--workspace &lt;name&gt;]
@@ -157,6 +158,7 @@ Commands:
   view
   approval show &lt;challenge-id&gt;
   approval grant &lt;challenge-id&gt;
+  key init [--exclude &lt;id&gt;]... | key init --recover
   version
 
 Use `zbrain &lt;command&gt; --help` for command-specific help.</code></pre>

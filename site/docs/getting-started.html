@@ -16,7 +16,7 @@
   <header class="nav-mast">
     <div class="nav-mast__bar">
       <a class="nav-mast__brand" href="../index.html">zbrain</a>
-      <span class="label">GO-NATIVE · LOCAL-FIRST</span>
+      <span class="label">RUST-NATIVE · LOCAL-FIRST</span>
       <button id="nav-toggle" class="nav-mast__toggle" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
     </div>
     <nav id="nav-links" class="nav-mast__links" aria-label="Primary">
@@ -29,20 +29,20 @@
   </header>
   <main>
     <h1>Getting started</h1>
-    <p>zbrain is a Go-native CLI for local-first trusted memory and workspace-isolated agent context. The shipped runtime keeps canonical OKF-style Markdown claims and immutable local evidence snapshots, builds a disposable SQLite FTS5 index, and returns trusted context JSON. It does not call an LLM or model provider.</p>
+    <p>zbrain is a Rust-native CLI for local-first trusted memory and workspace-isolated agent context. The shipped runtime keeps canonical OKF-style Markdown claims and immutable local evidence snapshots, builds a disposable SQLite FTS5 index, and returns trusted context JSON. It does not call an LLM or model provider.</p>
 
     <section>
       <h2>Prerequisites</h2>
       <ul>
-        <li>Go 1.24 or newer.</li>
-        <li>SQLite with FTS5 support is provided by the Go SQLite dependency; no external database or retrieval service is required.</li>
+        <li>The stable Rust toolchain (see <code>rust-toolchain.toml</code>).</li>
+        <li>SQLite with FTS5 support is bundled through rusqlite; no external database or retrieval service is required.</li>
       </ul>
     </section>
 
     <section>
       <h2>Install the published binary</h2>
       <p>Install the latest published binary:</p>
-      <pre><code>go install github.com/therealtinhtute/zbrain/cmd/zbrain@latest
+      <pre><code>cargo install --path crates/zbrain
 zbrain setup</code></pre>
     </section>
 
@@ -52,13 +52,13 @@ zbrain setup</code></pre>
       <pre><code>git clone &lt;repo&gt;
 cd zbrain
 export ZBRAIN_HOME=/tmp/zbrain-dev
-go run ./cmd/zbrain setup</code></pre>
+cargo run -q -p zbrain -- setup</code></pre>
     </section>
 
     <section>
       <h2>Configuration and ZBRAIN_HOME</h2>
       <p><code>ZBRAIN_HOME</code> overrides the runtime root. Without it, the default is <code>~/.zbrain/</code>. Use it for tests, smoke runs, and isolated experiments:</p>
-      <pre><code>ZBRAIN_HOME=/tmp/zbrain-dev go run ./cmd/zbrain setup</code></pre>
+      <pre><code>ZBRAIN_HOME=/tmp/zbrain-dev cargo run -q -p zbrain -- setup</code></pre>
       <p><code>zbrain setup</code> creates <code>config.yml</code> when needed. The first <code>workspace create &lt;name&gt;</code> sets <code>default_workspace</code>; later commands use that workspace unless they receive <code>--workspace &lt;name&gt;</code>.</p>
     </section>
 
@@ -100,10 +100,10 @@ go run ./cmd/zbrain setup</code></pre>
       <h2>Create a workspace and capture evidence</h2>
       <p>Create an isolated workspace and capture evidence:</p>
       <pre><code>export ZBRAIN_HOME=/tmp/zbrain-dev
-go run ./cmd/zbrain setup
-go run ./cmd/zbrain workspace create research
-go run ./cmd/zbrain workspace current
-go run ./cmd/zbrain evidence add \
+cargo run -q -p zbrain -- setup
+cargo run -q -p zbrain -- workspace create research
+cargo run -q -p zbrain -- workspace current
+cargo run -q -p zbrain -- evidence add \
   --file ./notes.txt \
   --origin file://notes.txt \
   --media-type text/plain</code></pre>
@@ -113,18 +113,18 @@ go run ./cmd/zbrain evidence add \
       <h2>Quick tour: draft, approve, reindex, ask</h2>
       <p>Create a claim from stdin, approve it, rebuild, and query it:</p>
       <pre><code>claim_json=$(printf 'The local source is authoritative.\n' | \
-  go run ./cmd/zbrain claim draft \
+  cargo run -q -p zbrain -- claim draft \
     --tier projects \
     --title 'Source authority' \
     --basis owner)
 claim_id=$(printf '%s' "$claim_json" | python3 -c \
   'import json,sys; print(json.load(sys.stdin)["id"])')
-go run ./cmd/zbrain claim approve "$claim_id"
-go run ./cmd/zbrain reindex
-go run ./cmd/zbrain status
-go run ./cmd/zbrain ask authoritative source</code></pre>
+cargo run -q -p zbrain -- claim approve "$claim_id"
+cargo run -q -p zbrain -- reindex
+cargo run -q -p zbrain -- status
+cargo run -q -p zbrain -- ask authoritative source</code></pre>
       <p>Evidence-based claims must pass an evidence ID from <code>evidence add</code> using <code>--evidence</code>. Derived claims must reference approved supporting claims or verified evidence. <code>--include &lt;name&gt;</code> adds an explicit read-only secondary workspace; it is never implicit.</p>
-      <p>Use <code>migrate okf</code> for legacy <code>schema: zbrain.claim/v1</code> files. It reports whether reapproval is required; migration does not silently make an old approval trusted.</p>
+      <p>Use <code>upgrade [--workspace &lt;name&gt;]</code> for legacy <code>schema: zbrain.claim/v1</code> files. It converts them to OKF, upgrades valid v1 signatures to v2 in one owner TTY ceremony, and lists unsigned approved claims with the supersede or revoke command for each; it never signs a legacy claim. Run it before <code>key init</code>.</p>
       <p>See the <a href="cli.html">CLI reference</a> for the full command surface, and <a href="concepts.html">Concepts</a> for the trust model behind the workflow.</p>
     </section>
 

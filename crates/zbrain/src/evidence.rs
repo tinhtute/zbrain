@@ -1,5 +1,4 @@
-//! evidence.rs — port of internal/runtime/evidence.go (m2 surface): immutable
-//! write-once snapshots (raw + source.yaml at 0400), SHA-256 duplicate skip,
+//! evidence.rs — immutable write-once snapshots (raw + source.yaml at 0400), SHA-256 duplicate skip,
 //! workspace-boundary reads, verify (tamper/size/hash/metadata), validator
 //! cache, and read-only origin drift classification.
 
@@ -637,7 +636,7 @@ fn split_evidence_lines(raw: &[u8]) -> Vec<&[u8]> {
     lines
 }
 
-/// Port of validateClaimEvidence: the evidence-id set must verify against the
+/// The evidence-id set must verify against the
 /// snapshot digests, and approved claims must carry a source closure that
 /// matches the current metadata exactly.
 pub(crate) fn validate_claim_evidence(

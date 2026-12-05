@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-12
 - Deciders: owner (decided 2026-11-12, see Decision)
-- Plan: `docs/plans/active/audit-hardening.md` item 3
+- Plan: `docs/plans/completed/audit-hardening.md` item 3
 - Audit: `docs/audit/2026-11-09/01-audit.md`, repros 01 (forged approved claim) and 02 (scripted approve)
 
 ## Problem

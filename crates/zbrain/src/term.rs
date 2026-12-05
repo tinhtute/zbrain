@@ -1,4 +1,4 @@
-// Owner-ceremony terminal input (port of internal/cli approvalLineReader).
+// Owner-ceremony terminal input.
 // The approval walk (`approval grant` and `claim approve`) reads confirmations
 // from an interactive TTY without echo; a piped real stdin fails closed so the
 // ceremony cannot be scripted. Tests inject a scripted prompt instead of a

@@ -1,5 +1,4 @@
-//! index_state.rs — port of internal/runtime/index_state.go: the published
-//! trust-input manifest and rebuild outcome stored inside the index database.
+//! index_state.rs — the published trust-input manifest and rebuild outcome stored inside the index database.
 
 use std::collections::HashSet;
 
@@ -9,7 +8,8 @@ use serde::Serialize;
 use crate::index::IndexError;
 use crate::manifest::{trust_input_manifest_digest, TrustInput, TrustInputManifest};
 
-pub const INDEX_SCHEMA_VERSION: i64 = 3;
+/// 4: the subject registry joined the trust-input manifest (kind `registry`).
+pub const INDEX_SCHEMA_VERSION: i64 = 4;
 pub const INDEX_STATE_SINGLETON: i64 = 1;
 
 pub const REBUILD_STATUS_CLEAN: &str = "clean";
@@ -334,6 +334,14 @@ pub(crate) fn validate_trust_input(entry: &TrustInput) -> Result<(), IndexError>
                 return Err(IndexError::Message(format!(
                     "evidence {} path must end in {want_name:?}",
                     entry.kind
+                )));
+            }
+        }
+        crate::manifest::TRUST_INPUT_KIND_REGISTRY => {
+            if entry.path != crate::ontology::SUBJECTS_PATH {
+                return Err(IndexError::Message(format!(
+                    "registry path must be {}",
+                    crate::ontology::SUBJECTS_PATH
                 )));
             }
         }
@@ -770,6 +778,12 @@ mod tests {
         conn.execute_batch("pragma user_version = 99").unwrap();
         assert!(validate_index_state_schema(&conn).is_err());
         conn.execute_batch("pragma user_version = 3").unwrap();
+        assert!(
+            validate_index_state_schema(&conn).is_err(),
+            "pre-registry indexes (schema 3) must be rebuilt"
+        );
+        conn.execute_batch(&format!("pragma user_version = {INDEX_SCHEMA_VERSION}"))
+            .unwrap();
 
         conn.execute_batch("drop table trust_inputs; create table trust_inputs (path text, kind text, byte_length integer, sha256 text)").unwrap();
         let expected = [

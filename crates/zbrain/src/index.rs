@@ -1,4 +1,4 @@
-//! index.rs — port of internal/runtime/index.go: the disposable FTS5 index
+//! index.rs: the disposable FTS5 index
 //! over wiki-tier claims, its dirty-marker lifecycle, freshness checks, and
 //! the FTS query builder.
 
@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::Connection;
 use serde::Serialize;
 
+use self::graph::Graph;
 use crate::boundary::{safe_relative_path, validate_workspace, BoundaryError};
 use crate::claims::{
     is_known_claim_status, Claim, ClaimError, ClaimStore, InvalidClaim, CLAIM_STATUS_APPROVED,
@@ -21,6 +22,7 @@ use crate::coordination::{
     write_workspace_generation, GenerationError,
 };
 use crate::manifest::{build_trust_input_manifest, TrustInputManifest};
+use crate::ontology::Registry;
 use crate::paths::{ensure_directory_mode, set_permissions, Paths, DERIVED_INDEX_MODE};
 use crate::workspace::WIKI_TIERS;
 use crate::{claims, index_state, transition};
@@ -246,6 +248,17 @@ impl IndexStore {
         self.paths.indexes_dir.join(format!("{workspace}.sqlite"))
     }
 
+    /// The derived "Where to start" map written by `rebuild` (owner-only,
+    /// never under `wiki/`, never read by `ask` or MCP).
+    pub fn map_path(&self, workspace: &str) -> Result<PathBuf, IndexError> {
+        validate_workspace(&self.paths, workspace)?;
+        Ok(self.map_path_unchecked(workspace))
+    }
+
+    fn map_path_unchecked(&self, workspace: &str) -> PathBuf {
+        self.paths.indexes_dir.join(format!("{workspace}.map.md"))
+    }
+
     fn dirty_path_unchecked(&self, workspace: &str) -> PathBuf {
         self.paths.indexes_dir.join(format!("{workspace}.dirty"))
     }
@@ -405,6 +418,21 @@ impl IndexStore {
             ));
         }
 
+        // The registry lives outside the trust directories, so its creation is
+        // invisible to the directory fast path: compare presence directly.
+        let registry_present =
+            std::fs::symlink_metadata(workspace_root.join(crate::ontology::SUBJECTS_PATH))
+                .is_ok_and(|info| info.file_type().is_file());
+        let registry_recorded = manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == crate::ontology::SUBJECTS_PATH);
+        if registry_present != registry_recorded {
+            return msg(format!(
+                "workspace {workspace:?} index is stale; subject registry {:?} changed after index; run zbrain reindex",
+                crate::ontology::SUBJECTS_PATH
+            ));
+        }
         let recorded_mtimes = read_trust_input_mtimes(&conn).map_err(|err| {
             IndexError::Message(format!(
                 "workspace {workspace:?} index freshness metadata is missing or malformed: {err}; run zbrain reindex"
@@ -575,6 +603,7 @@ impl IndexStore {
             )));
         };
 
+        let map_tmp_slot: std::cell::RefCell<Option<PathBuf>> = std::cell::RefCell::new(None);
         let result = (|| -> Result<IndexSummary, IndexError> {
             let conn = Connection::open(&tmp_path)?;
             create_index_schema(&conn)?;
@@ -639,6 +668,9 @@ impl IndexStore {
                 ..IndexSummary::default()
             };
 
+            // Navigation metadata: a missing or unreadable registry yields
+            // no subjects; lint/doctor report the registry problems.
+            let registry = Registry::load(&self.paths, workspace).unwrap_or_default();
             let tx = conn.unchecked_transaction()?;
             for claim in &scan.claims {
                 match claim.status.as_str() {
@@ -646,8 +678,10 @@ impl IndexStore {
                     CLAIM_STATUS_DRAFT => summary.draft += 1,
                     _ => {}
                 }
-                insert_indexed_claim(&tx, claim)?;
+                insert_indexed_claim(&tx, claim, &about_search_text(claim, &registry))?;
             }
+            let graph = Graph::build(&scan.claims, &registry);
+            graph.write(&tx)?;
             let state = index_state::RebuildState {
                 status: rebuild_status.to_string(),
                 invalid_count,
@@ -668,6 +702,11 @@ impl IndexStore {
                 crate::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_BEFORE_PUBLICATION,
             );
 
+            let map_tmp =
+                create_temp_file(&self.paths.indexes_dir, &format!("{workspace}.map.md."))?;
+            *map_tmp_slot.borrow_mut() = Some(map_tmp.clone());
+            std::fs::write(&map_tmp, crate::map::render(workspace, &graph, &registry))?;
+
             let publication_lock = acquire_workspace_lock(&self.paths, workspace, true)?;
             let publish = (|| -> Result<(), IndexError> {
                 validated_index_paths(&self.paths, workspace)?;
@@ -683,6 +722,17 @@ impl IndexStore {
                         "workspace {workspace:?} changed during rebuild; run zbrain reindex"
                     ));
                 }
+                let map_path = self.map_path_unchecked(workspace);
+                if let Ok(metadata) = std::fs::symlink_metadata(&map_path) {
+                    if !metadata.file_type().is_file() {
+                        return msg(format!(
+                            "index map path {} is not a regular file",
+                            map_path.display()
+                        ));
+                    }
+                }
+                set_permissions(&map_tmp, DERIVED_INDEX_MODE)?;
+                std::fs::rename(&map_tmp, &map_path)?;
                 set_permissions(&tmp_path, DERIVED_INDEX_MODE)?;
                 let database_path = self.database_path_unchecked(workspace);
                 std::fs::rename(&tmp_path, &database_path)?;
@@ -723,6 +773,9 @@ impl IndexStore {
             Ok(summary) => Ok(summary),
             Err(err) => {
                 cleanup(&tmp_path);
+                if let Some(map_tmp) = map_tmp_slot.borrow_mut().take() {
+                    let _ = std::fs::remove_file(map_tmp);
+                }
                 Err(err)
             }
         }
@@ -1328,6 +1381,9 @@ pub(crate) fn is_trust_directory_path(path: &str) -> bool {
 }
 
 pub(crate) fn is_trust_input_path(path: &str) -> bool {
+    if path == crate::ontology::SUBJECTS_PATH {
+        return true;
+    }
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() >= 3
         && parts[0] == "wiki"
@@ -1529,25 +1585,27 @@ create table claims (
   stale_after text not null,
   tags text not null,
   body text not null,
-  verification_digest text not null
+  verification_digest text not null,
+  about text not null default ''
 );
 create virtual table claims_fts using fts5(
   title,
   description,
   tags,
   body,
+  about,
   content='claims',
   content_rowid='rowid'
 );
 create trigger claims_ai after insert on claims begin
-  insert into claims_fts(rowid, title, description, tags, body) values (new.rowid, new.title, new.description, new.tags, new.body);
+  insert into claims_fts(rowid, title, description, tags, body, about) values (new.rowid, new.title, new.description, new.tags, new.body, new.about);
 end;
 create trigger claims_ad after delete on claims begin
-  insert into claims_fts(claims_fts, rowid, title, description, tags, body) values ('delete', old.rowid, old.title, old.description, old.tags, old.body);
+  insert into claims_fts(claims_fts, rowid, title, description, tags, body, about) values ('delete', old.rowid, old.title, old.description, old.tags, old.body, old.about);
 end;
 create trigger claims_au after update on claims begin
-  insert into claims_fts(claims_fts, rowid, title, description, tags, body) values ('delete', old.rowid, old.title, old.description, old.tags, old.body);
-  insert into claims_fts(rowid, title, description, tags, body) values (new.rowid, new.title, new.description, new.tags, new.body);
+  insert into claims_fts(claims_fts, rowid, title, description, tags, body, about) values ('delete', old.rowid, old.title, old.description, old.tags, old.body, old.about);
+  insert into claims_fts(rowid, title, description, tags, body, about) values (new.rowid, new.title, new.description, new.tags, new.body, new.about);
 end;
 create table trust_inputs (
   path text not null primary key,
@@ -1572,20 +1630,40 @@ create table rebuild_state (
   manifest_digest text not null,
   rebuilt_at text not null
 );
-pragma user_version = 3;
+pragma user_version = 4;
 "#,
     )?;
+    conn.execute_batch(graph::GRAPH_SCHEMA)?;
     conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     conn.execute("PRAGMA synchronous=NORMAL", [])?;
     Ok(())
 }
 
+/// Search text for a claim's `zbrain.about`: each value that resolves to a
+/// registry subject expands to the subject slug and all its aliases, so a
+/// query by any alias finds the claim. An unresolved value (unknown, or
+/// dropped by a registry collision) adds nothing, so unsigned navigation
+/// metadata can only reach claims through a clean registry entry.
+/// Lives in its own FTS column, outside every field that is checked against
+/// the canonical claim.
+pub(crate) fn about_search_text(claim: &Claim, registry: &Registry) -> String {
+    let mut terms: Vec<&str> = Vec::new();
+    for value in &claim.about {
+        if let Some(subject) = registry.resolve(value) {
+            terms.push(&subject.slug);
+            terms.extend(subject.aliases.iter().map(String::as_str));
+        }
+    }
+    terms.join(" ")
+}
+
 pub(crate) fn insert_indexed_claim(
     tx: &rusqlite::Transaction<'_>,
     claim: &Claim,
+    about: &str,
 ) -> Result<(), IndexError> {
     tx.execute(
-        "insert into claims(id, path, tier, type, status, title, description, stale_after, tags, body, verification_digest) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "insert into claims(id, path, tier, type, status, title, description, stale_after, tags, body, verification_digest, about) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rusqlite::params![
             claim.id,
             claim.path,
@@ -1598,6 +1676,7 @@ pub(crate) fn insert_indexed_claim(
             claim.tags.join(" "),
             claim.body,
             claim.verified_digest,
+            about,
         ],
     )?;
     Ok(())
@@ -1725,8 +1804,7 @@ fn walk_all(
 }
 
 // ---------------------------------------------------------------------------
-// Test support (shared with query/embedder test ports) and the 1:1 port of
-// index_test.go.
+// Test support (shared with query/embedder tests) and index tests.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -3372,5 +3450,265 @@ mod tests {
             files.push(child);
         }
         Ok(())
+    }
+}
+
+pub mod graph {
+    //! Slim graph (plan R9): subject and claim nodes with typed edges, derived
+    //! at reindex time from the verified scan only. A claim becomes a node only
+    //! when it is approved with a valid digest, signature and support closure
+    //! (the same set that can enter trusted results); drafts and evidence never
+    //! become nodes. The graph is navigation metadata: it lives in the disposable
+    //! index and never feeds trusted answers.
+
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use rusqlite::Connection;
+
+    use crate::claims::{Claim, CLAIM_STATUS_APPROVED};
+    use crate::ontology::Registry;
+
+    pub const NODE_SUBJECT: &str = "subject";
+    pub const NODE_CLAIM: &str = "claim";
+
+    pub const EDGE_ABOUT: &str = "about";
+    pub const EDGE_SUPPORTS: &str = "supports";
+    pub const EDGE_SUPERSEDES: &str = "supersedes";
+    pub const EDGE_CONFLICTS_WITH: &str = "conflicts_with";
+    pub const EDGE_CONTRADICTS: &str = "contradicts";
+    pub const EDGE_PART_OF: &str = "part_of";
+    pub const EDGE_DEPENDS_ON: &str = "depends_on";
+
+    /// A node: a registry subject (id = slug, detail = subject kind) or an
+    /// approved claim (id = claim id, detail = tier). Claim ids start with
+    /// `clm_` and slugs never contain `_`, so the id spaces cannot collide.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct Node {
+        pub id: String,
+        pub kind: String,
+        pub label: String,
+        pub detail: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct Edge {
+        pub source: String,
+        pub target: String,
+        pub kind: String,
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct Graph {
+        /// Sorted by id.
+        pub nodes: Vec<Node>,
+        /// Sorted by (source, target, kind); both endpoints are always nodes.
+        pub edges: Vec<Edge>,
+    }
+
+    impl Graph {
+        /// Builds the graph from validated claims. Non-approved claims are
+        /// ignored, about values that resolve to no subject add no edge, and an
+        /// edge whose endpoint is not a node is dropped.
+        pub fn build(claims: &[Claim], registry: &Registry) -> Graph {
+            let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
+            for subject in registry.subjects.values() {
+                nodes.insert(
+                    subject.slug.clone(),
+                    Node {
+                        id: subject.slug.clone(),
+                        kind: NODE_SUBJECT.to_string(),
+                        label: subject.slug.clone(),
+                        detail: subject.kind.clone(),
+                    },
+                );
+            }
+            let approved: Vec<&Claim> = claims
+                .iter()
+                .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
+                .collect();
+            for claim in &approved {
+                nodes.insert(
+                    claim.id.clone(),
+                    Node {
+                        id: claim.id.clone(),
+                        kind: NODE_CLAIM.to_string(),
+                        label: claim.title.clone(),
+                        detail: claim.tier.clone(),
+                    },
+                );
+            }
+
+            let mut edges: BTreeSet<Edge> = BTreeSet::new();
+            let mut add = |source: &str, target: &str, kind: &str| {
+                if source != target && nodes.contains_key(source) && nodes.contains_key(target) {
+                    edges.insert(Edge {
+                        source: source.to_string(),
+                        target: target.to_string(),
+                        kind: kind.to_string(),
+                    });
+                }
+            };
+            for subject in registry.subjects.values() {
+                for target in &subject.part_of {
+                    add(&subject.slug, target, EDGE_PART_OF);
+                }
+                for target in &subject.depends_on {
+                    add(&subject.slug, target, EDGE_DEPENDS_ON);
+                }
+            }
+            for claim in &approved {
+                for value in &claim.about {
+                    if let Some(subject) = registry.resolve(value) {
+                        add(&claim.id, &subject.slug, EDGE_ABOUT);
+                    }
+                }
+                for supporting in &claim.supporting_claim_ids {
+                    add(supporting, &claim.id, EDGE_SUPPORTS);
+                }
+                for old in &claim.supersedes {
+                    add(&claim.id, old, EDGE_SUPERSEDES);
+                }
+                for other in &claim.conflicts_with {
+                    add(&claim.id, other, EDGE_CONFLICTS_WITH);
+                }
+                for contradiction in &claim.contradicts {
+                    add(&claim.id, &contradiction.claim_id, EDGE_CONTRADICTS);
+                }
+            }
+            Graph {
+                nodes: nodes.into_values().collect(),
+                edges: edges.into_iter().collect(),
+            }
+        }
+
+        pub(crate) fn write(&self, conn: &Connection) -> rusqlite::Result<()> {
+            let mut node = conn
+                .prepare("insert into graph_nodes(id, kind, label, detail) values (?, ?, ?, ?)")?;
+            for item in &self.nodes {
+                node.execute(rusqlite::params![
+                    item.id,
+                    item.kind,
+                    item.label,
+                    item.detail
+                ])?;
+            }
+            let mut edge =
+                conn.prepare("insert into graph_edges(source, target, kind) values (?, ?, ?)")?;
+            for item in &self.edges {
+                edge.execute(rusqlite::params![item.source, item.target, item.kind])?;
+            }
+            Ok(())
+        }
+
+        /// Reads the graph tables of a published index database.
+        pub fn read(conn: &Connection) -> rusqlite::Result<Graph> {
+            let mut statement =
+                conn.prepare("select id, kind, label, detail from graph_nodes order by id")?;
+            let nodes = statement
+                .query_map([], |row| {
+                    Ok(Node {
+                        id: row.get(0)?,
+                        kind: row.get(1)?,
+                        label: row.get(2)?,
+                        detail: row.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut statement = conn.prepare(
+                "select source, target, kind from graph_edges order by source, target, kind",
+            )?;
+            let edges = statement
+                .query_map([], |row| {
+                    Ok(Edge {
+                        source: row.get(0)?,
+                        target: row.get(1)?,
+                        kind: row.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Graph { nodes, edges })
+        }
+
+        pub fn subjects(&self) -> impl Iterator<Item = &Node> {
+            self.nodes.iter().filter(|node| node.kind == NODE_SUBJECT)
+        }
+
+        pub fn has_node(&self, id: &str) -> bool {
+            self.nodes
+                .binary_search_by(|node| node.id.as_str().cmp(id))
+                .is_ok()
+        }
+    }
+
+    /// Schema for the graph tables, created alongside the claim tables.
+    pub(crate) const GRAPH_SCHEMA: &str = r#"
+    create table graph_nodes (
+      id text not null primary key,
+      kind text not null,
+      label text not null,
+      detail text not null
+    );
+    create table graph_edges (
+      source text not null,
+      target text not null,
+      kind text not null,
+      primary key (source, target, kind)
+    );
+    "#;
+
+    // Tests.
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::claims::CLAIM_STATUS_DRAFT;
+
+        fn claim(id: &str, status: &str, about: &[&str]) -> Claim {
+            Claim {
+                id: id.to_string(),
+                status: status.to_string(),
+                title: id.to_string(),
+                tier: "projects".to_string(),
+                about: about.iter().map(|value| value.to_string()).collect(),
+                ..Claim::default()
+            }
+        }
+
+        #[test]
+        fn build_keeps_only_approved_claims_and_known_endpoints() {
+            let registry = Registry::parse(
+                b"version: 1\nsubjects:\n  tide-gauge:\n    kind: system\n    aliases: [estuary]\n  sensor:\n    kind: component\n    part_of: [tide-gauge]\n",
+            );
+            assert!(registry.problems.is_empty(), "{:?}", registry.problems);
+            let mut approved = claim("clm_a", CLAIM_STATUS_APPROVED, &["estuary", "unknown"]);
+            approved.supporting_claim_ids = vec!["clm_draft".to_string(), "clm_b".to_string()];
+            approved.supersedes = vec!["clm_gone".to_string()];
+            let other = claim("clm_b", CLAIM_STATUS_APPROVED, &["sensor"]);
+            let draft = claim("clm_draft", CLAIM_STATUS_DRAFT, &["tide-gauge"]);
+            let graph = Graph::build(&[approved, other, draft], &registry);
+            let ids: Vec<&str> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
+            assert_eq!(ids, ["clm_a", "clm_b", "sensor", "tide-gauge"]);
+            let edges: Vec<(&str, &str, &str)> = graph
+                .edges
+                .iter()
+                .map(|edge| {
+                    (
+                        edge.source.as_str(),
+                        edge.target.as_str(),
+                        edge.kind.as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                edges,
+                [
+                    ("clm_a", "tide-gauge", EDGE_ABOUT),
+                    ("clm_b", "clm_a", EDGE_SUPPORTS),
+                    ("clm_b", "sensor", EDGE_ABOUT),
+                    ("sensor", "tide-gauge", EDGE_PART_OF),
+                ]
+            );
+            assert!(!graph.has_node("clm_draft"));
+        }
     }
 }

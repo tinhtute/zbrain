@@ -1,7 +1,7 @@
 # Bundled Assets
 
 The root §assets/§ directory is the source of truth for runtime content bundled
-into the Go binary through §assets/embed.go§.
+into the Rust binary (embedded via include_dir in crates/zbrain/src/assets.rs).
 
 §zbrain setup§ walks the embedded filesystem and copies these paths directly
 under the selected runtime root:

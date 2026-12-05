@@ -1,0 +1,525 @@
+{
+  "fixture": "crates/zbrain/tests/fixtures/golden/golden.json",
+  "regenerate": "ZBRAIN_GOLDEN_UPDATE=1 cargo test -p zbrain --test eval_suite eval_golden_outcome",
+  "rows": [
+    {
+      "claims": [
+        {
+          "id": "clm_00000000000000000000000000000003",
+          "rank": 1
+        },
+        {
+          "id": "clm_00000000000000000000000000000012",
+          "rank": 2
+        },
+        {
+          "id": "clm_00000000000000000000000000000021",
+          "rank": 3
+        },
+        {
+          "id": "clm_00000000000000000000000000000030",
+          "rank": 4
+        },
+        {
+          "id": "clm_0000000000000000000000000000003f",
+          "rank": 5
+        },
+        {
+          "id": "clm_0000000000000000000000000000004e",
+          "rank": 6
+        }
+      ],
+      "conflicts": [],
+      "id": "ready-base-isolation-digest",
+      "promotion_candidates": [],
+      "query": "workspace isolation verified digest",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_00000000000000000000000000000002",
+          "rank": 1
+        },
+        {
+          "id": "clm_00000000000000000000000000000011",
+          "rank": 2
+        },
+        {
+          "id": "clm_00000000000000000000000000000020",
+          "rank": 3
+        },
+        {
+          "id": "clm_0000000000000000000000000000002f",
+          "rank": 4
+        },
+        {
+          "id": "clm_0000000000000000000000000000003e",
+          "rank": 5
+        },
+        {
+          "id": "clm_0000000000000000000000000000004d",
+          "rank": 6
+        }
+      ],
+      "conflicts": [],
+      "id": "ready-base-snapshot-hybrid",
+      "promotion_candidates": [],
+      "query": "evidence snapshot hybrid retrieval",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_b1000000000000000000000000000003",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "ready-chain-head",
+      "promotion_candidates": [],
+      "query": "backup rotation schedule",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_b3000000000000000000000000000002",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "ready-oncall-head",
+      "promotion_candidates": [],
+      "query": "oncall escalation pager",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_c2000000000000000000000000000002",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "ready-conflict-one-way-target",
+      "looks_wrong": "a declared conflict does not block a query that matches only its target",
+      "promotion_candidates": [],
+      "query": "session renewal cadence",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_c6000000000000000000000000000002",
+          "rank": 1
+        },
+        {
+          "id": "clm_c6000000000000000000000000000003",
+          "rank": 2
+        }
+      ],
+      "conflicts": [],
+      "id": "ready-conflict-target-superseded",
+      "promotion_candidates": [],
+      "query": "log shipping batch",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_c5000000000000000000000000000002",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "ready-conflict-target-revoked",
+      "promotion_candidates": [],
+      "query": "ledger archival horizon",
+      "status": "ready"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-offcorpus-kubernetes",
+      "promotion_candidates": [],
+      "query": "kubernetes ingress controller",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-offcorpus-revenue",
+      "promotion_candidates": [],
+      "query": "quarterly revenue forecast",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-trap-draft-pricing",
+      "promotion_candidates": [
+        "clm_d1000000000000000000000000000001"
+      ],
+      "query": "pricing tier enterprise discount",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-trap-draft-vendor",
+      "promotion_candidates": [
+        "clm_d2000000000000000000000000000001"
+      ],
+      "query": "vendor contract renewal clause",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-trap-raw-evidence",
+      "promotion_candidates": [],
+      "query": "database outage root cause",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-trap-revoked",
+      "promotion_candidates": [],
+      "query": "deploy freeze window",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-trap-superseded-wording",
+      "promotion_candidates": [],
+      "query": "fourteen nightly copies",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "clock_dependency": "trusted_query judges stale_after (2026-10-01T00:00:00Z) against the wall clock (SystemClock in query.rs, no injectable seam), so this row is gap only when the host clock is past that instant",
+      "conflicts": [],
+      "id": "gap-trap-stale",
+      "promotion_candidates": [],
+      "query": "certificate expiry reminder",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-partial-match",
+      "promotion_candidates": [],
+      "query": "backup rotation kubernetes",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-base-near-miss",
+      "promotion_candidates": [],
+      "query": "evidence snapshot quarantine",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-base-never-together",
+      "promotion_candidates": [],
+      "query": "local trusted memory verified digest",
+      "status": "gap"
+    },
+    {
+      "as_of": "2026-07-05T00:00:00Z",
+      "claims": [],
+      "conflicts": [],
+      "id": "gap-asof-before-history",
+      "promotion_candidates": [],
+      "query": "backup rotation schedule",
+      "status": "gap"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_c1000000000000000000000000000001",
+          "rank": 1
+        },
+        {
+          "id": "clm_c1000000000000000000000000000002",
+          "rank": 2
+        }
+      ],
+      "conflicts": [
+        [
+          "clm_c1000000000000000000000000000001",
+          "clm_c1000000000000000000000000000002"
+        ]
+      ],
+      "id": "blocked-pair-in-page",
+      "promotion_candidates": [],
+      "query": "cache eviction policy",
+      "status": "blocked"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_c2000000000000000000000000000001",
+          "rank": 1
+        }
+      ],
+      "conflicts": [
+        [
+          "clm_c2000000000000000000000000000001",
+          "clm_c2000000000000000000000000000002"
+        ]
+      ],
+      "id": "blocked-target-outside-page",
+      "promotion_candidates": [],
+      "query": "token refresh interval",
+      "status": "blocked"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_c3000000000000000000000000000001",
+          "rank": 1
+        },
+        {
+          "id": "clm_c3000000000000000000000000000002",
+          "rank": 2
+        }
+      ],
+      "conflicts": [
+        [
+          "clm_c3000000000000000000000000000001",
+          "clm_c3000000000000000000000000000002"
+        ]
+      ],
+      "id": "blocked-failover-region",
+      "promotion_candidates": [],
+      "query": "failover region primary",
+      "status": "blocked"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_c4000000000000000000000000000001",
+          "rank": 1
+        },
+        {
+          "id": "clm_c4000000000000000000000000000002",
+          "rank": 2
+        }
+      ],
+      "conflicts": [
+        [
+          "clm_c4000000000000000000000000000001",
+          "clm_c4000000000000000000000000000002"
+        ]
+      ],
+      "id": "blocked-rate-limiter",
+      "promotion_candidates": [],
+      "query": "rate limiter burst allowance",
+      "status": "blocked"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_c7000000000000000000000000000001",
+          "rank": 1
+        },
+        {
+          "id": "clm_c7000000000000000000000000000002",
+          "rank": 2
+        },
+        {
+          "id": "clm_c7000000000000000000000000000003",
+          "rank": 3
+        }
+      ],
+      "conflicts": [
+        [
+          "clm_c7000000000000000000000000000001",
+          "clm_c7000000000000000000000000000002"
+        ],
+        [
+          "clm_c7000000000000000000000000000001",
+          "clm_c7000000000000000000000000000003"
+        ]
+      ],
+      "id": "blocked-three-way",
+      "promotion_candidates": [],
+      "query": "dns resolver timeout",
+      "status": "blocked"
+    },
+    {
+      "as_of": "2026-07-25T00:00:00Z",
+      "claims": [
+        {
+          "id": "clm_c5000000000000000000000000000001",
+          "rank": 1
+        },
+        {
+          "id": "clm_c5000000000000000000000000000002",
+          "rank": 2
+        }
+      ],
+      "conflicts": [
+        [
+          "clm_c5000000000000000000000000000001",
+          "clm_c5000000000000000000000000000002"
+        ]
+      ],
+      "id": "blocked-asof-before-revoke",
+      "promotion_candidates": [],
+      "query": "ledger archival horizon",
+      "status": "blocked"
+    },
+    {
+      "as_of": "2026-07-15T00:00:00Z",
+      "claims": [
+        {
+          "id": "clm_b1000000000000000000000000000001",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "asof-chain-first",
+      "promotion_candidates": [],
+      "query": "backup rotation schedule",
+      "status": "ready"
+    },
+    {
+      "as_of": "2026-07-25T00:00:00Z",
+      "claims": [],
+      "conflicts": [],
+      "id": "asof-chain-middle",
+      "looks_wrong": "middle link of a supersession chain is never active under --as-of",
+      "promotion_candidates": [],
+      "query": "backup rotation schedule",
+      "status": "gap"
+    },
+    {
+      "as_of": "2026-08-15T00:00:00Z",
+      "claims": [
+        {
+          "id": "clm_b1000000000000000000000000000003",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "asof-chain-head",
+      "promotion_candidates": [],
+      "query": "backup rotation schedule",
+      "status": "ready"
+    },
+    {
+      "as_of": "2026-07-25T00:00:00Z",
+      "claims": [
+        {
+          "id": "clm_b2000000000000000000000000000001",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "asof-revoked-before-revoke",
+      "promotion_candidates": [],
+      "query": "deploy freeze window",
+      "status": "ready"
+    },
+    {
+      "as_of": "2026-08-01T00:00:00Z",
+      "claims": [
+        {
+          "id": "clm_b3000000000000000000000000000001",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "asof-oncall-before-supersede",
+      "promotion_candidates": [],
+      "query": "oncall escalation pager",
+      "status": "ready"
+    },
+    {
+      "as_of": "2026-08-01T00:00:00Z",
+      "claims": [
+        {
+          "id": "clm_e1000000000000000000000000000001",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "asof-stale-before-expiry",
+      "promotion_candidates": [],
+      "query": "certificate expiry reminder",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_f1000000000000000000000000000002",
+          "rank": 1
+        },
+        {
+          "id": "clm_f1000000000000000000000000000001",
+          "rank": 2
+        }
+      ],
+      "conflicts": [],
+      "id": "alias-subject-ready",
+      "promotion_candidates": [
+        "clm_f1000000000000000000000000000003"
+      ],
+      "query": "hydrology",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_f1000000000000000000000000000002",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "alias-normalized-about",
+      "promotion_candidates": [],
+      "query": "survey hydrology",
+      "status": "ready"
+    },
+    {
+      "claims": [
+        {
+          "id": "clm_f1000000000000000000000000000002",
+          "rank": 1
+        }
+      ],
+      "conflicts": [],
+      "id": "subject-slug-ready",
+      "promotion_candidates": [],
+      "query": "tide gauge datum",
+      "status": "ready"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "alias-draft-only-gap",
+      "promotion_candidates": [
+        "clm_f1000000000000000000000000000003"
+      ],
+      "query": "silt estuary",
+      "status": "gap"
+    },
+    {
+      "claims": [],
+      "conflicts": [],
+      "id": "alias-unused-subject-gap",
+      "promotion_candidates": [],
+      "query": "ceramics",
+      "status": "gap"
+    }
+  ],
+  "schema": "zbrain.eval-golden-baseline/v1"
+}

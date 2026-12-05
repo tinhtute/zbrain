@@ -726,11 +726,14 @@ mod tests {
     }
 
     #[test]
-    fn legacy_negotiates_all_supported_versions() {
+    fn legacy_negotiates_retired_versions_to_20251125() {
+        let (responses, outcome) = run_session(&format!("{}\n", initialize_frame(1, "2025-06-18")));
+        outcome.unwrap();
+        assert_eq!(result_field(&responses[0], "protocolVersion"), "2025-06-18");
         for version in ["2024-11-05", "2025-03-26"] {
             let (responses, outcome) = run_session(&format!("{}\n", initialize_frame(1, version)));
             outcome.unwrap();
-            assert_eq!(result_field(&responses[0], "protocolVersion"), version);
+            assert_eq!(result_field(&responses[0], "protocolVersion"), "2025-11-25");
         }
     }
 
@@ -741,6 +744,10 @@ mod tests {
         outcome.unwrap();
         let versions = result_field(&responses[0], "supportedVersions");
         assert_eq!(versions[0], "2026-07-28");
+        assert_eq!(
+            versions,
+            serde_json::json!(["2026-07-28", "2025-11-25", "2025-06-18"])
+        );
         assert!(versions
             .as_array()
             .unwrap()

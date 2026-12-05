@@ -1,9 +1,9 @@
-//! eval.rs — port of the internal/eval six-track suite's pure evaluation
-//! math: retrieval metrics (P/R/MRR/NDCG/AP, from eval.go) and the drift
-//! comparison (ΔP/ΔR + McNemar paired chi², from drift.go).
+//! eval.rs — the pure evaluation math of the six-track eval suite:
+//! retrieval metrics (P/R/MRR/NDCG/AP) and the drift comparison (ΔP/ΔR +
+//! McNemar paired chi²).
 //!
 //! Corpus runners live in integration tests (tests/eval_*.rs); this module
-//! holds the deterministic, clock-free computation both languages share.
+//! holds the deterministic, clock-free computation.
 
 use serde::{Deserialize, Serialize};
 
