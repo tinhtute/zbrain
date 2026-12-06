@@ -54,20 +54,21 @@ lane: high-risk
   - R3: the termination is recorded inside the commit that terminates the claim: `commit_revoke_unlocked`, and `commit_approve_unlocked` when it supersedes, which covers CLI approve, MCP `apply` and batch apply.
     - Write order is intent → set → head → canonical/journal.
     - A missing or loose key fails closed with no file change.
-    - A re-run with a duplicate `(id, digest)` changes nothing.
+    - Each terminated claim gets its own intent → line → head cycle, including each entry of a multi-supersede.
+    - A re-run with a duplicate `(id, digest)` leaves the set and head unchanged and still completes the canonical write.
     - | acceptance: `cargo test -p zbrain --test termination_lifecycle` | source: owner decision "revoke requires the key", verifier 2–3
   - R4: `reindex` and every read path check the set against the live head and reject an `approved` claim whose `(id, digest)` is in the set. The read paths are `ask`, `--as-of`, `status`, the viewer, MCP, each `--include` workspace, and support/conflict closure. A set or head that does not match fails closed, and `doctor` names it. The set file is a trust input: editing, creating or deleting it makes `ask` fail closed. | acceptance: `cargo test -p zbrain --test termination_head -- reindex_ read_ trust_input_ head_live_` | source: AGENTS.md trust-input rule, verifier 1
   - R5: `zbrain upgrade` (and `key init`) seed a workspace in a TTY ceremony that shows the last 16 hex of the set digest.
     - The seed covers every terminated claim, plus every approved claim listed in the `supersedes` of a signed, approved successor. For the latter, the entry's `at` is the successor's signed `verified.at`.
     - Any `at` later than the seed time is clamped to the seed time.
-    - Re-seeding over an existing head is refused.
+    - A workspace whose head already verifies is skipped, so a second `upgrade` is a no-op. Re-seeding over a head that does not verify is refused.
     - Until a workspace is seeded, commits that terminate a claim refuse, and `doctor` names the workspace. A plain approve with no supersede is still allowed.
     - | acceptance: `cargo test -p zbrain --test termination_head -- seed_` | source: owner decision "seed via ceremony", verifier 5 and 7
   - R6: the head lifecycle.
-    - `workspace create` signs an empty head when the key is present, and refuses if a head for that name already exists.
+    - `workspace create` makes the directory first and signs an empty head last, when the key is present. A re-run that finds a verified empty head accepts it, and a non-empty head for that name is refused (NG8).
     - The head lives at `{key_dir}/heads/{runtime_hash}/{workspace}.yaml`, where `runtime_hash` is the sha256 of the realpath of `runtime_dir`, and it carries `signed_at`.
     - An interrupted write is resolved by the next lifecycle command, which holds the workspace lock, and only from the intent file in the key dir. A line that matches the intent is accepted. An intent with no matching set line is discarded. Readers fail closed while an intent is pending.
-    - `key init --recover` first verifies each old head (with the retired key) and its set digest, then re-signs it under the new key. If the old key is revoked, it re-seeds through a TTY review of the set.
+    - `key init --recover` first verifies each old head (with the retired key) and its set digest, then re-signs it under the new key.
     - | acceptance: `cargo test -p zbrain --test termination_lifecycle -- head_ intent_ rotate_` | source: owner decisions, second round; verifier 4, 8 and 9
   - R7: an ADR 0002 amendment, AGENTS.md, `trusted-memory-spec.md` and CHANGELOG each describe the termination head. | acceptance: `for f in docs/adr/0002-signed-approvals.md AGENTS.md trusted-memory-spec.md CHANGELOG.md; do rg -q 'termination head' $f || exit 1; done` | source: ADR 0002 Decision 3
   - R8: the full gate passes and bench p95 stays under 2s. | acceptance: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && make smoke && make bench` | source: `.monows/PROJECT.md`
@@ -78,6 +79,7 @@ lane: high-risk
   - NG4: syncing the head across several devices.
   - NG5: signing the transition body (A/C/D designs).
   - NG6: closing F2 on reads in a workspace that has not been seeded yet. That is the TOFU window, and `doctor` names it.
+  - NG8: re-creating a workspace whose head is non-empty, and heads signed by a revoked key (no CLI path marks a key revoked). Both fail closed, and recovery is manual.
   - NG7: phases 1–2 on an unreleased branch lock terminating commits in legacy workspaces until phase 3 (seed) lands. Combined attacks (claim, set and index edited together) are closed only from phase 2.
 
 ## Phases and Verification
@@ -118,12 +120,13 @@ lane: high-risk
     - T3 Record terminations in `commit_revoke_unlocked`, and in `commit_approve_unlocked` when it supersedes.
       - Write order is intent → set → head → canonical/journal.
       - A missing or loose key fails closed with no file change, and a duplicate `(id, digest)` changes nothing.
-      - Commits that terminate a claim refuse in an unseeded workspace; a plain approve is still allowed. `workspace create` signs an empty head when the key is present, and refuses if a head already exists (test `head_create_refuses_existing`).
-      - The next lifecycle command resolves a pending intent under the workspace lock: a matching line is accepted, and an intent with no line is discarded (tests `intent_*`).
-      - Existing fixtures that revoke or supersede must initialise the key before they create the workspace.
+      - Commits that terminate a claim refuse in an unseeded workspace; a plain approve is still allowed. `workspace create` signs an empty head when the key is present, makes the directory first and signs the head last, accepts a verified empty head on a re-run, and refuses a non-empty one (tests `head_create_*`).
+      - The next lifecycle command resolves a pending intent under the workspace lock: a matching line is accepted, and an intent with no line is discarded. Each entry of a multi-supersede runs its own intent → line → head cycle (tests `intent_*`, including `intent_multi_supersede_crash`).
+      - A re-run with a duplicate `(id, digest)` leaves the set and head unchanged and completes the canonical write (test `head_crash_after_head_rerun_completes`).
+      - Existing fixtures that terminate a claim in a workspace with no head must run `key init` before they create the workspace.
       - Update the help text for revoke.
       - Tests `lifecycle_*` and `head_*` cover CLI revoke, CLI approve of a successor, MCP apply and batch apply.
-      - Owner: engineer. Writes `lifecycle.rs`, `transition.rs`, `approval.rs`, `workspace.rs`, `cli.rs`, `termination.rs`, `tests/termination_lifecycle.rs`, and the fixture setup in `tests/asof_verification.rs`, `tests/conflict_scope.rs`, `tests/eval_suite.rs` and any other suite that `cargo test --workspace` shows revoking without a key, only.
+      - Owner: engineer. Writes `lifecycle.rs`, `transition.rs`, `approval.rs`, `workspace.rs`, `cli.rs`, `termination.rs`, `tests/termination_lifecycle.rs`, and the fixture setup in `tests/asof_verification.rs`, `tests/conflict_scope.rs`, `tests/eval_suite.rs`, `tests/signed_approvals.rs`, `tests/upgrade.rs` and any other suite that `cargo test --workspace` shows terminating in a workspace with no head, only.
       - Check: `cargo test -p zbrain --test termination_lifecycle`.
       - stop_if: `apply` cannot reach the key store without a grant format change.
   - wave 3 (after T3):
@@ -148,12 +151,12 @@ lane: high-risk
       - Each of these fails closed: a set digest that differs from the head, a missing head when a set exists, a bad signature, or a key that `key_allows_at(signed_at)` refuses.
       - The head counter stored in the index only detects a stale index; it is not the protection.
       - `doctor` names each case and exits `2`.
-      - `key init --recover` verifies each old head and its set digest before it re-signs. A head signed by a revoked key is re-seeded through a TTY review of the set.
+      - `key init --recover` verifies each old head (with the retired key) and its set digest before it re-signs (test `rotate_verifies_before_resign`). A head signed by a revoked key fails closed (NG8).
       - Combined-attack tests: `head_live_f2_set_and_index` (claim + set + index edited) and `head_live_f1_entry_and_index`, plus `head_live_symlinked_home`.
       - `doctor` prints a `claim revoke` command for each approved claim already in the set.
       - Owner: engineer. Writes `index_state.rs`, `index.rs`, `query.rs`, `trust.rs`, `view.rs`, `mcp/gateway.rs`, `cli.rs`, `signing.rs`, `termination.rs`, and `head_live_*` in `tests/termination_head.rs` plus `rotate_*` in `tests/termination_lifecycle.rs` only.
       - Check: `cargo test -p zbrain --test termination_head -- head_live_ && cargo test -p zbrain --test termination_lifecycle -- rotate_`.
-      - stop_if: `key init --recover` cannot re-sign without a new TTY step.
+      - stop_if: re-signing during recover needs to read a key other than the retired and new ones.
   - phase check: `cargo test --workspace`
 - phase_slug: `seed`
   status: planned
@@ -165,9 +168,9 @@ lane: high-risk
       - List every terminated claim, plus every approved claim listed in the `supersedes` of a signed, approved successor.
       - Clamp any `at` later than the seed time to the seed time. For claims taken from `supersedes`, use the successor's signed `verified.at`.
       - A TTY confirm shows the last 16 hex of the set digest, then the set is written and the first head is signed.
-      - Re-seeding over an existing head is refused.
+      - A workspace whose head already verifies is skipped (`second_upgrade_run_is_a_no_op` stays green); re-seeding over a head that does not verify is refused.
       - `doctor` names any workspace that is not seeded yet.
-      - Tests: `seed_basic`, `seed_clamps_future_at`, `seed_includes_signed_supersedes`, `seed_refuses_reseed`.
+      - Tests: `seed_basic`, `seed_clamps_future_at`, `seed_includes_signed_supersedes`, `seed_refuses_reseed_on_mismatch`, `seed_skips_verified_head`.
       - Owner: engineer. Writes `lifecycle.rs`, `cli.rs`, `signing.rs`, `termination.rs`, `tests/termination_head.rs` `seed_*`, `tests/upgrade.rs`, and the `key init` TTY drivers in `tests/signed_approvals.rs` and `tests/embed_readiness.rs` only.
       - Check: `cargo test -p zbrain --test termination_head -- seed_ && cargo test -p zbrain --test upgrade`.
       - stop_if: `upgrade` ordering conflicts with the v1→v2 resign batch.
@@ -178,7 +181,7 @@ lane: high-risk
   - surfaces: `docs/adr/0002-signed-approvals.md`, `AGENTS.md`, `trusted-memory-spec.md`, `CHANGELOG.md`, `docs/cli-contract.md`, and `scripts/smoke.sh` only if smoke needs to revoke | avoided: production code
   - escalate_when: the docs and `--help` disagree, or the full gate fails outside the new suites.
   - wave 1:
-    - T7 Write the docs: the ADR 0002 amendment (set, head, intent, seed, rotation, NG1–NG6 as accepted limits), the AGENTS.md gotcha line, the spec lifecycle section, and the CHANGELOG entry under Unreleased that flags the breaking revoke change (worker, writes the doc files above only). Check: `for f in docs/adr/0002-signed-approvals.md AGENTS.md trusted-memory-spec.md CHANGELOG.md; do rg -q 'termination head' $f || exit 1; done`. stop_if: a doc claims a behavior the code lacks.
+    - T7 Write the docs: the ADR 0002 amendment (set, head, intent, seed, rotation, NG1–NG8 as accepted limits), the AGENTS.md gotcha line, the spec lifecycle section, and the CHANGELOG entry under Unreleased that flags the breaking revoke change (worker, writes the doc files above only). Check: `for f in docs/adr/0002-signed-approvals.md AGENTS.md trusted-memory-spec.md CHANGELOG.md; do rg -q 'termination head' $f || exit 1; done`. stop_if: a doc claims a behavior the code lacks.
   - wave 2 (after T7):
     - T8 Run the full gate and the bench, then record the results in `## Validation` (engineer, writes `## Validation` in this plan and `docs/proofs/rust-bench-100k.json` only). Check: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && make smoke && make bench && git diff --check`. stop_if: bench p95 is above 2s.
   - phase check: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && make smoke && git diff --check`
