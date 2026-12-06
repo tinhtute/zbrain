@@ -216,6 +216,9 @@ lane: high-risk
   - refuse revoke on a bad signature: AGENTS.md keeps unsigned approved claims revocable.
   Precondition handed to the fix as its stop_if: no legitimate flow trusts a terminated id again at another digest. That is the plan's escalate_when.
 - 2026-12-06T06:50:50Z — revoke-tracer — start — fix wave (T4b: id-keyed termination + nits 4/5) on an engineer in the main checkout; base da76f1b
+- 2026-12-06T07:04:43Z — revoke-tracer/T4b — done — check: `cargo test -p zbrain --test termination_head` rc=0, 20 passed; `--test termination_lifecycle` rc=0, 17 passed. Red-first: with the src at dd0f07f and the new tests, f2_tampered_then_revoked_restore, f2_tampered_then_superseded_restore, f2_tampered_restore_with_forged_index and read_asof_uses_earliest_entry failed at their trust asserts (rc=101), and lifecycle_duplicate_id_other_digest_is_noop failed with the set changed. Surfaces: termination.rs (lookup and dedupe by id, O_NOFOLLOW, dir fsync), query.rs, trust.rs, lifecycle.rs (doc comment only), tests. Worker: engineer/opus t4b-idkey, commits 95b824c and 5392571. stop_if: not matched. Id-reuse audit: ids are random (claims.rs:210), write_draft refuses to overwrite a non-draft, approve takes drafts only, migrate and resign keep the id and only touch approved claims, and seed has no caller yet.
+- 2026-12-06T07:04:43Z — revoke-tracer/T4b — decision — accepted deviations: termination_round_trip no longer asserts digest narrowing; seed still dedupes by (id, digest), which is harmless because reads use the earliest entry per id. Open for later (existing behaviour, not this phase): an approved claim tampered without a recomputed digest cannot be revoked (verify_claim_digest at lifecycle.rs:208/745). It is untrusted while tampered, but the owner can revoke only after it is restored. Fold into T5 or T6 if cheap.
+- 2026-12-06T07:04:43Z — revoke-tracer — done — phase check rerun at 5392571: `cargo test --workspace --no-fail-fast` rc=0 (21 result lines, 625 passed, 0 failed); clippy -D warnings, fmt --check and git diff --check rc=0 (lead). Next: a fresh independent verifier on c8fcace..5392571.
 
 ## Validation
 
@@ -224,4 +227,4 @@ lane: high-risk
 - lifecycle_status: in-progress
 - blockers: none
 - open_items: none
-- exact_next_action: land T4b (id-keyed termination), re-run the phase check un-piped, then a fresh independent verifier, then the gate
+- exact_next_action: a fresh independent verifier on c8fcace..5392571, then the revoke-tracer gate
