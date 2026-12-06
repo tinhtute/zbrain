@@ -412,6 +412,8 @@ impl Location {
                             .map_err(|err| {
                                 invalid(format!("set mode on {}: {err}", dir.display()))
                             })?;
+                        // Make the new directory entry durable in its parent.
+                        sync_dir(dir.parent().unwrap_or(dir))?;
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
                     Err(err) => {

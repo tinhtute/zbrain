@@ -1087,3 +1087,29 @@ fn shell_words(command: &str) -> Vec<String> {
     }
     words
 }
+
+#[test]
+fn doctor_next_action_names_head_findings_on_a_fresh_index() {
+    let (fx, approved) = revoked_fixture("doctor-next-action");
+    let mut cli = Cli::new(&fx, t(5, 9));
+    cli.run(&["reindex", "--workspace", WS]).unwrap();
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!((code, findings.as_str()), (0, ""));
+    write_intent(
+        &fx,
+        &entry_line(B, &approved.verified_digest, "revoked", &rfc3339(t(5, 9))),
+    );
+    let mut cli = Cli::new(&fx, t(5, 9));
+    let code = match cli.run(&["doctor", "--workspace", WS]) {
+        Ok(_) => 0,
+        Err(err) => err.exit_code(),
+    };
+    let out = String::from_utf8(cli.out.0.borrow().clone()).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(parsed["findings"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(
+        parsed["next_action"], "review termination head findings",
+        "{out}"
+    );
+}
