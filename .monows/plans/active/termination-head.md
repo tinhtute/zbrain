@@ -55,9 +55,9 @@ lane: high-risk
     - Write order is intent → set → head → canonical/journal.
     - A missing or loose key fails closed with no file change.
     - Each terminated claim gets its own intent → line → head cycle, including each entry of a multi-supersede.
-    - A re-run with a duplicate `(id, digest)` leaves the set and head unchanged and still completes the canonical write.
+    - A re-run with a duplicate id leaves the set and head unchanged and still completes the canonical write.
     - | acceptance: `cargo test -p zbrain --test termination_lifecycle` | source: owner decision "revoke requires the key", verifier 2–3
-  - R4: `reindex` and every read path check the set against the live head and reject an `approved` claim whose `(id, digest)` is in the set. The read paths are `ask`, `--as-of`, `status`, the viewer, MCP, each `--include` workspace, and support/conflict closure. A set or head that does not match fails closed, and `doctor` names it. The set file is a trust input: editing, creating or deleting it makes `ask` fail closed. | acceptance: `cargo test -p zbrain --test termination_head -- reindex_ read_ trust_input_ head_live_` | source: AGENTS.md trust-input rule, verifier 1
+  - R4: `reindex` and every read path check the set against the live head and reject an `approved` claim whose id is in the set (any digest; the entry's digest is informational). The read paths are `ask`, `--as-of`, `status`, the viewer, MCP, each `--include` workspace, and support/conflict closure. A set or head that does not match fails closed, and `doctor` names it. The set file is a trust input: editing, creating or deleting it makes `ask` fail closed. | acceptance: `cargo test -p zbrain --test termination_head -- reindex_ read_ trust_input_ head_live_` | source: AGENTS.md trust-input rule, verifier 1
   - R5: `zbrain upgrade` (and `key init`) seed a workspace in a TTY ceremony that shows the last 16 hex of the set digest.
     - The seed covers every terminated claim, plus every approved claim listed in the `supersedes` of a signed, approved successor. For the latter, the entry's `at` is the successor's signed `verified.at`.
     - Any `at` later than the seed time is clamped to the seed time.
@@ -80,7 +80,7 @@ lane: high-risk
   - NG5: signing the transition body (A/C/D designs).
   - NG6: closing F2 on reads in a workspace that has not been seeded yet. That is the TOFU window, and `doctor` names it.
   - NG8: re-creating a workspace whose head is non-empty, and heads signed by a revoked key (no CLI path marks a key revoked). Both fail closed, and recovery is manual.
-  - NG7: phases 1–2 on an unreleased branch lock terminating commits in legacy workspaces until phase 3 (seed) lands. Combined attacks (claim, set and index edited together) are closed only from phase 2.
+  - NG7: phases 1–2 on an unreleased branch lock terminating commits in legacy workspaces until phase 3 (seed) lands. Combined attacks are closed only from phase 2: claim, set and index edited together, and, on paths that skip the index (status, the viewer, MCP read), a restored claim with the set emptied or deleted.
 
 ## Phases and Verification
 - approach: add a new module `crates/zbrain/src/termination.rs` that owns three files.
@@ -119,10 +119,10 @@ lane: high-risk
   - wave 2 (after T2):
     - T3 Record terminations in `commit_revoke_unlocked`, and in `commit_approve_unlocked` when it supersedes.
       - Write order is intent → set → head → canonical/journal.
-      - A missing or loose key fails closed with no file change, and a duplicate `(id, digest)` changes nothing.
+      - A missing or loose key fails closed with no file change, and a duplicate id changes nothing.
       - Commits that terminate a claim refuse in an unseeded workspace; a plain approve is still allowed. `workspace create` signs an empty head when the key is present, makes the directory first and signs the head last, accepts a verified empty head on a re-run, and refuses a non-empty one (tests `head_create_*`).
       - The next lifecycle command resolves a pending intent under the workspace lock: a matching line is accepted, and an intent with no line is discarded. Each entry of a multi-supersede runs its own intent → line → head cycle (tests `intent_*`, including `intent_multi_supersede_crash`).
-      - A re-run with a duplicate `(id, digest)` leaves the set and head unchanged and completes the canonical write (test `head_crash_after_head_rerun_completes`).
+      - A re-run with a duplicate id leaves the set and head unchanged and completes the canonical write (test `head_crash_after_head_rerun_completes`).
       - Existing fixtures that terminate a claim in a workspace with no head must run `key init` before they create the workspace.
       - Update the help text for revoke.
       - Tests `lifecycle_*` and `head_*` cover CLI revoke, CLI approve of a successor, MCP apply and batch apply.
@@ -132,7 +132,7 @@ lane: high-risk
   - wave 3 (after T3):
     - T4 Make `reindex` and every read path check the set.
       - `reindex` verifies the set against the live head and rejects without rewriting canonical files.
-      - An `approved` claim whose `(id, digest)` is in the set is rejected in `reindex`, `trusted_claim_at`, `verify_historical_claim` and `trust.rs` closure.
+      - An `approved` claim whose id is in the set is rejected in `reindex`, `trusted_claim_at`, `verify_historical_claim` and `trust.rs` closure.
       - `--as-of` reads the termination time from the set entry; with no entry it returns `gap`.
       - Phase 1 trusts the set without checking it against the head on reads. Combined attacks are closed in phase 2 (NG7).
       - Register `lifecycle/terminations.jsonl` as a trust input (manifest kind, `index_state.rs` validator arm, `is_trust_input_path`).
@@ -207,6 +207,15 @@ lane: high-risk
   3. TrustValidator::from_store reads the set without a head or manifest binding (status, viewer, MCP read_trusted). T5 adds the live-head check there.
   INDEX_SCHEMA_VERSION stays 5 until T5.
 - 2026-12-06T06:36:26Z — revoke-tracer — done — phase check: `cargo test --workspace --no-fail-fast` at 25a06e2, all binaries ok (lib 460, termination_head 16, termination_lifecycle 16), no FAILED; clippy -D warnings, fmt --check and git diff --check clean (lead re-ran them); make smoke OK (worker). Next: independent verifier, then the gate.
+- 2026-12-06T06:50:50Z — revoke-tracer — decision — independent verifier (opus, v-revoke-tracer) on c8fcace..25a06e2: REQUEST_CHANGES. Blocker:
+  - The digest that revoke and supersede record is the file's unauthenticated verified.digest (lifecycle.rs:745/755, :208/251).
+  - Attack: tamper the claim and recompute its digest, owner revokes, attacker restores the signed bytes. Probes gave ask ready and read_trusted approved.
+  - Other findings: (2) on paths that skip the index, a restored claim plus an emptied set revives it (T5; NG7 reworded to cover it); nits: lifecycle dir fsync (4), set open without O_NOFOLLOW (5).
+- 2026-12-06T06:50:50Z — revoke-tracer — decision — a set entry terminates its claim id at every digest; the stored digest becomes informational. Append dedupes by id; with more than one entry for an id, as-of uses the earliest at. Entry and head formats are unchanged. Plan text updated (R4, T3, T4, NG7). Rejected alternatives:
+  - record the signature-verified digest: unsigned or tampered claims have none;
+  - refuse revoke on a bad signature: AGENTS.md keeps unsigned approved claims revocable.
+  Precondition handed to the fix as its stop_if: no legitimate flow trusts a terminated id again at another digest. That is the plan's escalate_when.
+- 2026-12-06T06:50:50Z — revoke-tracer — start — fix wave (T4b: id-keyed termination + nits 4/5) on an engineer in the main checkout; base da76f1b
 
 ## Validation
 
@@ -215,4 +224,4 @@ lane: high-risk
 - lifecycle_status: in-progress
 - blockers: none
 - open_items: none
-- exact_next_action: run the independent verifier on c8fcace..25a06e2, then `zhrn plan gate revoke-tracer --verdict <v> --mode full --judge independent --judge-model <id> --plan termination-head`
+- exact_next_action: land T4b (id-keyed termination), re-run the phase check un-piped, then a fresh independent verifier, then the gate
