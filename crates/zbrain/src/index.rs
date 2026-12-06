@@ -321,6 +321,17 @@ impl IndexStore {
         &self,
         workspace: &str,
     ) -> Result<TrustInputManifest, IndexError> {
+        self.check_fresh_unlocked_verified(workspace)
+            .map(|(manifest, _)| manifest)
+    }
+
+    /// Like `check_fresh_unlocked_output`, also returning the termination
+    /// set verified against its live signed head (`None` only for a legacy
+    /// workspace with no key store, head or set).
+    pub(crate) fn check_fresh_unlocked_verified(
+        &self,
+        workspace: &str,
+    ) -> Result<(TrustInputManifest, Option<crate::termination::VerifiedSet>), IndexError> {
         validated_index_paths(&self.paths, workspace)?;
         transition::check_pending_transition_unlocked(&self.paths, workspace)?;
         let workspace_root = validate_workspace(&self.paths, workspace)?;
@@ -444,6 +455,29 @@ impl IndexStore {
             return msg(format!(
                 "workspace {workspace:?} index is stale; termination set {:?} changed after index; run zbrain reindex",
                 crate::termination::SET_RELATIVE_PATH
+            ));
+        }
+        // Every trusted read checks the set against the live owner-signed
+        // head, so a set, claim and index edited together still fail closed.
+        // The index is fresh only while the set it recorded is the one the
+        // live head signs (no set recorded is the empty set).
+        let live = live_termination_set(&self.paths, workspace, &workspace_root)
+            .map_err(IndexError::Message)?;
+        let recorded_set_digest = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.path == crate::termination::SET_RELATIVE_PATH)
+            .map(|entry| entry.sha256.clone());
+        let head_matches = match &live {
+            None => recorded_set_digest.is_none(),
+            Some(set) => {
+                recorded_set_digest.unwrap_or_else(|| crate::termination::sha256_hex(b""))
+                    == set.head().set_digest
+            }
+        };
+        if !head_matches {
+            return msg(format!(
+                "workspace {workspace:?} index is stale; termination head changed after index; run zbrain reindex"
             ));
         }
         let recorded_mtimes = read_trust_input_mtimes(&conn).map_err(|err| {
@@ -581,32 +615,16 @@ impl IndexStore {
                 return Err(stale_input_error(workspace, &workspace_root, &input_path));
             }
         }
-        Ok(manifest)
+        Ok((manifest, live))
     }
 
-    /// The termination set must match its signed head before its content
-    /// can steer trust. No set and no head is an empty set (an unseeded
-    /// workspace); a set without a verifiable head, a mismatch, a bad
-    /// signature or a pending intent fails the rebuild.
+    /// The termination set must match its live signed head before its
+    /// content can steer trust (see `live_termination_set`).
     fn verify_termination_set(&self, workspace: &str) -> Result<(), IndexError> {
         let root = validate_workspace(&self.paths, workspace)?;
-        let set_present = std::fs::symlink_metadata(crate::termination::set_path(&root)).is_ok();
-        let keys = match crate::signing::KeyStore::open(&self.paths) {
-            Ok(keys) => keys,
-            Err(_) if !set_present => return Ok(()),
-            Err(err) => {
-                return msg(format!(
-                    "workspace {workspace:?} termination set cannot be verified: {err}"
-                ))
-            }
-        };
-        match crate::termination::verify(&keys, &self.paths.runtime_dir, workspace, &root) {
-            Ok(_) => Ok(()),
-            Err(crate::termination::TerminationError::NoHead) if !set_present => Ok(()),
-            Err(err) => msg(format!(
-                "workspace {workspace:?} termination set is not trusted: {err}"
-            )),
-        }
+        live_termination_set(&self.paths, workspace, &root)
+            .map(|_| ())
+            .map_err(IndexError::Message)
     }
 
     pub fn rebuild(&self, workspace: &str) -> Result<IndexSummary, IndexError> {
@@ -1444,6 +1462,45 @@ pub(crate) fn is_trust_directory_path(path: &str) -> bool {
             && parts[0] == "evidence"
             && parts[1] == "sources"
             && !parts[2].is_empty())
+}
+
+/// The workspace termination set verified against its live owner-signed
+/// head. `None` only for a legacy workspace (NG6): no usable key store or
+/// no head, and no set and no pending intent. A set without a verifiable
+/// head, a head the key store cannot check, a digest or count mismatch
+/// (including no set while the head counts entries), a bad signature, a key
+/// that may not sign at `signed_at`, or a pending intent is an error.
+pub(crate) fn live_termination_set(
+    paths: &Paths,
+    workspace: &str,
+    workspace_root: &Path,
+) -> Result<Option<crate::termination::VerifiedSet>, String> {
+    let set_present =
+        std::fs::symlink_metadata(crate::termination::set_path(workspace_root)).is_ok();
+    let keys = match crate::signing::KeyStore::open(paths) {
+        Ok(keys) => keys,
+        Err(err) => {
+            let head_or_intent_present = [
+                crate::termination::head_path(&paths.key_dir, &paths.runtime_dir, workspace),
+                crate::termination::intent_path(&paths.key_dir, &paths.runtime_dir, workspace),
+            ]
+            .into_iter()
+            .any(|path| path.map_or(true, |path| std::fs::symlink_metadata(path).is_ok()));
+            if !set_present && !head_or_intent_present {
+                return Ok(None);
+            }
+            return Err(format!(
+                "workspace {workspace:?} termination set cannot be verified: {err}"
+            ));
+        }
+    };
+    match crate::termination::verify(&keys, &paths.runtime_dir, workspace, workspace_root) {
+        Ok(set) => Ok(Some(set)),
+        Err(crate::termination::TerminationError::NoHead) if !set_present => Ok(None),
+        Err(err) => Err(format!(
+            "workspace {workspace:?} termination set is not trusted: {err}"
+        )),
+    }
 }
 
 pub(crate) fn is_trust_input_path(path: &str) -> bool {

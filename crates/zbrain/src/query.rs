@@ -237,10 +237,10 @@ fn trusted_query_unrecorded(
         HashMap::with_capacity(workspaces.len());
     let mut terminations: HashMap<String, Terminations> = HashMap::with_capacity(workspaces.len());
     for workspace in &workspaces {
-        let manifest = idx.check_fresh_unlocked_output(workspace)?;
+        let (manifest, live_set) = idx.check_fresh_unlocked_verified(workspace)?;
         terminations.insert(
             workspace.clone(),
-            load_terminations(paths, workspace, &manifest)?,
+            load_terminations(workspace, live_set.as_ref())?,
         );
         manifests.insert(workspace.clone(), manifest);
         response.index.push(QueryIndexMetadata {
@@ -997,6 +997,16 @@ fn trusted_claim_at(
         return Ok(None);
     }
     let in_set = terminations.contains_key(&canonical.id);
+    if in_set && canonical.status == crate::claims::CLAIM_STATUS_APPROVED {
+        // The signed set terminates this id, yet the canonical file says
+        // approved: an interrupted revoke/supersede or a restored file. It
+        // must neither be served nor be silently dropped (as a conflict
+        // target it would unblock its declarer), so fail closed.
+        return Err(IndexError::Message(format!(
+            "workspace {workspace:?} claim {:?} is approved but terminated in the termination set; re-run the interrupted revoke or supersede, then zbrain reindex",
+            canonical.id
+        )));
+    }
     match temporal.as_of {
         None if in_set => return Ok(None),
         None => {}
@@ -1015,52 +1025,21 @@ fn trusted_claim_at(
 }
 
 /// Termination time of each terminated claim id in one workspace (the
-/// earliest entry's `at`), from the set content the published index manifest
-/// recorded. Membership is by id: the entry's digest does not narrow it.
+/// earliest entry's `at`), from the set verified against the live signed
+/// head. Membership is by id: the entry's digest does not narrow it.
 type Terminations = HashMap<String, DateTime<Utc>>;
 
-/// Reads the workspace termination set and binds it to the index manifest:
-/// the bytes must be exactly the ones `reindex` verified against the signed
-/// head, and a set the manifest does not record must not exist. Anything
-/// else is a stale index. Checking the live head on reads is out of scope
-/// here; the manifest digest is the phase-1 anchor.
+/// The terminations of the set `check_fresh_unlocked_verified` verified
+/// against the live head and bound to the index manifest. `None` is a
+/// legacy workspace with no head and no set: nothing is terminated.
 fn load_terminations(
-    paths: &Paths,
     workspace: &str,
-    manifest: &TrustInputManifest,
+    live_set: Option<&crate::termination::VerifiedSet>,
 ) -> Result<Terminations, IndexError> {
-    let root = validate_workspace(paths, workspace)?;
-    let stale = || {
-        IndexError::Message(format!(
-            "workspace {workspace:?} index is stale; termination set {:?} changed after index; run zbrain reindex",
-            crate::termination::SET_RELATIVE_PATH
-        ))
+    let Some(set) = live_set else {
+        return Ok(Terminations::new());
     };
-    let bytes = crate::termination::read_set_file(&root).map_err(|err| {
-        IndexError::Message(format!(
-            "workspace {workspace:?} termination set cannot be read: {err}"
-        ))
-    })?;
-    let recorded = manifest
-        .entries
-        .iter()
-        .find(|entry| entry.path == crate::termination::SET_RELATIVE_PATH);
-    let bytes = match (bytes, recorded) {
-        (None, None) => return Ok(Terminations::new()),
-        (Some(bytes), Some(entry))
-            if entry.byte_length == bytes.len() as i64
-                && entry.sha256 == crate::termination::sha256_hex(&bytes) =>
-        {
-            bytes
-        }
-        _ => return Err(stale()),
-    };
-    let entries = crate::termination::parse_set(&bytes, workspace).map_err(|err| {
-        IndexError::Message(format!(
-            "workspace {workspace:?} termination set is invalid: {err}"
-        ))
-    })?;
-    crate::termination::earliest_by_id(&entries).map_err(|err| {
+    crate::termination::earliest_by_id(set.entries()).map_err(|err| {
         IndexError::Message(format!(
             "workspace {workspace:?} termination set is invalid: {err}"
         ))
@@ -1462,27 +1441,9 @@ fn match_temporal_claim(canonical: &Claim, filter: &TemporalFilter) -> bool {
         if claim_stale_at(canonical, as_of) {
             return false;
         }
-        if canonical.status == crate::claims::CLAIM_STATUS_SUPERSEDED
-            || canonical.status == crate::claims::CLAIM_STATUS_REVOKED
-        {
-            // Only the terminal transition ends the active window. A claim
-            // born by supersession also carries a "supersede" transition for
-            // its own approval, which must not count as its end.
-            let Some(end) = canonical.transitions.last() else {
-                return false;
-            };
-            if end.kind != crate::claims::CLAIM_TRANSITION_SUPERSEDE
-                && end.kind != crate::claims::CLAIM_TRANSITION_REVOKE
-            {
-                return false;
-            }
-            let Ok(end_time) = parse_rfc3339(&end.at) else {
-                return false;
-            };
-            if end_time <= as_of {
-                return false;
-            }
-        }
+        // A terminated claim's window ends at its signed termination set
+        // entry's `at` alone (`verify_claim_trust_at`); the canonical
+        // transition time is not a clock.
     }
 
     if let Some(after) = filter.after {

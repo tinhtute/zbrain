@@ -973,8 +973,8 @@ fn f2_tampered_restore_with_forged_index() {
 /// The live head's (counter, set_digest), read from the key dir as an
 /// attacker without the private key could.
 fn live_head_fields(paths: &Paths, workspace: &str) -> (i64, String) {
-    let head = zbrain::termination::head_path(&paths.key_dir, &paths.runtime_dir, workspace)
-        .unwrap();
+    let head =
+        zbrain::termination::head_path(&paths.key_dir, &paths.runtime_dir, workspace).unwrap();
     let text = std::fs::read_to_string(head).unwrap();
     let field = |name: &str| {
         text.lines()
@@ -1128,7 +1128,10 @@ fn head_live_f1_entry_and_index() {
         !ready_with(&outcome, OLD_ID),
         "SECURITY F1 entry+index: terminated claim served as-of now: {outcome:?}"
     );
-    assert!(outcome.is_err(), "edited set did not fail closed: {outcome:?}");
+    assert!(
+        outcome.is_err(),
+        "edited set did not fail closed: {outcome:?}"
+    );
 }
 
 #[test]
@@ -1313,7 +1316,10 @@ fn head_live_revoked_key_head() {
         "read_trusted served a claim under a refused head: {read:?}"
     );
     let rebuilt = rebuild_in(&fx.paths, "research");
-    assert!(rebuilt.is_err(), "reindex accepted a refused head: {rebuilt:?}");
+    assert!(
+        rebuilt.is_err(),
+        "reindex accepted a refused head: {rebuilt:?}"
+    );
 }
 
 #[test]

@@ -91,15 +91,12 @@ impl TrustValidator {
     ) -> Result<Self, ClaimError> {
         let root = crate::boundary::validate_workspace(&store.paths, workspace)?;
         let mut validator = Self::new(Vec::new())?;
-        validator.terminated = crate::termination::read_set(&root, workspace)
-            .map_err(|err| {
-                crate::claims::message(format!(
-                    "workspace {workspace:?} termination set cannot be read: {err}"
-                ))
-            })?
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect();
+        // The set must verify against the live owner-signed head; a legacy
+        // workspace with no key store, head or set terminates nothing.
+        validator.terminated = crate::index::live_termination_set(&store.paths, workspace, &root)
+            .map_err(crate::claims::message)?
+            .map(|set| set.entries().iter().map(|entry| entry.id.clone()).collect())
+            .unwrap_or_default();
         let store = store.paths.clone();
         let workspace = workspace.to_string();
         validator.load = Some(Box::new(move |id: &str| {
@@ -147,7 +144,10 @@ impl TrustValidator {
             return Err(TrustValidationError {
                 root_id: root.id.clone(),
                 path: vec![root.id.clone()],
-                reason: format!("claim {} is terminated in the termination set", root.id),
+                reason: format!(
+                    "claim {} is terminated in the termination set; re-run the interrupted revoke or supersede, then zbrain reindex",
+                    root.id
+                ),
             });
         }
         self.active_roots.insert(root.id.clone(), true);
