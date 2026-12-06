@@ -18,6 +18,7 @@ p: trust-input 2 integration	cargo test -p zbrain --test termination_head head_l
 p: revoke-tracer 3 unit,integration	cargo test --workspace
 p: trust-input 3 integration	cargo test --workspace
 p: seed 2 integration	cargo test --workspace
+v: revoke-tracer 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 970fc46d2b832393f64c55ed476bf4e3816de47a 0e1f1dd2558b
 ---
 ---
 status: active
@@ -104,7 +105,7 @@ lane: high-risk
   - MCP: `memory_ask` (`as_of`) and `claim_lifecycle apply`.
   - New seam, confirmed by the owner on 2026-12-06: the `termination.rs` API and the three file formats above.
 - phase_slug: `revoke-tracer`
-  status: in-progress
+  status: done
   - goal: R1, R2, R3, R4 (reindex and set membership) | depends_on: none
   - surfaces: `termination.rs` (new), `signing.rs`, `lifecycle.rs`, `transition.rs`, `approval.rs`, `workspace.rs`, `cli.rs`, `index.rs`, `manifest.rs`, `index_state.rs`, `query.rs`, `trust.rs`, `mcp/gateway.rs` (as_of only), `tests/termination_head.rs` and `tests/termination_lifecycle.rs` (both new) | avoided: `view.rs`, the upgrade ceremony, docs
   - escalate_when: rejecting by `(id, digest)` would also reject a legitimate claim, or F1 cannot be closed without changing the OKF claim format.
@@ -219,12 +220,24 @@ lane: high-risk
 - 2026-12-06T07:04:43Z — revoke-tracer/T4b — done — check: `cargo test -p zbrain --test termination_head` rc=0, 20 passed; `--test termination_lifecycle` rc=0, 17 passed. Red-first: with the src at dd0f07f and the new tests, f2_tampered_then_revoked_restore, f2_tampered_then_superseded_restore, f2_tampered_restore_with_forged_index and read_asof_uses_earliest_entry failed at their trust asserts (rc=101), and lifecycle_duplicate_id_other_digest_is_noop failed with the set changed. Surfaces: termination.rs (lookup and dedupe by id, O_NOFOLLOW, dir fsync), query.rs, trust.rs, lifecycle.rs (doc comment only), tests. Worker: engineer/opus t4b-idkey, commits 95b824c and 5392571. stop_if: not matched. Id-reuse audit: ids are random (claims.rs:210), write_draft refuses to overwrite a non-draft, approve takes drafts only, migrate and resign keep the id and only touch approved claims, and seed has no caller yet.
 - 2026-12-06T07:04:43Z — revoke-tracer/T4b — decision — accepted deviations: termination_round_trip no longer asserts digest narrowing; seed still dedupes by (id, digest), which is harmless because reads use the earliest entry per id. Open for later (existing behaviour, not this phase): an approved claim tampered without a recomputed digest cannot be revoked (verify_claim_digest at lifecycle.rs:208/745). It is untrusted while tampered, but the owner can revoke only after it is restored. Fold into T5 or T6 if cheap.
 - 2026-12-06T07:04:43Z — revoke-tracer — done — phase check rerun at 5392571: `cargo test --workspace --no-fail-fast` rc=0 (21 result lines, 625 passed, 0 failed); clippy -D warnings, fmt --check and git diff --check rc=0 (lead). Next: a fresh independent verifier on c8fcace..5392571.
+- 2026-12-06T07:19:35Z — revoke-tracer — decision — fresh independent verifier (opus, v2-revoke-tracer) on c8fcace..5392571: APPROVE_WITH_REQUESTS, no blocker.
+  - Its own runs: termination_head rc=0 (20), termination_lifecycle rc=0 (17); workspace suites all ok.
+  - The lib flaked once on signing::tests::revoked_key_rejects_every_claim_it_signed, a pre-existing test-helper bug (signing.rs:1104 writes key_id unquoted; blame f23f02c). It passed on rerun (461).
+  - 11 probes held: tamper/restore, --include, closure, injected line, loose key, as-of boundaries, conflicts, crash re-run.
+  - Requests, all nits routed to later phases:
+    - N1 → T5: write_key_file and remove_intent do not fsync the head dir; fail closed, manual repair.
+    - N2 → T5 doctor: a draft approved with an id already in the set is never trusted; doctor should name it.
+    - N3 → T5/T7: reindex message between a crash and its re-run should hint to re-run the command.
+    - N4 → T5: a forged index plus a restored conflict target drops the block (NG7 class).
+    - N5 → T6: revoke help says "zbrain upgrade", but upgrade does not seed until T6; do not release before T6.
+    - S1: fix the flaky key_id test helper separately.
+- 2026-12-06T07:19:45Z — revoke-tracer — done — gate: `zhrn plan gate revoke-tracer --verdict APPROVE_WITH_REQUESTS --mode full --judge independent --judge-model claude-opus-5-5` rc=0; v: line recorded at 970fc46. Next: trust-input.
 
 ## Validation
 
 ## Current State and Next Action
-- active_phase: revoke-tracer
-- lifecycle_status: in-progress
+- active_phase: trust-input
+- lifecycle_status: planned
 - blockers: none
-- open_items: none
-- exact_next_action: a fresh independent verifier on c8fcace..5392571, then the revoke-tracer gate
+- open_items: N1-N4 for trust-input (T5), N5 for seed (T6), the S1 flaky test helper, and the unrevocable tamper-without-recompute claim (see Log)
+- exact_next_action: start phase trust-input (T5), folding in N1-N4 from the revoke-tracer verifier
