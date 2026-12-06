@@ -1228,6 +1228,33 @@ fn mcp_read_serves_old(paths: &Paths) -> bool {
         })
 }
 
+/// MCP memory_status for research: the tool output's JSON.
+fn mcp_status(paths: &Paths) -> serde_json::Value {
+    let requests = format!(
+        "{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"zbrain-termination-head","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_status","arguments":{"workspace":"research"}}}),
+    );
+    let registry = ZbrainRegistry::new(paths.clone(), Box::new(FixedClock::new(Utc::now())));
+    let mut server = Server::new(
+        registry,
+        McpOptions {
+            version: "termination-head".to_string(),
+            ..Default::default()
+        },
+    );
+    let mut transport = MemoryTransport::with_requests(requests.into_bytes());
+    server.run(&mut transport).unwrap();
+    let frames = String::from_utf8(transport.into_writer()).unwrap();
+    let line = frames.lines().nth(1).unwrap_or_default().to_string();
+    let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("memory_status returned no text: {line}"));
+    serde_json::from_str(text).unwrap()
+}
+
 #[test]
 fn head_live_viewer_and_mcp_read() {
     for (name, delete) in [("live-reads-emptied", false), ("live-reads-deleted", true)] {
@@ -1244,6 +1271,8 @@ fn head_live_viewer_and_mcp_read() {
         IndexStore::new(fx.paths.clone())
             .check_fresh("research")
             .expect("control: fresh after the revoke");
+        let clean = mcp_status(&fx.paths);
+        assert_ne!(clean["rebuild_state"], "rejected", "control: {clean}");
         tamper_resurrect(&fx.paths);
         if delete {
             std::fs::remove_file(set_file(&fx.paths, "research")).unwrap();
@@ -1263,6 +1292,11 @@ fn head_live_viewer_and_mcp_read() {
         // status / memory_status: the forged index is not reported fresh.
         let fresh = IndexStore::new(fx.paths.clone()).check_fresh("research");
         assert!(fresh.is_err(), "SECURITY {name}: check_fresh passed");
+        let status = mcp_status(&fx.paths);
+        assert_eq!(
+            status["rebuild_state"], "rejected",
+            "SECURITY {name}: memory_status reported the forged index: {status}"
+        );
     }
 }
 

@@ -145,7 +145,7 @@ impl TrustValidator {
                 root_id: root.id.clone(),
                 path: vec![root.id.clone()],
                 reason: format!(
-                    "claim {} is terminated in the termination set; re-run the interrupted revoke or supersede, then zbrain reindex",
+                    "claim {} is terminated in the termination set; re-run the interrupted claim revoke, or claim approve of its successor, then zbrain reindex",
                     root.id
                 ),
             });

@@ -1003,7 +1003,7 @@ fn trusted_claim_at(
         // must neither be served nor be silently dropped (as a conflict
         // target it would unblock its declarer), so fail closed.
         return Err(IndexError::Message(format!(
-            "workspace {workspace:?} claim {:?} is approved but terminated in the termination set; re-run the interrupted revoke or supersede, then zbrain reindex",
+            "workspace {workspace:?} claim {:?} is approved but terminated in the termination set; re-run the interrupted claim revoke, or claim approve of its successor, then zbrain reindex",
             canonical.id
         )));
     }

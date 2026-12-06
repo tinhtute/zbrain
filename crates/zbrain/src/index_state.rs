@@ -9,7 +9,11 @@ use crate::index::IndexError;
 use crate::manifest::{trust_input_manifest_digest, TrustInput, TrustInputManifest};
 
 /// 4: the subject registry joined the trust-input manifest (kind `registry`).
-pub const INDEX_SCHEMA_VERSION: i64 = 5;
+/// 6: the index records the termination head it was built against.
+pub const INDEX_SCHEMA_VERSION: i64 = 6;
+
+/// `head_counter` stored for a legacy workspace that has no termination head.
+const NO_TERMINATION_HEAD: i64 = -1;
 pub const INDEX_STATE_SINGLETON: i64 = 1;
 
 pub const REBUILD_STATUS_CLEAN: &str = "clean";
@@ -60,6 +64,55 @@ pub fn write_index_state(
     )
     .map_err(|err| IndexError::Message(format!("write rebuild state: {err}")))?;
     Ok(())
+}
+
+/// Records the termination head (counter, set digest) the rebuild verified,
+/// or `None` for a legacy workspace without one, in the caller's
+/// transaction. It only lets readers detect a stale index; the live head
+/// check is the protection.
+pub(crate) fn write_termination_state(
+    tx: &rusqlite::Transaction<'_>,
+    head: Option<(u64, &str)>,
+) -> Result<(), IndexError> {
+    let (counter, digest) = match head {
+        Some((counter, digest)) => (
+            i64::try_from(counter).map_err(|_| {
+                IndexError::Message(format!("termination head counter {counter} is too large"))
+            })?,
+            digest,
+        ),
+        None => (NO_TERMINATION_HEAD, ""),
+    };
+    tx.execute("delete from termination_state", [])
+        .map_err(|err| IndexError::Message(format!("clear termination state: {err}")))?;
+    tx.execute(
+        "insert into termination_state(id, head_counter, set_digest) values (?, ?, ?)",
+        rusqlite::params![INDEX_STATE_SINGLETON, counter, digest],
+    )
+    .map_err(|err| IndexError::Message(format!("write termination state: {err}")))?;
+    Ok(())
+}
+
+/// The termination head recorded by `write_termination_state`.
+pub(crate) fn read_termination_state(
+    conn: &Connection,
+) -> Result<Option<(u64, String)>, IndexError> {
+    let (counter, digest): (i64, String) = conn
+        .query_row(
+            "select head_counter, set_digest from termination_state where id = ?",
+            [INDEX_STATE_SINGLETON],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|err| IndexError::Message(format!("read termination state: {err}")))?;
+    if counter == NO_TERMINATION_HEAD && digest.is_empty() {
+        return Ok(None);
+    }
+    match u64::try_from(counter) {
+        Ok(counter) if is_sha256_digest(&digest) => Ok(Some((counter, digest))),
+        _ => Err(IndexError::Message(
+            "termination state is malformed".to_string(),
+        )),
+    }
 }
 
 /// ReadIndexState reads and validates one published index generation.
@@ -137,6 +190,16 @@ fn validate_index_state_schema(conn: &Connection) -> Result<(), IndexError> {
         ],
     )
     .map_err(|err| IndexError::Message(format!("validate rebuild_state schema: {err}")))?;
+    require_index_state_columns(
+        conn,
+        "termination_state",
+        &[
+            ("id", "integer"),
+            ("head_counter", "integer"),
+            ("set_digest", "text"),
+        ],
+    )
+    .map_err(|err| IndexError::Message(format!("validate termination_state schema: {err}")))?;
     Ok(())
 }
 
@@ -778,6 +841,35 @@ mod tests {
         };
         assert!(validate_trust_input_manifest(&bad_manifest).is_err());
         let _ = fixed_index_rfc3339();
+    }
+
+    #[test]
+    fn termination_state_round_trip_and_schema_5_rejected() {
+        let mut conn = new_index_state_test_db();
+        assert!(
+            read_termination_state(&conn).is_err(),
+            "no row is not a state"
+        );
+        let digest = "a".repeat(64);
+        let tx = conn.transaction().unwrap();
+        write_termination_state(&tx, Some((3, &digest))).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(read_termination_state(&conn).unwrap(), Some((3, digest)));
+        let tx = conn.transaction().unwrap();
+        write_termination_state(&tx, None).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(read_termination_state(&conn).unwrap(), None);
+        conn.execute_batch("update termination_state set set_digest = 'x'")
+            .unwrap();
+        assert!(read_termination_state(&conn).is_err());
+        conn.execute_batch("pragma user_version = 5").unwrap();
+        assert!(
+            validate_index_state_schema(&conn).is_err(),
+            "indexes without the termination head (schema 5) must be rebuilt"
+        );
+        let old = new_index_state_test_db();
+        old.execute_batch("drop table termination_state").unwrap();
+        assert!(validate_index_state_schema(&old).is_err());
     }
 
     #[test]

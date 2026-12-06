@@ -459,21 +459,21 @@ impl IndexStore {
         }
         // Every trusted read checks the set against the live owner-signed
         // head, so a set, claim and index edited together still fail closed.
-        // The index is fresh only while the set it recorded is the one the
-        // live head signs (no set recorded is the empty set).
+        // The head the index recorded only detects a stale index: it must be
+        // the live head (or both absent, for a legacy workspace).
         let live = live_termination_set(&self.paths, workspace, &workspace_root)
             .map_err(IndexError::Message)?;
-        let recorded_set_digest = manifest
-            .entries
-            .iter()
-            .find(|entry| entry.path == crate::termination::SET_RELATIVE_PATH)
-            .map(|entry| entry.sha256.clone());
-        let head_matches = match &live {
-            None => recorded_set_digest.is_none(),
-            Some(set) => {
-                recorded_set_digest.unwrap_or_else(|| crate::termination::sha256_hex(b""))
-                    == set.head().set_digest
+        let recorded_head = index_state::read_termination_state(&conn).map_err(|err| {
+            IndexError::Message(format!(
+                "workspace {workspace:?} index state is malformed or missing: {err}; run zbrain reindex"
+            ))
+        })?;
+        let head_matches = match (&live, &recorded_head) {
+            (None, None) => true,
+            (Some(set), Some((counter, digest))) => {
+                set.head().counter == *counter && &set.head().set_digest == digest
             }
+            _ => false,
         };
         if !head_matches {
             return msg(format!(
@@ -619,12 +619,14 @@ impl IndexStore {
     }
 
     /// The termination set must match its live signed head before its
-    /// content can steer trust (see `live_termination_set`).
-    fn verify_termination_set(&self, workspace: &str) -> Result<(), IndexError> {
+    /// content can steer trust (see `live_termination_set`). Returns the
+    /// head's (counter, set digest) for the index to record, `None` for a
+    /// legacy workspace.
+    fn verify_termination_set(&self, workspace: &str) -> Result<Option<(u64, String)>, IndexError> {
         let root = validate_workspace(&self.paths, workspace)?;
-        live_termination_set(&self.paths, workspace, &root)
-            .map(|_| ())
-            .map_err(IndexError::Message)
+        let live =
+            live_termination_set(&self.paths, workspace, &root).map_err(IndexError::Message)?;
+        Ok(live.map(|set| (set.head().counter, set.head().set_digest.clone())))
     }
 
     pub fn rebuild(&self, workspace: &str) -> Result<IndexSummary, IndexError> {
@@ -665,7 +667,7 @@ impl IndexStore {
             create_index_schema(&conn)?;
 
             let manifest_before = build_trust_input_manifest(&self.paths, workspace)?;
-            self.verify_termination_set(workspace)?;
+            let termination_head = self.verify_termination_set(workspace)?;
             let mut scan = ClaimStore::new(self.paths.clone())
                 .scan_workspace_inner(workspace, false)
                 .map_err(IndexError::from)?;
@@ -746,6 +748,12 @@ impl IndexStore {
                 rebuilt_at,
             };
             index_state::write_index_state(&tx, &manifest, &state)?;
+            index_state::write_termination_state(
+                &tx,
+                termination_head
+                    .as_ref()
+                    .map(|(counter, digest)| (*counter, digest.as_str())),
+            )?;
             write_trust_input_mtimes(&tx, &input_mtimes)?;
             write_trust_directories(&tx, &directories)?;
             tx.commit()?;
@@ -1758,8 +1766,13 @@ create table claim_conflicts (
   target text not null,
   primary key (source, target)
 );
+create table termination_state (
+  id integer not null primary key default 1 check (id = 1),
+  head_counter integer not null,
+  set_digest text not null
+);
 create index claim_conflicts_by_target on claim_conflicts(target);
-pragma user_version = 5;
+pragma user_version = 6;
 "#,
     )?;
     conn.execute_batch(graph::GRAPH_SCHEMA)?;
