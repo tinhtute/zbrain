@@ -679,17 +679,21 @@ fn write_head(
 }
 
 /// The intent body: `{sha256(line)}\n` followed by the line itself.
+/// Written 0600 through temp + fsync + rename, then the directory is synced.
 fn write_intent(location: &Location, workspace: &str, line: &[u8]) -> Result<(), TerminationError> {
     location.create_head_dirs()?;
     let mut body = format!("{}\n", sha256_hex(line)).into_bytes();
     body.extend_from_slice(line);
     signing::write_key_file(&location.head_dir, &intent_file_name(workspace)?, &body)
-        .map(|_| ())
-        .map_err(key_invalid)
+        .map_err(key_invalid)?;
+    std::fs::File::open(&location.head_dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|err| invalid(format!("sync {}: {err}", location.head_dir.display())))
 }
 
-/// The intended line: one `\n`-terminated line whose sha256 is the header.
-fn read_intent(location: &Location) -> Result<Vec<u8>, TerminationError> {
+/// The intended line: one `\n`-terminated line whose sha256 is the header
+/// and that is a canonical entry for `workspace`; anything else is refused.
+fn read_intent(location: &Location, workspace: &str) -> Result<Vec<u8>, TerminationError> {
     signing::check_file(&location.intent).map_err(key_invalid)?;
     let bytes = std::fs::read(&location.intent)
         .map_err(|err| invalid(format!("read {}: {err}", location.intent.display())))?;
@@ -706,6 +710,12 @@ fn read_intent(location: &Location) -> Result<Vec<u8>, TerminationError> {
     if line.last() != Some(&b'\n') || line_count(line) != 1 || sha256_hex(line) != hash {
         return Err(malformed());
     }
+    parse_set(line, workspace).map_err(|err| {
+        invalid(format!(
+            "{} does not hold a canonical entry for workspace {workspace}: {err}",
+            location.intent.display()
+        ))
+    })?;
     Ok(line.to_vec())
 }
 
@@ -805,7 +815,7 @@ pub fn resolve_intent(
     if !location.intent_pending()? {
         return Ok(IntentOutcome::None);
     }
-    let intent = read_intent(&location)?;
+    let intent = read_intent(&location, workspace)?;
     let head = read_verified_head(store, &location, workspace)?;
     let bytes = read_set_bytes(&location.set)?;
     if sha256_hex(&bytes) == head.set_digest && line_count(&bytes) == head.counter {
@@ -1410,6 +1420,100 @@ mod tests {
             Err(TerminationError::HeadMismatch(_))
         ));
         assert_eq!(fx.head_bytes(), head);
+    }
+
+    #[test]
+    fn termination_intent_rejects_a_bad_intent_file() {
+        let fx = fixture("intent-bad");
+        fx.with_two();
+        let head = fx.head_bytes();
+        let set = fx.set_bytes();
+        let path = fx.location().intent;
+        let line = entry(3, KIND_REVOKED).encode().unwrap();
+        let mut other_ws = entry(3, KIND_REVOKED);
+        other_ws.workspace = "other".into();
+        let other_ws = other_ws.encode().unwrap();
+        let spaced = String::from_utf8(line.clone())
+            .unwrap()
+            .replacen("\":\"", "\": \"", 1)
+            .into_bytes();
+        let bodies: Vec<Vec<u8>> = vec![
+            // Hash does not match the stored line.
+            [format!("{}\n", sha256_hex(b"x")).as_bytes(), &line].concat(),
+            // Not newline-terminated.
+            [
+                format!("{}\n", sha256_hex(&line[..line.len() - 1])).as_bytes(),
+                &line[..line.len() - 1],
+            ]
+            .concat(),
+            // Not canonically encoded.
+            [format!("{}\n", sha256_hex(&spaced)).as_bytes(), &spaced].concat(),
+            // Another workspace.
+            [format!("{}\n", sha256_hex(&other_ws)).as_bytes(), &other_ws].concat(),
+        ];
+        for body in bodies {
+            fx.write_set(&[set.as_slice(), &line[..10]].concat());
+            signing::write_key_file(
+                &fx.location().head_dir,
+                &intent_file_name(WS).unwrap(),
+                &body,
+            )
+            .unwrap();
+            assert!(
+                matches!(fx.resolve(), Err(TerminationError::Invalid(_))),
+                "{}",
+                String::from_utf8_lossy(&body)
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), body);
+            assert_eq!(fx.head_bytes(), head);
+            assert_eq!(fx.set_bytes(), [set.as_slice(), &line[..10]].concat());
+        }
+    }
+
+    #[test]
+    fn termination_intent_truncates_only_a_torn_prefix() {
+        let fx = fixture("intent-torn");
+        fx.with_two();
+        let head = fx.head_bytes();
+        let set = fx.set_bytes();
+        let line = entry(3, KIND_REVOKED).encode().unwrap();
+        write_intent(&fx.location(), WS, &line).unwrap();
+        let mode = std::fs::metadata(fx.location().intent)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // A tail that is not a prefix of the intended line: refused.
+        let foreign = [set.as_slice(), b"{\"workspace\":\"other"].concat();
+        fx.write_set(&foreign);
+        assert!(matches!(
+            fx.resolve(),
+            Err(TerminationError::HeadMismatch(_))
+        ));
+        assert_eq!(fx.set_bytes(), foreign);
+        assert!(fx.location().intent.exists());
+
+        // A prefix after signed bytes that were edited: refused.
+        let edited = String::from_utf8(set.clone())
+            .unwrap()
+            .replacen("\"by\":\"owner\"", "\"by\":\"other\"", 1)
+            .into_bytes();
+        let torn_edited = [edited.as_slice(), &line[..line.len() / 2]].concat();
+        fx.write_set(&torn_edited);
+        assert!(matches!(
+            fx.resolve(),
+            Err(TerminationError::HeadMismatch(_))
+        ));
+        assert_eq!(fx.set_bytes(), torn_edited);
+
+        // A strict prefix after the signed bytes: truncated, intent dropped.
+        fx.write_set(&[set.as_slice(), &line[..line.len() - 1]].concat());
+        assert_eq!(fx.resolve().unwrap(), IntentOutcome::Discarded);
+        assert_eq!(fx.set_bytes(), set);
+        assert_eq!(fx.head_bytes(), head);
+        assert!(!fx.location().intent.exists());
+        assert_eq!(fx.verify().unwrap().head().counter, 2);
     }
 
     #[test]
