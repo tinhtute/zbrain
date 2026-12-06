@@ -233,6 +233,10 @@ lane: high-risk
     - S1: fix the flaky key_id test helper separately.
 - 2026-12-06T07:19:45Z — revoke-tracer — done — gate: `zhrn plan gate revoke-tracer --verdict APPROVE_WITH_REQUESTS --mode full --judge independent --judge-model claude-opus-5-5` rc=0; v: line recorded at 970fc46. Next: trust-input.
 - 2026-12-06T14:56:36Z — trust-input — start — swarm partition of T5, owner-requested ("swarm làm luôn T5"); base 809dcff. T5a (engineer/opus, worktree): live head on read paths, schema 6, N3, N4 — writes index_state.rs, index.rs, query.rs, trust.rs, view.rs, mcp/gateway.rs and head_live_* in tests/termination_head.rs. T5b (engineer/opus, worktree): doctor cases, N2, key init --recover, N1 — writes cli.rs, signing.rs, termination.rs, and rotate_*/doctor_* in tests/termination_lifecycle.rs. No shared file; anything outside a set is held for the lead.
+- 2026-12-06T16:07:49Z — trust-input/T5a — done — red-first: 8 head_live_* tests 0/8 at fee38c4; landed d9b8bb1, 3b9c424, a06f3d1 (live head on read paths, schema 6 termination_state, N3 hint, N4 approved-in-set error). Bench p95 1.10s (NoHead path only).
+- 2026-12-06T16:07:49Z — trust-input/T5b — done — red-first: 0/10; landed df2eb89, 3cd9251 (doctor head cases + N2 revoke command, key init --recover, N1 dir fsync).
+- 2026-12-06T16:07:49Z — trust-input — decision — key init --recover re-signs every verified head with the new key (counter and set_digest kept) and aborts with no file change on any failure; an unseeded workspace is a doctor finding (exit 2); doctor's revoke command carries --reason.
+- 2026-12-06T16:07:49Z — trust-input — done — integration: one T5a×T5b interaction failed (doctor duplicated a pending-intent finding and said "zbrain reindex"); fixed in 36477f9 (IndexError::Termination, doctor folds it into head findings). Held fixture diff landed 519ae7e. Phase check: cargo test --workspace 645 passed 0 failed; clippy, fmt, diff-check rc 0; make smoke OK.
 
 ## Validation
 
@@ -241,4 +245,4 @@ lane: high-risk
 - lifecycle_status: in-progress
 - blockers: none
 - open_items: N1-N4 for trust-input (T5), N5 for seed (T6), the S1 flaky test helper, and the unrevocable tamper-without-recompute claim (see Log)
-- exact_next_action: integrate T5a (read paths) and T5b (doctor, recover, fsync), then the phase check, an independent verifier and the gate
+- exact_next_action: independent verifier on fee38c4..HEAD for trust-input, then the gate
