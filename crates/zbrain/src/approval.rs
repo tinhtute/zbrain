@@ -1265,6 +1265,7 @@ impl ClaimStore {
             .map_err(claim_message)?;
         recover_pending_transition_for_mutation_unlocked(&self.paths, workspace)
             .map_err(claim_message)?;
+        self.resolve_termination_intent_unlocked(workspace)?;
 
         let challenge_store = ChallengeStore::from(self);
         let challenge = challenge_store.read_challenge_unlocked(workspace, challenge_id)?;
@@ -1328,6 +1329,7 @@ impl ClaimStore {
             .map_err(claim_message)?;
         recover_pending_transition_for_mutation_unlocked(&self.paths, workspace)
             .map_err(claim_message)?;
+        self.resolve_termination_intent_unlocked(workspace)?;
         let challenge_store = ChallengeStore::from(self);
         let challenge = challenge_store.read_challenge_unlocked(workspace, challenge_id)?;
         if challenge.items.is_empty() {

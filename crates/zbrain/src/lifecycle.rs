@@ -22,6 +22,7 @@ use crate::coordination::{
     WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE,
 };
 use crate::evidence::{validate_claim_evidence, EvidenceStore, EvidenceValidator};
+use crate::termination::{TerminationEntry, TerminationError, KIND_REVOKED, KIND_SUPERSEDED};
 use crate::transition::{
     new_pending_transition_id, recover_pending_transition_for_mutation_unlocked,
     recover_pending_transition_unlocked, transition_sha256, write_pending_transition_unlocked,
@@ -127,10 +128,25 @@ impl ClaimMutationOptions {
 pub(crate) struct ClaimMutationPlan {
     pub claim: Claim,
     pub pending: Option<PendingTransition>,
+    /// One termination-set entry per claim this commit terminates, recorded
+    /// before any canonical or journal write.
+    pub terminations: Vec<TerminationEntry>,
 }
 
 fn claim_message(err: impl std::fmt::Display) -> ClaimError {
     message(err.to_string())
+}
+
+fn termination_message(workspace: &str, err: TerminationError) -> ClaimError {
+    match err {
+        TerminationError::NoHead => message(format!(
+            "workspace {workspace} has no termination head; run `zbrain upgrade` to seed it \
+             before revoking or superseding a claim"
+        )),
+        other => message(format!(
+            "termination set for workspace {workspace}: {other}"
+        )),
+    }
 }
 
 impl ClaimStore {
@@ -150,6 +166,7 @@ impl ClaimStore {
             .map_err(claim_message)?;
         recover_pending_transition_for_mutation_unlocked(&self.paths, workspace)
             .map_err(claim_message)?;
+        self.resolve_termination_intent_unlocked(workspace)?;
         let plan = self.prepare_approve_unlocked(workspace, id, options)?;
         self.commit_approve_unlocked(workspace, plan)
     }
@@ -226,6 +243,21 @@ impl ClaimStore {
         crate::signing::sign_claim(&mut claim, workspace, &keys)
             .map_err(|err| message(format!("sign approved claim: {err}")))?;
 
+        let terminations: Vec<TerminationEntry> = old_claims
+            .iter()
+            .map(|old| TerminationEntry {
+                workspace: workspace.to_string(),
+                id: old.id.clone(),
+                digest: old.verified_digest.clone(),
+                kind: KIND_SUPERSEDED.to_string(),
+                at: verified_at.clone(),
+                by: claim.verified_by.clone(),
+            })
+            .collect();
+        if !terminations.is_empty() {
+            self.check_terminations_unlocked(workspace, &keys)?;
+        }
+
         for old in &mut old_claims {
             old.status = CLAIM_STATUS_SUPERSEDED.to_string();
             old.transitions.push(ClaimTransition {
@@ -243,7 +275,11 @@ impl ClaimStore {
         } else {
             Some(self.pending_supersession(workspace, &claim, &old_claims)?)
         };
-        Ok(ClaimMutationPlan { claim, pending })
+        Ok(ClaimMutationPlan {
+            claim,
+            pending,
+            terminations,
+        })
     }
 
     pub(crate) fn commit_approve_unlocked(
@@ -251,6 +287,7 @@ impl ClaimStore {
         workspace: &str,
         plan: ClaimMutationPlan,
     ) -> Result<Claim, ClaimError> {
+        self.record_terminations_unlocked(workspace, &plan.terminations)?;
         begin_canonical_mutation_unlocked(&self.paths, workspace).map_err(claim_message)?;
         if let Some(pending) = plan.pending {
             write_pending_transition_unlocked(&self.paths, workspace, pending)
@@ -262,6 +299,107 @@ impl ClaimStore {
         run_workspace_generation_test_hook(WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE);
         self.write_existing(workspace, &plan.claim)?;
         Ok(plan.claim)
+    }
+
+    /// The owner key for a terminating commit: it must open and hold an
+    /// active private key, or the commit fails before writing anything.
+    fn termination_keys(&self) -> Result<crate::signing::KeyStore, ClaimError> {
+        let keys = crate::signing::KeyStore::open(&self.paths).map_err(|err| {
+            message(format!(
+                "owner key unavailable; revoke and supersede need it (run `zbrain key init`): {err}"
+            ))
+        })?;
+        keys.active_signing_key().map_err(|err| {
+            message(format!(
+                "owner key cannot sign; revoke and supersede need it (run `zbrain key init`): {err}"
+            ))
+        })?;
+        Ok(keys)
+    }
+
+    /// Read-only: the workspace's termination head verifies, so a
+    /// terminating commit may proceed. An unseeded workspace names
+    /// `zbrain upgrade`.
+    fn check_terminations_unlocked(
+        &self,
+        workspace: &str,
+        keys: &crate::signing::KeyStore,
+    ) -> Result<(), ClaimError> {
+        let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
+        crate::termination::verify(keys, &self.paths.runtime_dir, workspace, &root)
+            .map(|_| ())
+            .map_err(|err| termination_message(workspace, err))
+    }
+
+    /// Checks, without writing anything, that a revoke or supersede can run
+    /// in `workspace`: the owner key signs and the termination head
+    /// verifies. A pending intent is left for the locked command to resolve.
+    pub fn check_termination_ready(&self, workspace: &str) -> Result<(), ClaimError> {
+        let keys = self.termination_keys()?;
+        match self.check_terminations_unlocked(workspace, &keys) {
+            Err(_) if self.termination_intent_pending(workspace, &keys)? => Ok(()),
+            other => other,
+        }
+    }
+
+    fn termination_intent_pending(
+        &self,
+        workspace: &str,
+        keys: &crate::signing::KeyStore,
+    ) -> Result<bool, ClaimError> {
+        let path = crate::termination::intent_path(keys.dir(), &self.paths.runtime_dir, workspace)
+            .map_err(|err| termination_message(workspace, err))?;
+        Ok(std::fs::symlink_metadata(path).is_ok())
+    }
+
+    /// Resolve an interrupted termination write from its intent file. Runs
+    /// at the start of every lifecycle command, under the workspace lock.
+    /// Without a usable key there is nothing this command can resolve; a
+    /// terminating commit then fails on the key itself.
+    pub(crate) fn resolve_termination_intent_unlocked(
+        &self,
+        workspace: &str,
+    ) -> Result<(), ClaimError> {
+        let Ok(keys) = crate::signing::KeyStore::open(&self.paths) else {
+            return Ok(());
+        };
+        let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
+        crate::termination::resolve_intent(
+            &keys,
+            &self.paths.runtime_dir,
+            workspace,
+            &root,
+            self.now(),
+        )
+        .map(|_| ())
+        .map_err(|err| termination_message(workspace, err))
+    }
+
+    /// Append each entry in its own intent, line, head cycle. A duplicate
+    /// `(id, digest)` changes nothing, so a re-run after a crash between the
+    /// head and the canonical write completes the job.
+    fn record_terminations_unlocked(
+        &self,
+        workspace: &str,
+        entries: &[TerminationEntry],
+    ) -> Result<(), ClaimError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let keys = self.termination_keys()?;
+        let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
+        for entry in entries {
+            crate::termination::append(
+                &keys,
+                &self.paths.runtime_dir,
+                workspace,
+                &root,
+                entry,
+                self.now(),
+            )
+            .map_err(|err| termination_message(workspace, err))?;
+        }
+        Ok(())
     }
 
     /// Workspace directory names under the runtime, sorted.
@@ -590,6 +728,7 @@ impl ClaimStore {
             .map_err(claim_message)?;
         recover_pending_transition_for_mutation_unlocked(&self.paths, workspace)
             .map_err(claim_message)?;
+        self.resolve_termination_intent_unlocked(workspace)?;
         let plan = self.prepare_revoke_unlocked(workspace, id, reason, options)?;
         self.commit_revoke_unlocked(workspace, plan)
     }
@@ -614,10 +753,23 @@ impl ClaimStore {
         }
         verify_claim_digest(&claim)
             .map_err(|err| message(format!("verify claim {id} before revoke: {err}")))?;
+        // Revoke needs the owner key: fail before a challenge token is
+        // consumed or any file changes.
+        let keys = self.termination_keys()?;
+        self.check_terminations_unlocked(workspace, &keys)?;
+        let at = rfc3339(self.now());
+        let termination = TerminationEntry {
+            workspace: workspace.to_string(),
+            id: claim.id.clone(),
+            digest: claim.verified_digest.clone(),
+            kind: KIND_REVOKED.to_string(),
+            at: at.clone(),
+            by: normalized_options.verified_by.clone(),
+        };
         claim.status = CLAIM_STATUS_REVOKED.to_string();
         claim.transitions.push(ClaimTransition {
             kind: CLAIM_TRANSITION_REVOKE.to_string(),
-            at: rfc3339(self.now()),
+            at,
             by: normalized_options.verified_by,
             reason: reason.trim().to_string(),
             related_claim_ids: vec![id.to_string()],
@@ -627,6 +779,7 @@ impl ClaimStore {
         Ok(ClaimMutationPlan {
             claim,
             pending: None,
+            terminations: vec![termination],
         })
     }
 
@@ -635,6 +788,7 @@ impl ClaimStore {
         workspace: &str,
         plan: ClaimMutationPlan,
     ) -> Result<Claim, ClaimError> {
+        self.record_terminations_unlocked(workspace, &plan.terminations)?;
         begin_canonical_mutation_unlocked(&self.paths, workspace).map_err(claim_message)?;
         run_workspace_generation_test_hook(WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE);
         self.write_existing(workspace, &plan.claim)?;

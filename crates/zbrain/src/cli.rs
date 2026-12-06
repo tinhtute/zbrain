@@ -1282,10 +1282,16 @@ impl App {
         }
         let reason = parsed.single("reason");
         let workspace = self.resolve_workspace(parsed.single("workspace"))?;
+        let store = ClaimStore::with_clock(self.paths.clone(), self.clock.clone());
+        // The owner key and a seeded termination head are checked before
+        // anything is marked dirty, so a refusal leaves every file unchanged.
+        store
+            .check_termination_ready(&workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
         IndexStore::new(self.paths.clone())
             .mark_dirty(&workspace)
             .map_err(|err| CliError::failure(err.to_string()))?;
-        let claim = ClaimStore::new(self.paths.clone())
+        let claim = store
             .revoke(&workspace, &parsed.rest[0], &reason)
             .map_err(|err| CliError::failure(err.to_string()))?;
         self.write_claim_mutation(&workspace, &claim)
@@ -1697,7 +1703,7 @@ impl App {
     fn print_claim_revoke_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain claim revoke <id> --reason <text> [--workspace <name>]\n\nRevoke a claim with an operator-provided reason.\n"
+            "Usage: zbrain claim revoke <id> --reason <text> [--workspace <name>]\n\nRevoke an approved claim with an operator-provided reason.\n\nRevoking records the claim in the workspace termination set and advances its\nowner-signed head, so it needs the owner key (`zbrain key init`). A workspace\nwith no termination head is refused until `zbrain upgrade` seeds it; a missing\nor loose key is refused with every file unchanged.\n"
         );
     }
 

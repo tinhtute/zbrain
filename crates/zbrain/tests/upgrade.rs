@@ -48,6 +48,16 @@ impl Drop for Fixture {
 }
 
 fn fixture(name: &str) -> Fixture {
+    fixture_with(name, false)
+}
+
+/// The owner key exists before the workspace, so `create_workspace` signs
+/// its empty termination head and revoke/supersede can run.
+fn keyed_fixture(name: &str) -> Fixture {
+    fixture_with(name, true)
+}
+
+fn fixture_with(name: &str, key_first: bool) -> Fixture {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "zbrain-upgrade-{}-{}-{name}",
@@ -66,6 +76,10 @@ fn fixture(name: &str) -> Fixture {
     paths.key_dir = dir.join("xdg/zbrain-keys");
     ensure_config(&paths.config_file).unwrap();
     extract_bundled_assets(&paths).unwrap();
+    if key_first {
+        zbrain::signing::KeyStore::init(&paths, Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap())
+            .unwrap();
+    }
     create_workspace(
         &paths,
         WS,
@@ -506,11 +520,10 @@ fn add_evidence(fx: &Fixture, cli: &mut Cli) -> String {
 
 #[test]
 fn listed_retire_commands_run_as_printed() {
-    let fx = fixture("retire");
+    let fx = keyed_fixture("retire");
     let supersede_id = "clm_00000000000000000000000000000004";
     let revoke_id = "clm_00000000000000000000000000000005";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
     let evidence = add_evidence(&fx, &mut cli);
     // An evidence-basis claim with a shell-hostile title: the supersede
     // command must carry its evidence ids and quote the title.

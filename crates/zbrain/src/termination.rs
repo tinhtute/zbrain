@@ -15,14 +15,13 @@
 //! shares one.
 //!
 //! An append writes an intent file `{workspace}.pending` beside the head first.
-//! It holds the sha256 of the one line about to be appended; while it exists
-//! readers fail closed, and only `resolve_intent` (run by the next lifecycle
-//! command under the workspace lock) clears it.
+//! It holds the sha256 of the one line about to be appended, then that line;
+//! while it exists readers fail closed, and only `resolve_intent` (run by the
+//! next lifecycle command under the workspace lock) clears it. Holding the
+//! line lets recovery truncate a torn tail only when it is a byte prefix of
+//! the intended line.
 //!
 //! Callers hold the workspace lock around every mutating call.
-
-// Wired into lifecycle, reindex and the read paths by later plan tasks.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -41,10 +40,12 @@ use sha2::{Digest as _, Sha256};
 use crate::signing::{self, KeyError, KeyStore};
 use crate::yaml::{self, Yaml, YamlStyle};
 
-pub(crate) const HEAD_SCHEMA: &str = "zbrain.termination-head/v1";
-pub(crate) const TERMINATION_SIGNING_DOMAIN: &str = "zbrain.termination/v1";
-pub(crate) const KIND_REVOKED: &str = "revoked";
-pub(crate) const KIND_SUPERSEDED: &str = "superseded";
+pub const HEAD_SCHEMA: &str = "zbrain.termination-head/v1";
+pub const TERMINATION_SIGNING_DOMAIN: &str = "zbrain.termination/v1";
+pub const KIND_REVOKED: &str = "revoked";
+pub const KIND_SUPERSEDED: &str = "superseded";
+/// Test hook boundary between the fsynced set line and the head write.
+pub const TERMINATION_HOOK_AFTER_LINE: &str = "termination-after-line";
 
 const SET_DIR: &str = "lifecycle";
 const SET_FILE: &str = "terminations.jsonl";
@@ -62,7 +63,7 @@ const HEAD_FIELDS: [&str; 7] = [
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TerminationError {
+pub enum TerminationError {
     /// No head exists for this workspace: it was never created or seeded.
     NoHead,
     /// The head verifies but the set on disk is not what it signs.
@@ -108,7 +109,7 @@ fn key_invalid(err: KeyError) -> TerminationError {
 /// One line of the set. Field order is the canonical encoding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct TerminationEntry {
+pub struct TerminationEntry {
     pub workspace: String,
     pub id: String,
     pub digest: String,
@@ -170,7 +171,7 @@ impl TerminationEntry {
 
 /// The signed head fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Head {
+pub struct Head {
     pub workspace: String,
     pub counter: u64,
     pub set_digest: String,
@@ -181,41 +182,41 @@ pub(crate) struct Head {
 
 /// A set whose bytes match a verified head.
 #[derive(Debug, Clone)]
-pub(crate) struct VerifiedSet {
+pub struct VerifiedSet {
     head: Head,
     entries: Vec<TerminationEntry>,
     index: HashMap<(String, String), usize>,
 }
 
 impl VerifiedSet {
-    pub(crate) fn head(&self) -> &Head {
+    pub fn head(&self) -> &Head {
         &self.head
     }
 
-    pub(crate) fn entries(&self) -> &[TerminationEntry] {
+    pub fn entries(&self) -> &[TerminationEntry] {
         &self.entries
     }
 
-    pub(crate) fn get(&self, id: &str, digest: &str) -> Option<&TerminationEntry> {
+    pub fn get(&self, id: &str, digest: &str) -> Option<&TerminationEntry> {
         self.index
             .get(&(id.to_string(), digest.to_string()))
             .map(|&at| &self.entries[at])
     }
 
-    pub(crate) fn contains(&self, id: &str, digest: &str) -> bool {
+    pub fn contains(&self, id: &str, digest: &str) -> bool {
         self.get(id, digest).is_some()
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AppendOutcome {
+pub enum AppendOutcome {
     Appended,
     /// The `(id, digest)` was already in the set; nothing changed.
     Duplicate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IntentOutcome {
+pub enum IntentOutcome {
     /// No intent was pending.
     None,
     /// The intended line was on disk one past the head; the head now covers it.
@@ -225,26 +226,26 @@ pub(crate) enum IntentOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CreateOutcome {
+pub enum CreateOutcome {
     Created,
     /// A verified empty head was already there.
     Existing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SeedOutcome {
+pub enum SeedOutcome {
     Seeded,
     /// A head already verifies; seeding is a no-op.
     AlreadySeeded,
 }
 
 /// `{workspace_root}/lifecycle/terminations.jsonl`.
-pub(crate) fn set_path(workspace_root: &Path) -> PathBuf {
+pub fn set_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join(SET_DIR).join(SET_FILE)
 }
 
 /// sha256 hex of the realpath of `runtime_dir`. A missing runtime is an error.
-pub(crate) fn runtime_hash(runtime_dir: &Path) -> Result<String, TerminationError> {
+pub fn runtime_hash(runtime_dir: &Path) -> Result<String, TerminationError> {
     let real = std::fs::canonicalize(runtime_dir).map_err(|err| {
         invalid(format!(
             "resolve runtime directory {}: {err}",
@@ -255,7 +256,7 @@ pub(crate) fn runtime_hash(runtime_dir: &Path) -> Result<String, TerminationErro
 }
 
 /// `{key_dir}/heads/{runtime_hash}/{workspace}.yaml`.
-pub(crate) fn head_path(
+pub fn head_path(
     key_dir: &Path,
     runtime_dir: &Path,
     workspace: &str,
@@ -264,7 +265,7 @@ pub(crate) fn head_path(
 }
 
 /// `{workspace}.pending` beside the head.
-pub(crate) fn intent_path(
+pub fn intent_path(
     key_dir: &Path,
     runtime_dir: &Path,
     workspace: &str,
@@ -366,12 +367,19 @@ impl Location {
         let heads = self.head_dir.parent().unwrap_or(&self.head_dir);
         for dir in [heads, self.head_dir.as_path()] {
             if !exists(dir)? {
-                std::fs::DirBuilder::new()
-                    .mode(DIR_MODE)
-                    .create(dir)
-                    .map_err(|err| invalid(format!("create {}: {err}", dir.display())))?;
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(DIR_MODE))
-                    .map_err(|err| invalid(format!("set mode on {}: {err}", dir.display())))?;
+                // Concurrent creators (other workspaces) may race here.
+                match std::fs::DirBuilder::new().mode(DIR_MODE).create(dir) {
+                    Ok(()) => {
+                        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(DIR_MODE))
+                            .map_err(|err| {
+                                invalid(format!("set mode on {}: {err}", dir.display()))
+                            })?;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => {
+                        return Err(invalid(format!("create {}: {err}", dir.display())));
+                    }
+                }
             }
             signing::check_directory(dir).map_err(key_invalid)?;
         }
@@ -547,10 +555,7 @@ fn check_mode(path: &Path, directory: bool) -> Result<(), TerminationError> {
 
 /// Strictly parse set bytes: every line ends in `\n`, is a canonical entry
 /// for `workspace`, and no `(id, digest)` repeats.
-pub(crate) fn parse_set(
-    bytes: &[u8],
-    workspace: &str,
-) -> Result<Vec<TerminationEntry>, TerminationError> {
+pub fn parse_set(bytes: &[u8], workspace: &str) -> Result<Vec<TerminationEntry>, TerminationError> {
     if !bytes.is_empty() && !bytes.ends_with(b"\n") {
         return Err(invalid("termination set does not end with a newline"));
     }
@@ -581,7 +586,7 @@ pub(crate) fn parse_set(
 }
 
 /// Read and strictly parse the set file (no head check).
-pub(crate) fn read_set(
+pub fn read_set(
     workspace_root: &Path,
     workspace: &str,
 ) -> Result<Vec<TerminationEntry>, TerminationError> {
@@ -594,7 +599,7 @@ fn line_count(bytes: &[u8]) -> u64 {
 
 /// Verify the head and that the set bytes are exactly what it signs.
 /// Read-only; fails closed while an intent is pending.
-pub(crate) fn verify(
+pub fn verify(
     store: &KeyStore,
     runtime_dir: &Path,
     workspace: &str,
@@ -673,27 +678,48 @@ fn write_head(
     Ok(head)
 }
 
+/// The intent body: `{sha256(line)}\n` followed by the line itself.
 fn write_intent(location: &Location, workspace: &str, line: &[u8]) -> Result<(), TerminationError> {
     location.create_head_dirs()?;
-    signing::write_key_file(
-        &location.head_dir,
-        &intent_file_name(workspace)?,
-        format!("{}\n", sha256_hex(line)).as_bytes(),
-    )
-    .map(|_| ())
-    .map_err(key_invalid)
+    let mut body = format!("{}\n", sha256_hex(line)).into_bytes();
+    body.extend_from_slice(line);
+    signing::write_key_file(&location.head_dir, &intent_file_name(workspace)?, &body)
+        .map(|_| ())
+        .map_err(key_invalid)
 }
 
-fn read_intent(location: &Location) -> Result<String, TerminationError> {
+/// The intended line: one `\n`-terminated line whose sha256 is the header.
+fn read_intent(location: &Location) -> Result<Vec<u8>, TerminationError> {
     signing::check_file(&location.intent).map_err(key_invalid)?;
     let bytes = std::fs::read(&location.intent)
         .map_err(|err| invalid(format!("read {}: {err}", location.intent.display())))?;
-    let text = std::str::from_utf8(&bytes)
+    let malformed = || invalid(format!("{} is malformed", location.intent.display()));
+    let split = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .ok_or_else(malformed)?;
+    let (hash, line) = (&bytes[..split], &bytes[split + 1..]);
+    let hash = std::str::from_utf8(hash)
         .ok()
-        .and_then(|text| text.strip_suffix('\n'))
         .filter(|hash| crate::index_state::is_sha256_digest(hash))
-        .ok_or_else(|| invalid(format!("{} is malformed", location.intent.display())))?;
-    Ok(text.to_string())
+        .ok_or_else(malformed)?;
+    if line.last() != Some(&b'\n') || line_count(line) != 1 || sha256_hex(line) != hash {
+        return Err(malformed());
+    }
+    Ok(line.to_vec())
+}
+
+/// Cut the set back to `len` bytes and fsync it.
+fn truncate_set(set: &Path, len: usize) -> Result<(), TerminationError> {
+    check_mode(set, false)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(set)
+        .map_err(|err| invalid(format!("open {}: {err}", set.display())))?;
+    file.set_len(len as u64)
+        .map_err(|err| invalid(format!("truncate {}: {err}", set.display())))?;
+    file.sync_all()
+        .map_err(|err| invalid(format!("sync {}: {err}", set.display())))
 }
 
 fn remove_intent(location: &Location) -> Result<(), TerminationError> {
@@ -714,7 +740,7 @@ fn ensure_set_dir(set: &Path) -> Result<(), TerminationError> {
 /// head, then drop the intent. A `(id, digest)` already in the set is a
 /// no-op. The new head signs the verified bytes plus the new line, so any
 /// concurrent edit to the set makes it fail to verify.
-pub(crate) fn append(
+pub fn append(
     store: &KeyStore,
     runtime_dir: &Path,
     workspace: &str,
@@ -746,6 +772,7 @@ pub(crate) fn append(
         file.sync_all()
             .map_err(|err| invalid(format!("sync {}: {err}", location.set.display())))?;
     }
+    crate::coordination::run_workspace_generation_test_hook(TERMINATION_HOOK_AFTER_LINE);
     bytes.extend_from_slice(&line);
     write_head(
         store,
@@ -762,10 +789,12 @@ pub(crate) fn append(
 /// Resolve an interrupted append from the intent file alone:
 /// - the set is exactly what the head signs (the line never landed, or the
 ///   head already covers it): drop the intent;
+/// - the set is the signed bytes plus a torn tail (no `\n`) that is a byte
+///   prefix of the intended line: truncate the tail, then drop the intent;
 /// - the set is the signed bytes plus exactly one line whose sha256 is the
 ///   intent: sign a head over it, then drop the intent;
 /// - anything else fails closed and leaves every file untouched.
-pub(crate) fn resolve_intent(
+pub fn resolve_intent(
     store: &KeyStore,
     runtime_dir: &Path,
     workspace: &str,
@@ -789,15 +818,29 @@ pub(crate) fn resolve_intent(
             .rposition(|&b| b == b'\n')
             .map_or(0, |at| at + 1),
         None => {
+            let tail_start = bytes
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |at| at + 1);
+            let (prefix, tail) = bytes.split_at(tail_start);
+            if sha256_hex(prefix) == head.set_digest
+                && line_count(prefix) == head.counter
+                && intent.len() > tail.len()
+                && intent.starts_with(tail)
+            {
+                truncate_set(&location.set, tail_start)?;
+                remove_intent(&location)?;
+                return Ok(IntentOutcome::Discarded);
+            }
             return Err(TerminationError::HeadMismatch(
-                "set ends in a partial line; resolve it manually".into(),
-            ))
+                "set ends in a partial line that is not part of the intended line".into(),
+            ));
         }
     };
     let (prefix, last) = bytes.split_at(last_start);
     if sha256_hex(prefix) != head.set_digest
         || line_count(prefix) != head.counter
-        || sha256_hex(last) != intent
+        || last != intent.as_slice()
     {
         return Err(TerminationError::HeadMismatch(
             "set is neither the signed set nor the signed set plus the intended line".into(),
@@ -820,7 +863,7 @@ pub(crate) fn resolve_intent(
 /// Sign an empty head for a new workspace. An existing verified empty head
 /// is accepted; a non-empty or unverifiable head, or a non-empty set with no
 /// head, is refused.
-pub(crate) fn create_empty_head(
+pub fn create_empty_head(
     store: &KeyStore,
     runtime_dir: &Path,
     workspace: &str,
@@ -851,7 +894,7 @@ pub(crate) fn create_empty_head(
 /// atomically, then sign its head. A head that verifies makes this a no-op;
 /// one that does not is refused. Existing unsigned set lines are replaced,
 /// never folded in.
-pub(crate) fn seed(
+pub fn seed(
     store: &KeyStore,
     runtime_dir: &Path,
     workspace: &str,

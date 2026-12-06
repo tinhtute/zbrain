@@ -25,6 +25,7 @@ pub enum WorkspaceError {
     Config(crate::config::ConfigError),
     Boundary(crate::boundary::BoundaryError),
     NoDefaultWorkspace,
+    Termination(String),
 }
 
 impl std::fmt::Display for WorkspaceError {
@@ -42,6 +43,7 @@ impl std::fmt::Display for WorkspaceError {
                 f,
                 "no default workspace configured; run `zbrain workspace create <name>` first"
             ),
+            Self::Termination(detail) => write!(f, "termination head: {detail}"),
         }
     }
 }
@@ -81,6 +83,10 @@ pub fn create_workspace(
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => return Err(source.into()),
     }
+    let keys = termination_keys(paths)?;
+    if let Some(keys) = &keys {
+        check_reusable_head(paths, keys, name, &root)?;
+    }
     ensure_directory_mode(&paths.workspaces_dir, RUNTIME_DIRECTORY_MODE)?;
     ensure_directory_mode(&root, RUNTIME_DIRECTORY_MODE)?;
     for tier in WIKI_TIERS {
@@ -117,7 +123,51 @@ pub fn create_workspace(
         config.default_workspace = name.to_string();
         write_config(&paths.config_file, &config)?;
     }
+    // Last: a signed empty head marks the workspace seeded. Without an owner
+    // key there is no head; `zbrain upgrade` seeds it later.
+    if let Some(keys) = &keys {
+        crate::termination::create_empty_head(keys, &paths.runtime_dir, name, &root, clock.now())
+            .map_err(|err| WorkspaceError::Termination(err.to_string()))?;
+    }
     Ok(())
+}
+
+/// The owner key when one is configured. An absent key directory means no
+/// head is signed; a present one must open and sign, or create fails closed.
+fn termination_keys(paths: &Paths) -> Result<Option<crate::signing::KeyStore>, WorkspaceError> {
+    match std::fs::symlink_metadata(&paths.key_dir) {
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(source.into()),
+        Ok(_) => {}
+    }
+    let keys = crate::signing::KeyStore::open(paths)
+        .map_err(|err| WorkspaceError::Termination(format!("owner key: {err}")))?;
+    keys.active_signing_key()
+        .map_err(|err| WorkspaceError::Termination(format!("owner key: {err}")))?;
+    Ok(Some(keys))
+}
+
+/// Before any directory is made: a leftover head for this name must be a
+/// verified empty one (a re-run); anything else is refused.
+fn check_reusable_head(
+    paths: &Paths,
+    keys: &crate::signing::KeyStore,
+    name: &str,
+    root: &std::path::Path,
+) -> Result<(), WorkspaceError> {
+    if std::fs::symlink_metadata(&paths.runtime_dir).is_err() {
+        return Ok(());
+    }
+    match crate::termination::verify(keys, &paths.runtime_dir, name, root) {
+        Ok(set) if set.head().counter == 0 => Ok(()),
+        Err(crate::termination::TerminationError::NoHead) => Ok(()),
+        Ok(_) => Err(WorkspaceError::Termination(format!(
+            "workspace {name} already has a non-empty termination head; refusing to recreate it"
+        ))),
+        Err(err) => Err(WorkspaceError::Termination(format!(
+            "workspace {name} has an unusable termination head: {err}"
+        ))),
+    }
 }
 
 pub fn resolve_current_workspace(paths: &Paths) -> Result<WorkspaceCurrent, WorkspaceError> {
