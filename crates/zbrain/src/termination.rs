@@ -185,7 +185,8 @@ pub struct Head {
 pub struct VerifiedSet {
     head: Head,
     entries: Vec<TerminationEntry>,
-    index: HashMap<(String, String), usize>,
+    /// Claim id to the index of its earliest entry.
+    index: HashMap<String, usize>,
 }
 
 impl VerifiedSet {
@@ -197,21 +198,54 @@ impl VerifiedSet {
         &self.entries
     }
 
-    pub fn get(&self, id: &str, digest: &str) -> Option<&TerminationEntry> {
-        self.index
-            .get(&(id.to_string(), digest.to_string()))
-            .map(|&at| &self.entries[at])
+    /// The entry that terminates claim `id`: membership is by id at every
+    /// digest (the entry's digest is informational). With several entries
+    /// for one id, the one with the earliest `at`.
+    pub fn get(&self, id: &str) -> Option<&TerminationEntry> {
+        self.index.get(id).map(|&at| &self.entries[at])
     }
 
-    pub fn contains(&self, id: &str, digest: &str) -> bool {
-        self.get(id, digest).is_some()
+    pub fn contains(&self, id: &str) -> bool {
+        self.index.contains_key(id)
     }
+}
+
+/// The termination time of each terminated claim id: the earliest `at` of
+/// its entries. Membership is by id; the stored digest does not narrow it.
+pub fn earliest_by_id(
+    entries: &[TerminationEntry],
+) -> Result<HashMap<String, DateTime<Utc>>, TerminationError> {
+    Ok(earliest_index(entries)?
+        .into_iter()
+        .map(|(id, (_, at))| (id, at))
+        .collect())
+}
+
+fn earliest_index(
+    entries: &[TerminationEntry],
+) -> Result<HashMap<String, (usize, DateTime<Utc>)>, TerminationError> {
+    let mut earliest: HashMap<String, (usize, DateTime<Utc>)> = HashMap::new();
+    for (position, entry) in entries.iter().enumerate() {
+        let at = crate::clock::parse_rfc3339(&entry.at).map_err(|_| {
+            invalid(format!(
+                "termination entry {} at {:?} is not RFC3339",
+                entry.id, entry.at
+            ))
+        })?;
+        match earliest.get(&entry.id) {
+            Some(&(_, seen)) if seen <= at => {}
+            _ => {
+                earliest.insert(entry.id.clone(), (position, at));
+            }
+        }
+    }
+    Ok(earliest)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppendOutcome {
     Appended,
-    /// The `(id, digest)` was already in the set; nothing changed.
+    /// The claim id was already in the set; nothing changed.
     Duplicate,
 }
 
@@ -645,10 +679,9 @@ fn verify_at(
         ));
     }
     let entries = parse_set(&bytes, workspace)?;
-    let index = entries
-        .iter()
-        .enumerate()
-        .map(|(at, entry)| ((entry.id.clone(), entry.digest.clone()), at))
+    let index = earliest_index(&entries)?
+        .into_iter()
+        .map(|(id, (position, _))| (id, position))
         .collect();
     Ok((
         VerifiedSet {
@@ -757,13 +790,22 @@ fn ensure_set_dir(set: &Path) -> Result<(), TerminationError> {
     if !exists(dir)? {
         crate::paths::ensure_directory_mode(dir, DIR_MODE)
             .map_err(|err| invalid(format!("create {}: {err}", dir.display())))?;
+        check_mode(dir, true)?;
+        // Make the new directory entry durable in the workspace root.
+        sync_dir(dir.parent().unwrap_or(dir))?;
     }
     check_mode(dir, true)
 }
 
+fn sync_dir(dir: &Path) -> Result<(), TerminationError> {
+    std::fs::File::open(dir)
+        .and_then(|handle| handle.sync_all())
+        .map_err(|err| invalid(format!("sync {}: {err}", dir.display())))
+}
+
 /// Record one termination: intent, then the line (fsync), then the signed
-/// head, then drop the intent. A `(id, digest)` already in the set is a
-/// no-op. The new head signs the verified bytes plus the new line, so any
+/// head, then drop the intent. A claim id already in the set, at any
+/// digest, is a no-op. The new head signs the verified bytes plus the new line, so any
 /// concurrent edit to the set makes it fail to verify.
 pub fn append(
     store: &KeyStore,
@@ -776,7 +818,7 @@ pub fn append(
     let location = locate(store, runtime_dir, workspace, workspace_root)?;
     entry.validate(workspace)?;
     let (verified, mut bytes) = verify_at(store, &location, workspace)?;
-    if verified.contains(&entry.id, &entry.digest) {
+    if verified.contains(&entry.id) {
         return Ok(AppendOutcome::Duplicate);
     }
     // Fail before writing anything when the key cannot sign.
@@ -784,11 +826,13 @@ pub fn append(
     let line = entry.encode()?;
     ensure_set_dir(&location.set)?;
     write_intent(&location, workspace, &line)?;
+    let created = !exists(&location.set)?;
     {
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
             .mode(FILE_MODE)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&location.set)
             .map_err(|err| invalid(format!("open {}: {err}", location.set.display())))?;
         check_mode(&location.set, false)?;
@@ -796,6 +840,9 @@ pub fn append(
             .map_err(|err| invalid(format!("append {}: {err}", location.set.display())))?;
         file.sync_all()
             .map_err(|err| invalid(format!("sync {}: {err}", location.set.display())))?;
+    }
+    if created {
+        sync_dir(location.set.parent().unwrap_or(&location.set))?;
     }
     crate::coordination::run_workspace_generation_test_hook(TERMINATION_HOOK_AFTER_LINE);
     bytes.extend_from_slice(&line);
@@ -1120,6 +1167,19 @@ mod tests {
     }
 
     #[test]
+    fn termination_append_dedupes_by_id() {
+        let fx = fixture("dedupe-id");
+        fx.with_two();
+        let before = fx.set_bytes();
+        let mut other = entry(1, KIND_SUPERSEDED);
+        other.digest = format!("sha256:{}", "e".repeat(64));
+        other.at = "2026-12-01T09:00:00Z".into();
+        assert_eq!(fx.append(&other).unwrap(), AppendOutcome::Duplicate);
+        assert_eq!(fx.set_bytes(), before);
+        assert_eq!(fx.verify().unwrap().head().counter, 2);
+    }
+
+    #[test]
     fn termination_round_trip() {
         let fx = fixture("round-trip");
         assert_eq!(fx.verify().unwrap_err(), TerminationError::NoHead);
@@ -1130,8 +1190,8 @@ mod tests {
             &[entry(1, KIND_REVOKED), entry(2, KIND_SUPERSEDED)]
         );
         let e2 = entry(2, KIND_SUPERSEDED);
-        assert_eq!(set.get(&e2.id, &e2.digest), Some(&e2));
-        assert!(!set.contains(&e2.id, &entry(1, KIND_REVOKED).digest));
+        assert_eq!(set.get(&e2.id), Some(&e2));
+        assert!(!set.contains("clm_ffffffffffffffffffffffffffffffff"));
         assert_eq!(set.head().signed_at, "2026-12-06T10:00:00Z");
         assert_eq!(set.head().set_digest, sha256_hex(&fx.set_bytes()));
 
@@ -1402,7 +1462,7 @@ mod tests {
         let set = fx.verify().unwrap();
         assert_eq!(set.head().counter, 3);
         assert_eq!(set.head().signed_at, "2026-12-06T11:00:00Z");
-        assert!(set.contains(&e3.id, &e3.digest));
+        assert!(set.contains(&e3.id));
         assert!(!fx.location().intent.exists());
         assert_eq!(fx.resolve().unwrap(), IntentOutcome::None);
     }

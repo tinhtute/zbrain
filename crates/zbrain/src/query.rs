@@ -772,7 +772,7 @@ fn verify_historical_claim(
 /// covers the approved content, and its evidence closure verifies. The end of
 /// a terminated claim's window is the termination set entry's `at`, never the
 /// canonical transition's: a terminal claim without an entry is not trusted,
-/// and neither is an approved claim whose digest the set names.
+/// and neither is an approved claim whose id the set names (at any digest).
 fn verify_claim_trust_at(
     paths: &Paths,
     workspace: &str,
@@ -780,7 +780,7 @@ fn verify_claim_trust_at(
     claim: &Claim,
     as_of: DateTime<Utc>,
 ) -> Result<(), String> {
-    let ended = terminations.get(&(claim.id.clone(), claim.verified_digest.clone()));
+    let ended = terminations.get(&claim.id);
     if claim.status == crate::claims::CLAIM_STATUS_APPROVED {
         if ended.is_some() {
             return Err(format!(
@@ -996,8 +996,7 @@ fn trusted_claim_at(
     if temporal.as_of.is_none() && claim_stale_at(&canonical, temporal.now) {
         return Ok(None);
     }
-    let in_set =
-        terminations.contains_key(&(canonical.id.clone(), canonical.verified_digest.clone()));
+    let in_set = terminations.contains_key(&canonical.id);
     match temporal.as_of {
         None if in_set => return Ok(None),
         None => {}
@@ -1015,9 +1014,10 @@ fn trusted_claim_at(
     Ok(Some(canonical))
 }
 
-/// Termination time of each terminated (claim id, verified digest) pair in one
-/// workspace, from the set content the published index manifest recorded.
-type Terminations = HashMap<(String, String), DateTime<Utc>>;
+/// Termination time of each terminated claim id in one workspace (the
+/// earliest entry's `at`), from the set content the published index manifest
+/// recorded. Membership is by id: the entry's digest does not narrow it.
+type Terminations = HashMap<String, DateTime<Utc>>;
 
 /// Reads the workspace termination set and binds it to the index manifest:
 /// the bytes must be exactly the ones `reindex` verified against the signed
@@ -1060,12 +1060,11 @@ fn load_terminations(
             "workspace {workspace:?} termination set is invalid: {err}"
         ))
     })?;
-    let mut ended = Terminations::with_capacity(entries.len());
-    for entry in entries {
-        let at = parse_rfc3339(&entry.at)?;
-        ended.insert((entry.id, entry.digest), at);
-    }
-    Ok(ended)
+    crate::termination::earliest_by_id(&entries).map_err(|err| {
+        IndexError::Message(format!(
+            "workspace {workspace:?} termination set is invalid: {err}"
+        ))
+    })
 }
 
 fn workspace_terminations<'a>(

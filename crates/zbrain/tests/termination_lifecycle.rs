@@ -595,6 +595,40 @@ fn lifecycle_duplicate_is_noop() {
     assert_eq!(read_claim(&fx, C).status, CLAIM_STATUS_APPROVED);
 }
 
+#[test]
+fn lifecycle_duplicate_id_other_digest_is_noop() {
+    // The id is already terminated; a later cycle on the same id at another
+    // digest (the approved bytes back with tampered content and a recomputed
+    // digest) leaves the set and head alone and still writes the claim.
+    let fx = fixture("duplicate-id");
+    approve_new(&fx, A, "Refund policy");
+    let approved = std::fs::read(claim_path(&fx, A)).unwrap();
+    Cli::new(&fx, t(4, 9)).revoke(A).unwrap();
+    let set = set_bytes(&fx);
+    let head = std::fs::read(head_path(&fx, WS)).unwrap();
+    assert_eq!(set_lines(&fx).len(), 1);
+
+    std::fs::write(claim_path(&fx, A), &approved).unwrap();
+    let mut claim = read_claim(&fx, A);
+    claim.body = "tampered body text\n".into();
+    claim.verified_digest = zbrain::claims::claim_verification_digest(&claim).unwrap();
+    std::fs::write(
+        claim_path(&fx, A),
+        zbrain::claims::render_claim_markdown(&claim).unwrap(),
+    )
+    .unwrap();
+    assert_ne!(
+        read_claim(&fx, A).verified_digest,
+        set_lines(&fx)[0]["digest"].as_str().unwrap()
+    );
+
+    Cli::new(&fx, t(5, 9)).revoke(A).unwrap();
+    assert_eq!(set_bytes(&fx), set);
+    assert_eq!(std::fs::read(head_path(&fx, WS)).unwrap(), head);
+    assert_eq!(read_claim(&fx, A).status, CLAIM_STATUS_REVOKED);
+    assert!(!intent_path(&fx).exists());
+}
+
 // --- head_* ----------------------------------------------------------------
 
 #[test]

@@ -793,3 +793,172 @@ fn trust_input_set_create_fails_closed() {
     let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
     assert!(outcome.is_err(), "created set left ask ready: {outcome:?}");
 }
+
+// --- T4b: a set entry terminates its claim id at every digest -------------
+
+/// Tampers OLD_ID's body and recomputes its verified.digest without a key;
+/// returns the original signed bytes.
+fn tamper_recompute_digest(paths: &Paths) -> Vec<u8> {
+    let original = std::fs::read(claim_path(paths, OLD_ID)).unwrap();
+    let mut claim = read_claim(paths, OLD_ID);
+    claim.body = "termination marker refunds always need a receipt\n".into();
+    claim.verified_digest = zbrain::claims::claim_verification_digest(&claim).unwrap();
+    write_tampered(paths, &claim);
+    original
+}
+
+fn approve_old(paths: &Paths) {
+    store_at(paths, approved_at())
+        .write_draft("research", draft(OLD_ID, "Refund policy", OLD_BODY))
+        .unwrap();
+    store_at(paths, approved_at())
+        .approve("research", OLD_ID)
+        .unwrap();
+}
+
+/// Restores the signed bytes, reindexes, and checks that no trusted path
+/// serves OLD_ID.
+fn assert_restored_untrusted(paths: &Paths, original: &[u8], finding: &str) {
+    std::fs::write(claim_path(paths, OLD_ID), original).unwrap();
+    let restored = read_claim(paths, OLD_ID);
+    assert_eq!(restored.status, CLAIM_STATUS_APPROVED);
+    let rebuilt = reindex(paths);
+    let outcome = ask(paths, &rfc3339(Utc::now()));
+    assert!(
+        !matches!(&outcome.0, Some(ids) if ids.iter().any(|id| id == OLD_ID)),
+        "SECURITY {finding}: restored claim {OLD_ID} ready in ask; {rebuilt}; {}",
+        outcome.1
+    );
+    let store = ClaimStore::new(paths.clone());
+    let read = store.read_trusted("research", OLD_ID);
+    assert!(
+        !matches!(&read, Ok(claim) if claim.status == CLAIM_STATUS_APPROVED),
+        "SECURITY {finding}: read_trusted served the restored claim as approved"
+    );
+    let scan = store.scan_workspace_trusted("research").unwrap();
+    assert!(
+        !scan.claims.iter().any(|claim| claim.id == OLD_ID),
+        "SECURITY {finding}: scan_workspace_trusted kept the restored claim"
+    );
+}
+
+#[test]
+fn f2_tampered_then_revoked_restore() {
+    let fx = fixture("tampered-revoked-restore");
+    approve_old(&fx.paths);
+    let original = tamper_recompute_digest(&fx.paths);
+    store_at(&fx.paths, terminated_at())
+        .revoke("research", OLD_ID, "owner withdrew claim")
+        .expect("a tampered approved claim stays revocable");
+    assert_eq!(read_claim(&fx.paths, OLD_ID).status, CLAIM_STATUS_REVOKED);
+    assert_restored_untrusted(&fx.paths, &original, "tampered-revoke-restore");
+}
+
+#[test]
+fn f2_tampered_then_superseded_restore() {
+    let fx = fixture("tampered-superseded-restore");
+    approve_old(&fx.paths);
+    let original = tamper_recompute_digest(&fx.paths);
+    store_at(&fx.paths, terminated_at())
+        .write_superseding_draft(
+            "research",
+            OLD_ID,
+            draft(NEW_ID, "Returns policy", NEW_BODY),
+        )
+        .unwrap();
+    store_at(&fx.paths, terminated_at())
+        .approve("research", NEW_ID)
+        .expect("a tampered approved claim stays supersedable");
+    assert_eq!(
+        read_claim(&fx.paths, OLD_ID).status,
+        CLAIM_STATUS_SUPERSEDED
+    );
+    assert_restored_untrusted(&fx.paths, &original, "tampered-supersede-restore");
+}
+
+#[test]
+fn read_asof_uses_earliest_entry() {
+    let fx = fixture("asof-earliest");
+    approve_then_revoke(&fx.paths);
+    let root = workspace_root(&fx.paths, "research");
+    let recorded = zbrain::termination::read_set(&root, "research").unwrap();
+    assert_eq!(recorded.len(), 1);
+    let later = recorded[0].clone();
+    assert_eq!(later.at, rfc3339(terminated_at()));
+    // A second entry for the same id at another digest and an earlier time,
+    // written first so neither first-wins by digest nor last-wins picks it.
+    let earlier = zbrain::termination::TerminationEntry {
+        digest: format!("sha256:{}", "a".repeat(64)),
+        at: "2026-08-12T10:00:00Z".into(),
+        ..later.clone()
+    };
+    let keys = zbrain::signing::KeyStore::open(&fx.paths).unwrap();
+    let head = zbrain::termination::head_path(&fx.paths.key_dir, &fx.paths.runtime_dir, "research")
+        .unwrap();
+    std::fs::remove_file(head).unwrap();
+    std::fs::remove_file(set_file(&fx.paths, "research")).unwrap();
+    zbrain::termination::seed(
+        &keys,
+        &fx.paths.runtime_dir,
+        "research",
+        &root,
+        &[earlier, later],
+        terminated_at(),
+    )
+    .unwrap();
+    assert_eq!(
+        zbrain::termination::read_set(&root, "research")
+            .unwrap()
+            .len(),
+        2
+    );
+    rebuild_in(&fx.paths, "research").unwrap();
+    let before = ask_in(&fx.paths, "research", &[], QUERY, "2026-08-10T00:00:00Z");
+    assert!(ready_with(&before, OLD_ID), "control: {before:?}");
+    let between = ask_in(&fx.paths, "research", &[], QUERY, "2026-08-15T00:00:00Z");
+    assert!(
+        !ready_with(&between, OLD_ID),
+        "as-of between two entries trusted the claim past its earliest termination: {between:?}"
+    );
+}
+
+#[test]
+fn f2_tampered_restore_with_forged_index() {
+    // The query path's own lookup: the index is forged to match the
+    // restored bytes, so only trusted_claim_at stands between them and ask.
+    let fx = fixture("tampered-restore-forged");
+    approve_old(&fx.paths);
+    let original = tamper_recompute_digest(&fx.paths);
+    store_at(&fx.paths, terminated_at())
+        .revoke("research", OLD_ID, "owner withdrew claim")
+        .unwrap();
+    rebuild_in(&fx.paths, "research").unwrap();
+    std::fs::write(claim_path(&fx.paths, OLD_ID), &original).unwrap();
+    forge_index_approved(&fx.paths, "research");
+    // The indexed row still carries the tampered body and digest; bind it to
+    // the restored canonical file. Both bodies match QUERY in the FTS index.
+    let restored = read_claim(&fx.paths, OLD_ID);
+    let db = IndexStore::new(fx.paths.clone())
+        .database_path("research")
+        .unwrap();
+    let changed = rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "update claims set body = ?, verification_digest = ? where id = ?",
+            rusqlite::params![&restored.body, &restored.verified_digest, OLD_ID],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let outcome = ask(&fx.paths, &rfc3339(Utc::now()));
+    assert!(
+        !matches!(&outcome.0, Some(ids) if ids.iter().any(|id| id == OLD_ID)),
+        "SECURITY forged index: restored claim ready; {}",
+        outcome.1
+    );
+    let as_of = ask(&fx.paths, "2026-08-10T00:00:00Z");
+    assert!(
+        !matches!(&as_of.0, Some(ids) if ids.iter().any(|id| id == OLD_ID)),
+        "SECURITY forged index as-of: restored approved claim with its id in the set trusted; {}",
+        as_of.1
+    );
+}

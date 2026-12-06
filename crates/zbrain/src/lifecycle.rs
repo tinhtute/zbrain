@@ -366,8 +366,8 @@ impl ClaimStore {
         .map_err(|err| termination_message(workspace, err))
     }
 
-    /// Append each entry in its own intent, line, head cycle. A duplicate
-    /// `(id, digest)` changes nothing, so a re-run after a crash between the
+    /// Append each entry in its own intent, line, head cycle. A claim id
+    /// already in the set (at any digest) changes nothing, so a re-run after a crash between the
     /// head and the canonical write completes the job.
     fn record_terminations_unlocked(
         &self,

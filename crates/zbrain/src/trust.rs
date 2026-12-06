@@ -49,9 +49,9 @@ pub struct TrustValidator {
     failures: HashMap<String, TrustFailure>,
     visit_count: HashMap<String, usize>,
     active_roots: HashMap<String, bool>,
-    /// (id, verified digest) pairs in the workspace termination set: an
-    /// approved claim with one of them is dead, as a root or a support.
-    terminated: HashSet<(String, String)>,
+    /// Claim ids in the workspace termination set: an approved claim with
+    /// one of them is dead at every digest, as a root or a support.
+    terminated: HashSet<String>,
 }
 
 impl TrustValidator {
@@ -98,7 +98,7 @@ impl TrustValidator {
                 ))
             })?
             .into_iter()
-            .map(|entry| (entry.id, entry.digest))
+            .map(|entry| entry.id)
             .collect();
         let store = store.paths.clone();
         let workspace = workspace.to_string();
@@ -109,10 +109,7 @@ impl TrustValidator {
     }
 
     fn is_terminated(&self, claim: &Claim) -> bool {
-        !self.terminated.is_empty()
-            && self
-                .terminated
-                .contains(&(claim.id.clone(), claim.verified_digest.clone()))
+        self.terminated.contains(&claim.id)
     }
 
     pub fn visit_count(&self, id: &str) -> usize {
