@@ -104,7 +104,7 @@ lane: high-risk
   - MCP: `memory_ask` (`as_of`) and `claim_lifecycle apply`.
   - New seam, confirmed by the owner on 2026-12-06: the `termination.rs` API and the three file formats above.
 - phase_slug: `revoke-tracer`
-  status: planned
+  status: in-progress
   - goal: R1, R2, R3, R4 (reindex and set membership) | depends_on: none
   - surfaces: `termination.rs` (new), `signing.rs`, `lifecycle.rs`, `transition.rs`, `approval.rs`, `workspace.rs`, `cli.rs`, `index.rs`, `manifest.rs`, `index_state.rs`, `query.rs`, `trust.rs`, `mcp/gateway.rs` (as_of only), `tests/termination_head.rs` and `tests/termination_lifecycle.rs` (both new) | avoided: `view.rs`, the upgrade ceremony, docs
   - escalate_when: rejecting by `(id, digest)` would also reject a legitimate claim, or F1 cannot be closed without changing the OKF claim format.
@@ -187,12 +187,14 @@ lane: high-risk
   - phase check: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && make smoke && git diff --check`
 
 ## Log
+- 2026-12-06T05:01:01Z — revoke-tracer — start — wave 1 (T1 repro tests, T2 termination.rs) on sub-agents in worktrees; base 482f455
+- 2026-12-06T05:01:43Z — revoke-tracer — decision — baseline: 482f455 cargo test --workspace rc=0 (all suites ok, lib 440 passed)
 
 ## Validation
 
 ## Current State and Next Action
-- active_phase: none
-- lifecycle_status: planned
+- active_phase: revoke-tracer
+- lifecycle_status: in-progress
 - blockers: none
 - open_items: none
-- exact_next_action: work full phase revoke-tracer
+- exact_next_action: run wave 1 (T1, T2) of revoke-tracer
