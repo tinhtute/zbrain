@@ -79,10 +79,14 @@ fn store_at(paths: &Paths, at: DateTime<Utc>) -> ClaimStore {
 }
 
 fn write_approved(paths: &Paths, at: DateTime<Utc>, claim: &Claim) {
+    write_approved_in(paths, "research", at, claim);
+}
+
+fn write_approved_in(paths: &Paths, workspace: &str, at: DateTime<Utc>, claim: &Claim) {
     store_at(paths, at)
-        .write_draft("research", claim.clone())
+        .write_draft(workspace, claim.clone())
         .unwrap();
-    store_at(paths, at).approve("research", &claim.id).unwrap();
+    store_at(paths, at).approve(workspace, &claim.id).unwrap();
 }
 
 fn write_claim_file(paths: &Paths, id: &str, contents: &[u8]) {
@@ -92,7 +96,11 @@ fn write_claim_file(paths: &Paths, id: &str, contents: &[u8]) {
 }
 
 fn rebuild(paths: &Paths) {
-    let summary = IndexStore::new(paths.clone()).rebuild("research").unwrap();
+    rebuild_in(paths, "research");
+}
+
+fn rebuild_in(paths: &Paths, workspace: &str) {
+    let summary = IndexStore::new(paths.clone()).rebuild(workspace).unwrap();
     assert_eq!(
         summary.rebuild_state, REBUILD_STATUS_CLEAN,
         "invalid={:?}",
@@ -633,5 +641,106 @@ fn unsigned_historical_declarer_does_not_block_target() {
         unsigned.claims
     );
     assert!(unsigned.conflicts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Asks `research` with `personal` as a read-only `--include`.
+fn ask_with_personal(paths: &Paths, query: &str) -> TrustedQueryResponse {
+    trusted_query(
+        paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            includes: vec!["personal".into()],
+            query: query.into(),
+            limit: 10,
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+fn add_personal_workspace(paths: &Paths) {
+    create_workspace(
+        paths,
+        "personal",
+        &FixedClock::new(Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap()),
+    )
+    .unwrap();
+}
+
+/// The target ranks in the page from an `--include` workspace; its declarer
+/// lives in that same workspace and ranks outside the page.
+#[test]
+fn declarer_in_included_workspace_blocks_target() {
+    let (dir, paths) = conflict_paths("include-declarer");
+    add_personal_workspace(&paths);
+    let t1 = Utc.with_ymd_and_hms(2026, 8, 5, 10, 0, 0).unwrap();
+    write_approved_in(
+        &paths,
+        "personal",
+        t1,
+        &conflict_claim(TARGET, "Window B", "deploy window is tuesday\n", &[]),
+    );
+    write_approved_in(
+        &paths,
+        "personal",
+        t1,
+        &conflict_claim(
+            DECLARING,
+            "Window A",
+            "deploy window is friday\n",
+            &[TARGET],
+        ),
+    );
+    rebuild(&paths);
+    rebuild_in(&paths, "personal");
+
+    let response = ask_with_personal(&paths, "tuesday");
+    assert_eq!(
+        response.status, QUERY_STATUS_BLOCKED,
+        "claims={:?}",
+        response.claims
+    );
+    assert_eq!(response.conflicts.len(), 1);
+    assert_eq!(response.conflicts[0].workspace, "personal");
+    let mut ids = response.conflicts[0].claim_ids.clone();
+    ids.sort();
+    assert_eq!(ids, vec![DECLARING.to_string(), TARGET.to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A declaration is scoped to its own workspace: a claim in `personal` that
+/// names an id does not block the claim with that id in `research`.
+#[test]
+fn declarer_in_other_workspace_does_not_block_target() {
+    let (dir, paths) = conflict_paths("cross-workspace-declarer");
+    add_personal_workspace(&paths);
+    let t1 = Utc.with_ymd_and_hms(2026, 8, 5, 10, 0, 0).unwrap();
+    write_approved(
+        &paths,
+        t1,
+        &conflict_claim(TARGET, "Window B", "deploy window is tuesday\n", &[]),
+    );
+    write_approved_in(
+        &paths,
+        "personal",
+        t1,
+        &conflict_claim(
+            DECLARING,
+            "Window A",
+            "deploy window is friday\n",
+            &[TARGET],
+        ),
+    );
+    rebuild(&paths);
+    rebuild_in(&paths, "personal");
+
+    let response = ask_with_personal(&paths, "tuesday");
+    assert_eq!(
+        response.status, QUERY_STATUS_READY,
+        "claims={:?} conflicts={:?}",
+        response.claims, response.conflicts
+    );
+    assert!(response.conflicts.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
