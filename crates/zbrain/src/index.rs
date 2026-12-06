@@ -37,6 +37,10 @@ pub enum IndexError {
     Rusqlite(rusqlite::Error),
     Claim(ClaimError),
     Message(String),
+    /// The workspace's termination set does not verify against its live
+    /// signed head (or a termination write is pending); `reindex` cannot
+    /// clear it, a lifecycle command or key recovery must.
+    Termination(String),
     /// Markdown under `wiki/` that is not a claim in a wiki tier makes the
     /// rebuild reject the index, and `reindex` alone cannot clear it.
     /// `files` are wiki-relative paths; `other_invalid` counts the other
@@ -55,7 +59,7 @@ impl std::fmt::Display for IndexError {
             Self::Io(source) => write!(f, "{source}"),
             Self::Rusqlite(source) => write!(f, "{source}"),
             Self::Claim(source) => write!(f, "{source}"),
-            Self::Message(message) => write!(f, "{message}"),
+            Self::Message(message) | Self::Termination(message) => write!(f, "{message}"),
             Self::WikiMarkdown { message, .. } => write!(f, "{message}"),
         }
     }
@@ -462,7 +466,7 @@ impl IndexStore {
         // The head the index recorded only detects a stale index: it must be
         // the live head (or both absent, for a legacy workspace).
         let live = live_termination_set(&self.paths, workspace, &workspace_root)
-            .map_err(IndexError::Message)?;
+            .map_err(IndexError::Termination)?;
         let recorded_head = index_state::read_termination_state(&conn).map_err(|err| {
             IndexError::Message(format!(
                 "workspace {workspace:?} index state is malformed or missing: {err}; run zbrain reindex"
@@ -625,7 +629,7 @@ impl IndexStore {
     fn verify_termination_set(&self, workspace: &str) -> Result<Option<(u64, String)>, IndexError> {
         let root = validate_workspace(&self.paths, workspace)?;
         let live =
-            live_termination_set(&self.paths, workspace, &root).map_err(IndexError::Message)?;
+            live_termination_set(&self.paths, workspace, &root).map_err(IndexError::Termination)?;
         Ok(live.map(|set| (set.head().counter, set.head().set_digest.clone())))
     }
 

@@ -268,12 +268,21 @@ impl App {
         let mut freshness_failed = false;
         // Some(other_invalid) when non-claim wiki Markdown blocks the index.
         let mut wiki_markdown: Option<i64> = None;
-        if let Err(err) = IndexStore::new(self.paths.clone()).check_fresh(&workspace) {
-            if let crate::index::IndexError::WikiMarkdown { other_invalid, .. } = &err {
-                wiki_markdown = Some(*other_invalid);
+        // A live-head failure is named by the head checks below; it surfaces
+        // here only when they found nothing to name.
+        let mut termination_err: Option<String> = None;
+        match IndexStore::new(self.paths.clone()).check_fresh(&workspace) {
+            Ok(_) => {}
+            Err(crate::index::IndexError::Termination(message)) => {
+                termination_err = Some(message);
             }
-            findings.push(err.to_string());
-            freshness_failed = true;
+            Err(err) => {
+                if let crate::index::IndexError::WikiMarkdown { other_invalid, .. } = &err {
+                    wiki_markdown = Some(*other_invalid);
+                }
+                findings.push(err.to_string());
+                freshness_failed = true;
+            }
         }
         let structural = crate::lint::structural_findings(&self.paths, &workspace)
             .map_err(|err| CliError::failure(err.to_string()))?;
@@ -318,6 +327,12 @@ impl App {
                         unsigned.join(", ")
                     ));
                 }
+            }
+        }
+        if let Some(message) = termination_err {
+            if !head_findings {
+                findings.push(message);
+                freshness_failed = true;
             }
         }
         if probe {
