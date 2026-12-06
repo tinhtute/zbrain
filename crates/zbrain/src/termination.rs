@@ -727,16 +727,15 @@ fn write_head(
 }
 
 /// The intent body: `{sha256(line)}\n` followed by the line itself.
-/// Written 0600 through temp + fsync + rename, then the directory is synced.
+/// Written 0600 through temp + fsync + rename + directory fsync
+/// (`signing::write_key_file`).
 fn write_intent(location: &Location, workspace: &str, line: &[u8]) -> Result<(), TerminationError> {
     location.create_head_dirs()?;
     let mut body = format!("{}\n", sha256_hex(line)).into_bytes();
     body.extend_from_slice(line);
     signing::write_key_file(&location.head_dir, &intent_file_name(workspace)?, &body)
         .map_err(key_invalid)?;
-    std::fs::File::open(&location.head_dir)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|err| invalid(format!("sync {}: {err}", location.head_dir.display())))
+    Ok(())
 }
 
 /// The intended line: one `\n`-terminated line whose sha256 is the header
@@ -780,9 +779,11 @@ fn truncate_set(set: &Path, len: usize) -> Result<(), TerminationError> {
         .map_err(|err| invalid(format!("sync {}: {err}", set.display())))
 }
 
+/// Unlink the intent, then fsync its directory so the removal is durable.
 fn remove_intent(location: &Location) -> Result<(), TerminationError> {
     std::fs::remove_file(&location.intent)
-        .map_err(|err| invalid(format!("remove {}: {err}", location.intent.display())))
+        .map_err(|err| invalid(format!("remove {}: {err}", location.intent.display())))?;
+    sync_dir(&location.head_dir)
 }
 
 fn ensure_set_dir(set: &Path) -> Result<(), TerminationError> {
@@ -1028,6 +1029,244 @@ fn write_set_atomic(set: &Path, bytes: &[u8]) -> Result<(), TerminationError> {
             set.display()
         ))
     })
+}
+
+/// What `doctor` reports about one workspace's termination head. Each
+/// variant names one failure case; the display text starts with
+/// `termination head: ` and names the case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadFinding {
+    /// No head and no set lines: the workspace was never seeded (NG6).
+    Unseeded(String),
+    /// Set lines exist but the head is missing.
+    SetWithoutHead(PathBuf),
+    /// The head signs lines but the set file is gone.
+    HeadWithoutSet { counter: u64, set: PathBuf },
+    /// The head verifies but the set bytes are not what it signs.
+    SetDigestMismatch(String),
+    /// The head signature, its encoding or its key is not valid.
+    BadSignature(String),
+    /// The signing key is known but refuses the head's `signed_at`
+    /// (retired before it, or revoked).
+    KeyRefused(String),
+    /// An interrupted append left its intent file.
+    PendingIntent(PathBuf),
+    /// Malformed files, loose modes, placement or I/O.
+    Invalid(String),
+}
+
+impl std::fmt::Display for HeadFinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unseeded(workspace) => write!(
+                f,
+                "termination head: workspace {workspace} is not seeded; revoke and supersede \
+                 refuse until it is, and reads cannot block a resurrected claim (NG6)"
+            ),
+            Self::SetWithoutHead(set) => write!(
+                f,
+                "termination head: set without a head: {} has entries but no signed head \
+                 covers them; trusted reads fail closed",
+                set.display()
+            ),
+            Self::HeadWithoutSet { counter, set } => write!(
+                f,
+                "termination head: head counter {counter} > 0 without a set: {} is missing; \
+                 trusted reads fail closed",
+                set.display()
+            ),
+            Self::SetDigestMismatch(message) => write!(
+                f,
+                "termination head: set digest differs from the head: {message}; trusted \
+                 reads fail closed"
+            ),
+            Self::BadSignature(message) => {
+                write!(f, "termination head: bad signature: {message}")
+            }
+            Self::KeyRefused(message) => {
+                write!(f, "termination head: key refused at signed_at: {message}")
+            }
+            Self::PendingIntent(path) => write!(
+                f,
+                "termination head: pending intent {}: a termination write was interrupted; \
+                 the next lifecycle command (for example `zbrain claim revoke`) resolves it",
+                path.display()
+            ),
+            Self::Invalid(message) => write!(f, "termination head: {message}"),
+        }
+    }
+}
+
+/// Verify the head and set like [`verify`], and on failure name the case.
+/// Read-only.
+pub fn diagnose(
+    store: &KeyStore,
+    runtime_dir: &Path,
+    workspace: &str,
+    workspace_root: &Path,
+) -> Result<VerifiedSet, HeadFinding> {
+    let location = locate(store, runtime_dir, workspace, workspace_root)
+        .map_err(|err| HeadFinding::Invalid(err.to_string()))?;
+    let err = match verify_at(store, &location, workspace) {
+        Ok((set, _)) => return Ok(set),
+        Err(err) => err,
+    };
+    Err(match err {
+        TerminationError::PendingIntent(path) => HeadFinding::PendingIntent(path),
+        TerminationError::NoHead => match read_set_file(workspace_root) {
+            Ok(Some(bytes)) if !bytes.is_empty() => HeadFinding::SetWithoutHead(location.set),
+            Ok(_) => HeadFinding::Unseeded(workspace.to_string()),
+            Err(err) => HeadFinding::Invalid(err.to_string()),
+        },
+        TerminationError::BadSignature(message) => {
+            let refused = read_head_unverified(&location).ok().is_some_and(|head| {
+                store
+                    .keys()
+                    .iter()
+                    .find(|key| key.key_id == head.key_id)
+                    .is_some_and(|key| signing::key_allows_at(key, &head.signed_at).is_err())
+            });
+            if refused {
+                HeadFinding::KeyRefused(message)
+            } else {
+                HeadFinding::BadSignature(message)
+            }
+        }
+        TerminationError::HeadMismatch(message) => {
+            let head = read_head_unverified(&location).ok();
+            let set_missing = matches!(read_set_file(workspace_root), Ok(None));
+            match head {
+                Some(head) if set_missing && head.counter > 0 => HeadFinding::HeadWithoutSet {
+                    counter: head.counter,
+                    set: location.set,
+                },
+                _ => HeadFinding::SetDigestMismatch(message),
+            }
+        }
+        TerminationError::Invalid(message) => HeadFinding::Invalid(message),
+    })
+}
+
+/// The head file parsed and validated, without its signature check.
+fn read_head_unverified(location: &Location) -> Result<Head, TerminationError> {
+    signing::check_file(&location.head).map_err(key_invalid)?;
+    let bytes = std::fs::read(&location.head)
+        .map_err(|err| invalid(format!("read {}: {err}", location.head.display())))?;
+    parse_head(&bytes)
+}
+
+/// A head that verified, with its set, under the anchor as it stood before a
+/// key recovery.
+#[derive(Debug, Clone)]
+pub struct RotationHead {
+    workspace: String,
+    workspace_root: PathBuf,
+    head: Head,
+}
+
+impl RotationHead {
+    pub fn workspace(&self) -> &str {
+        &self.workspace
+    }
+}
+
+/// Every head of this runtime, each verified under `previous` (the
+/// pre-recovery anchor) with its set digest and line count. Read-only. Any
+/// failure (a bad or refused signature, a set that differs, a pending intent,
+/// a missing workspace) refuses the whole rotation, so a recovery never
+/// re-signs a head it could not verify. Heads of other runtimes are left to
+/// keep verifying under the retired key.
+pub fn check_heads_for_rotation(
+    previous: &KeyStore,
+    runtime_dir: &Path,
+    workspace_root: impl Fn(&str) -> Result<PathBuf, String>,
+) -> Result<Vec<RotationHead>, TerminationError> {
+    signing::check_placement(previous.dir(), runtime_dir).map_err(key_invalid)?;
+    signing::check_directory(previous.dir()).map_err(key_invalid)?;
+    let dir = head_dir(previous.dir(), runtime_dir)?;
+    let heads = dir.parent().unwrap_or(&dir);
+    for candidate in [heads, dir.as_path()] {
+        if !exists(candidate)? {
+            return Ok(Vec::new());
+        }
+        signing::check_directory(candidate).map_err(key_invalid)?;
+    }
+    let mut workspaces = std::collections::BTreeSet::new();
+    let listing =
+        std::fs::read_dir(&dir).map_err(|err| invalid(format!("read {}: {err}", dir.display())))?;
+    for entry in listing {
+        let entry = entry.map_err(|err| invalid(format!("read {}: {err}", dir.display())))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with('.') {
+            continue;
+        }
+        if let Some(workspace) = name
+            .strip_suffix(".yaml")
+            .or_else(|| name.strip_suffix(".pending"))
+        {
+            workspaces.insert(workspace.to_string());
+        }
+    }
+    let mut checked = Vec::with_capacity(workspaces.len());
+    for workspace in workspaces {
+        let refuse = |err: &dyn std::fmt::Display| {
+            invalid(format!(
+                "termination head for workspace {workspace} does not verify: {err}"
+            ))
+        };
+        let root = workspace_root(&workspace).map_err(|err| refuse(&err))?;
+        let location =
+            locate(previous, runtime_dir, &workspace, &root).map_err(|err| refuse(&err))?;
+        let (verified, _) =
+            verify_at(previous, &location, &workspace).map_err(|err| refuse(&err))?;
+        checked.push(RotationHead {
+            workspace,
+            workspace_root: root,
+            head: verified.head,
+        });
+    }
+    Ok(checked)
+}
+
+/// Re-sign a head that [`check_heads_for_rotation`] verified under the active key
+/// of `store`. The head file must still be exactly the verified head and the
+/// set must still hash to it; counter and set digest are carried over, never
+/// recomputed. The caller holds the workspace lock.
+pub fn resign_head(
+    store: &KeyStore,
+    runtime_dir: &Path,
+    checked: &RotationHead,
+    now: DateTime<Utc>,
+) -> Result<(), TerminationError> {
+    let workspace = checked.workspace.as_str();
+    let location = locate(store, runtime_dir, workspace, &checked.workspace_root)?;
+    if location.intent_pending()? {
+        return Err(TerminationError::PendingIntent(location.intent));
+    }
+    if !location.head_present()? {
+        return Err(TerminationError::NoHead);
+    }
+    if read_head_unverified(&location)? != checked.head {
+        return Err(TerminationError::HeadMismatch(
+            "the head changed after it was verified".into(),
+        ));
+    }
+    let bytes = read_set_bytes(&location.set)?;
+    if sha256_hex(&bytes) != checked.head.set_digest || line_count(&bytes) != checked.head.counter {
+        return Err(TerminationError::HeadMismatch(
+            "the set changed after it was verified".into(),
+        ));
+    }
+    write_head(
+        store,
+        &location,
+        workspace,
+        checked.head.counter,
+        checked.head.set_digest.clone(),
+        now,
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

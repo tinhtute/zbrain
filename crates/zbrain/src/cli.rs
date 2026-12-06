@@ -294,9 +294,13 @@ impl App {
                 }
             }
         }
+        let mut head_findings = false;
         match crate::signing::KeyStore::open(&self.paths) {
             Err(err) => findings.push(format!("approval signing key unavailable: {err}")),
-            Ok(_) => {
+            Ok(keys) => {
+                let before = findings.len();
+                self.termination_findings(&keys, &workspace, &mut findings);
+                head_findings = findings.len() > before;
                 let (upgradable, unsigned) = ClaimStore::new(self.paths.clone())
                     .unsigned_approved_claims(&workspace)
                     .map_err(|err| CliError::failure(err.to_string()))?;
@@ -341,6 +345,8 @@ impl App {
             };
         } else if !freshness_failed && !structural.is_empty() {
             next_action = "review structural findings";
+        } else if !freshness_failed && head_findings {
+            next_action = "review termination head findings";
         }
         #[derive(Serialize)]
         struct DoctorOutput<'a> {
@@ -364,6 +370,55 @@ impl App {
             return Err(CliError::usage("doctor found domain findings"));
         }
         Ok(())
+    }
+
+    /// Doctor checks of the workspace's signed termination head: each failure
+    /// case is named, and every approved claim whose id the verified set
+    /// already terminates gets the revoke command that finishes it.
+    fn termination_findings(
+        &self,
+        keys: &crate::signing::KeyStore,
+        workspace: &str,
+        findings: &mut Vec<String>,
+    ) {
+        let root = match crate::boundary::validate_workspace(&self.paths, workspace) {
+            Ok(root) => root,
+            Err(err) => {
+                findings.push(format!("termination head: {err}"));
+                return;
+            }
+        };
+        let set =
+            match crate::termination::diagnose(keys, &self.paths.runtime_dir, workspace, &root) {
+                Ok(set) => set,
+                Err(finding) => {
+                    findings.push(finding.to_string());
+                    return;
+                }
+            };
+        if set.entries().is_empty() {
+            return;
+        }
+        let scan = match ClaimStore::new(self.paths.clone()).scan_workspace(workspace) {
+            Ok(scan) => scan,
+            Err(err) => {
+                findings.push(format!("termination head: claim scan failed: {err}"));
+                return;
+            }
+        };
+        for claim in &scan.claims {
+            if claim.status != claims::CLAIM_STATUS_APPROVED {
+                continue;
+            }
+            if let Some(entry) = set.get(&claim.id) {
+                findings.push(format!(
+                    "claim {} is approved on disk but the signed termination set {} it at {}; \
+                     it is never trusted. Finish it: zbrain claim revoke --workspace {workspace} {} \
+                     --reason 'terminated in the signed set'",
+                    claim.id, entry.kind, entry.at, claim.id
+                ));
+            }
+        }
     }
 
     fn run_mcp(&mut self, args: &[String]) -> Result<(), CliError> {
@@ -1160,10 +1215,32 @@ impl App {
         let recovery = crate::signing::KeyStore::recover(&self.paths, self.clock.now())
             .map_err(|err| CliError::failure(err.to_string()))?;
         let retired = recovery.retired_key_ids();
+        // Every termination head of this runtime must verify, with its set,
+        // under the previous anchor before anything is written: re-signing an
+        // unverified head would launder whatever a writer changed.
+        let heads = crate::termination::check_heads_for_rotation(
+            &recovery.previous_store(),
+            &self.paths.runtime_dir,
+            |workspace| {
+                crate::boundary::validate_workspace(&self.paths, workspace)
+                    .map_err(|err| err.to_string())
+            },
+        )
+        .map_err(|err| {
+            CliError::failure(format!("key recovery refused, nothing was written: {err}"))
+        })?;
         let _ = writeln!(
             self.stderr,
             "recovering the approval key: the private key is gone"
         );
+        if !heads.is_empty() {
+            let names: Vec<&str> = heads.iter().map(|head| head.workspace()).collect();
+            let _ = writeln!(
+                self.stderr,
+                "termination heads verified under the previous key, re-signed after commit: {}",
+                names.join(", ")
+            );
+        }
         if !retired.is_empty() {
             let _ = writeln!(
                 self.stderr,
@@ -1186,6 +1263,34 @@ impl App {
         let report = recovery
             .commit()
             .map_err(|err| CliError::failure(err.to_string()))?;
+        // Re-sign each verified head under the new key, carrying its counter
+        // and set digest over. A crash before this point is safe: the heads
+        // still verify under the retired key for signed_at before retirement.
+        let store = crate::signing::KeyStore::open(&self.paths)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        for head in &heads {
+            let resign =
+                crate::coordination::acquire_workspace_lock(&self.paths, head.workspace(), true)
+                    .map_err(|err| err.to_string())
+                    .and_then(|_lock| {
+                        crate::termination::resign_head(
+                            &store,
+                            &self.paths.runtime_dir,
+                            head,
+                            self.clock.now(),
+                        )
+                        .map_err(|err| err.to_string())
+                    });
+            if let Err(err) = resign {
+                return Err(CliError::failure(format!(
+                    "key recovered as {}, but re-signing the termination head of workspace {} \
+                     failed: {err}; run `zbrain doctor --workspace {}`",
+                    report.key_id,
+                    head.workspace(),
+                    head.workspace()
+                )));
+            }
+        }
         self.write_key_init(&report, Some(retired), Vec::new())
     }
 

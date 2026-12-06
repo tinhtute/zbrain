@@ -248,6 +248,17 @@ impl KeyRecovery {
         &self.key_id
     }
 
+    /// The anchor as it stands before this recovery commits. It verifies
+    /// what the previous keys signed (termination heads are checked with it
+    /// before they are re-signed); it cannot sign, because the private key
+    /// is lost.
+    pub fn previous_store(&self) -> KeyStore {
+        KeyStore {
+            dir: self.dir.clone(),
+            keys: self.previous.clone(),
+        }
+    }
+
     /// Keys this recovery retires. Their claims keep verifying: a retired key
     /// is trusted for approvals before its retirement instant. A key that is
     /// already retired or revoked keeps its state and is not listed.
@@ -940,6 +951,10 @@ pub(crate) fn write_key_file(dir: &Path, name: &str, contents: &[u8]) -> Result<
             final_path.display()
         ))
     })?;
+    // Make the rename durable: fsync the directory that holds the new entry.
+    std::fs::File::open(dir)
+        .and_then(|handle| handle.sync_all())
+        .map_err(|err| KeyError::new(format!("sync {}: {err}", dir.display())))?;
     Ok(final_path)
 }
 

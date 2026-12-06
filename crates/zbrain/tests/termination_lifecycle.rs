@@ -815,3 +815,275 @@ fn intent_multi_supersede_crash() {
     assert_eq!(head_counter(&fx), 2);
     assert!(!intent_path(&fx).exists());
 }
+
+// --- rotate_* and doctor_* (T5b) -------------------------------------------
+
+/// Deletes the owner private key: the loss `key init --recover` is for.
+fn lose_private_key(fx: &Fixture) {
+    std::fs::remove_file(fx.paths.key_dir.join("approval.ed25519")).unwrap();
+}
+
+/// Runs `key init --recover` and types back the key id it prints.
+fn recover(fx: &Fixture, at: DateTime<Utc>) -> Result<serde_json::Value, CliError> {
+    let mut cli = Cli::new(fx, at);
+    let printed = SharedOut::default();
+    cli.app.stderr = Box::new(printed.clone());
+    cli.app.prompt = PromptSource::Live(Box::new(move || {
+        let text = String::from_utf8(printed.0.borrow().clone()).unwrap();
+        text.split("new key id: ")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .expect("recover must print the new key id")
+            .trim()
+            .to_string()
+    }));
+    let out = cli.run(&["key", "init", "--recover"])?;
+    Ok(serde_json::from_str(&out).unwrap())
+}
+
+/// Runs `doctor` and returns its exit code and its findings joined.
+fn doctor(fx: &Fixture, at: DateTime<Utc>) -> (i32, String) {
+    let mut cli = Cli::new(fx, at);
+    let code = match cli.run(&["doctor", "--workspace", WS]) {
+        Ok(_) => 0,
+        Err(err) => err.exit_code(),
+    };
+    let out = String::from_utf8(cli.out.0.borrow().clone()).unwrap();
+    let parsed: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|err| panic!("{err}: {out}"));
+    let findings = parsed["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no findings: {out}"))
+        .iter()
+        .map(|finding| finding.as_str().unwrap().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (code, findings)
+}
+
+/// Approves A and revokes it: a seeded workspace with one set entry.
+fn revoked_fixture(name: &str) -> (Fixture, Claim) {
+    let fx = fixture(name);
+    let approved = approve_new(&fx, A, "Refund policy");
+    Cli::new(&fx, t(4, 9)).revoke(A).unwrap();
+    assert_eq!(head_counter(&fx), 1);
+    (fx, approved)
+}
+
+#[test]
+fn rotate_verifies_before_resign() {
+    let (fx, _) = revoked_fixture("rotate-verify");
+    let old_key = head_field(&fx, WS, "key_id");
+    let set = set_bytes(&fx);
+    // A writer empties the set: re-signing now would launder the removal.
+    std::fs::write(set_path(&fx), b"").unwrap();
+    lose_private_key(&fx);
+    let before = snapshot(&fx.dir);
+    let err = recover(&fx, t(5, 9)).expect_err("recover must refuse a head that does not verify");
+    assert!(
+        err.to_string().contains("termination") && err.to_string().contains(WS),
+        "{err}"
+    );
+    assert_eq!(snapshot(&fx.dir), before, "a refused recover changed files");
+
+    // With the set restored the head verifies under the retired key, so the
+    // recovery commits and re-signs it under the new key, unchanged.
+    std::fs::write(set_path(&fx), &set).unwrap();
+    let digest = head_field(&fx, WS, "set_digest");
+    let report = recover(&fx, t(5, 9)).unwrap();
+    let new_key = report["key_id"].as_str().unwrap().to_string();
+    assert_ne!(new_key, old_key);
+    assert_eq!(head_field(&fx, WS, "key_id"), new_key);
+    assert_eq!(head_field(&fx, WS, "set_digest"), digest);
+    assert_eq!(head_counter(&fx), 1);
+    assert_eq!(head_field(&fx, WS, "signed_at"), rfc3339(t(5, 9)));
+}
+
+#[test]
+fn rotate_refuses_revoked_key_head() {
+    let (fx, _) = revoked_fixture("rotate-revoked");
+    let key_id = head_field(&fx, WS, "key_id");
+    let public = std::fs::read_to_string(fx.paths.key_dir.join("approval.pub")).unwrap();
+    // No CLI marks a key revoked (NG8): the owner edits the anchor by hand.
+    let state = fx.paths.key_dir.join("approval.keys.yaml");
+    std::fs::write(
+        &state,
+        format!(
+            "schema: zbrain.approval-keys/v1\nkeys:\n  - key_id: \"{key_id}\"\n    alg: ed25519\n    public_key: \"{}\"\n    state: revoked\n    created_at: \"{}\"\n    revoked_at: \"{}\"\n",
+            public.trim(),
+            rfc3339(t(1, 9)),
+            rfc3339(t(4, 10)),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
+    lose_private_key(&fx);
+
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings}");
+    assert!(findings.contains("key refused at signed_at"), "{findings}");
+
+    let before = snapshot(&fx.dir);
+    let err = recover(&fx, t(5, 9)).expect_err("a head signed by a revoked key must fail closed");
+    assert!(err.to_string().contains("revoked"), "{err}");
+    assert_eq!(snapshot(&fx.dir), before, "a refused recover changed files");
+}
+
+#[test]
+fn rotate_then_revoke_appends() {
+    let (fx, _) = revoked_fixture("rotate-append");
+    approve_new(&fx, B, "Return window");
+    let digest = head_field(&fx, WS, "set_digest");
+    lose_private_key(&fx);
+    let report = recover(&fx, t(5, 9)).unwrap();
+    let new_key = report["key_id"].as_str().unwrap().to_string();
+    assert_eq!(head_field(&fx, WS, "key_id"), new_key);
+    assert_eq!(head_field(&fx, WS, "set_digest"), digest);
+
+    Cli::new(&fx, t(6, 9)).revoke(B).unwrap();
+    let lines = set_lines(&fx);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1]["id"], B);
+    assert_eq!(head_counter(&fx), 2);
+    assert_eq!(head_field(&fx, WS, "key_id"), new_key);
+    assert_eq!(read_claim(&fx, B).status, CLAIM_STATUS_REVOKED);
+}
+
+#[test]
+fn doctor_names_head_mismatch() {
+    let (fx, _) = revoked_fixture("doctor-mismatch");
+    // Same line count, different bytes: the termination time moved.
+    let edited = String::from_utf8(set_bytes(&fx))
+        .unwrap()
+        .replace(&rfc3339(t(4, 9)), &rfc3339(t(28, 9)));
+    std::fs::write(set_path(&fx), edited).unwrap();
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings}");
+    assert!(
+        findings.contains("termination head: set digest differs from the head"),
+        "{findings}"
+    );
+}
+
+#[test]
+fn doctor_names_set_without_head() {
+    let (fx, _) = revoked_fixture("doctor-no-head");
+    std::fs::remove_file(head_path(&fx, WS)).unwrap();
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings}");
+    assert!(
+        findings.contains("termination head: set without a head"),
+        "{findings}"
+    );
+}
+
+#[test]
+fn doctor_names_head_without_set() {
+    let (fx, _) = revoked_fixture("doctor-no-set");
+    std::fs::remove_file(set_path(&fx)).unwrap();
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings}");
+    assert!(
+        findings.contains("termination head: head counter 1 > 0 without a set"),
+        "{findings}"
+    );
+}
+
+#[test]
+fn doctor_names_pending_intent() {
+    let (fx, approved) = revoked_fixture("doctor-intent");
+    write_intent(
+        &fx,
+        &entry_line(B, &approved.verified_digest, "revoked", &rfc3339(t(5, 9))),
+    );
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings}");
+    assert!(
+        findings.contains("termination head: pending intent"),
+        "{findings}"
+    );
+}
+
+#[test]
+fn doctor_names_bad_signature() {
+    let (fx, _) = revoked_fixture("doctor-bad-sig");
+    let path = head_path(&fx, WS);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let sig = head_field(&fx, WS, "sig");
+    let flipped = if sig.starts_with('A') {
+        sig.replacen('A', "B", 1)
+    } else {
+        format!("A{}", &sig[1..])
+    };
+    std::fs::write(&path, text.replace(&sig, &flipped)).unwrap();
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings}");
+    assert!(
+        findings.contains("termination head: bad signature"),
+        "{findings}"
+    );
+}
+
+#[test]
+fn doctor_names_unseeded_workspace() {
+    let fx = unseeded_fixture("doctor-unseeded");
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings}");
+    assert!(
+        findings.contains("termination head: workspace research is not seeded"),
+        "{findings}"
+    );
+}
+
+#[test]
+fn doctor_prints_revoke_for_terminated_approved() {
+    let fx = fixture("doctor-revoke-hint");
+    approve_new(&fx, A, "Refund policy");
+    let approved_bytes = std::fs::read(claim_path(&fx, A)).unwrap();
+    Cli::new(&fx, t(4, 9)).revoke(A).unwrap();
+    // The approved bytes come back (a crash before the canonical write, or a
+    // writer restoring them): the set already terminates the id.
+    std::fs::write(claim_path(&fx, A), &approved_bytes).unwrap();
+    assert_eq!(read_claim(&fx, A).status, CLAIM_STATUS_APPROVED);
+
+    let (code, findings) = doctor(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings}");
+    let prefix = format!("zbrain claim revoke --workspace {WS} {A}");
+    let command = findings
+        .lines()
+        .find_map(|line| line.find(&prefix).map(|at| &line[at..]))
+        .unwrap_or_else(|| panic!("no revoke command for {A}: {findings}"))
+        .to_string();
+
+    // The printed command runs as printed and finishes the termination.
+    let argv = shell_words(&command);
+    assert_eq!(argv[0], "zbrain");
+    let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    Cli::new(&fx, t(5, 9)).run(&args).unwrap();
+    assert_eq!(read_claim(&fx, A).status, CLAIM_STATUS_REVOKED);
+    assert_eq!(head_counter(&fx), 1);
+    let (_, findings) = doctor(&fx, t(5, 10));
+    assert!(!findings.contains("zbrain claim revoke"), "{findings}");
+}
+
+/// Splits a printed command on spaces, honouring single quotes.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    for ch in command.chars() {
+        match ch {
+            '\'' => quoted = !quoted,
+            ' ' if !quoted => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            _ => word.push(ch),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
