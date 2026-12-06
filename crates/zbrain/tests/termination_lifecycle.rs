@@ -345,6 +345,11 @@ fn lifecycle_revoke_without_key_fails_closed() {
     for case in ["missing", "loose"] {
         let fx = fixture(case);
         approve_new(&fx, A, "Refund policy");
+        store_at(&fx, t(4, 8))
+            .write_draft(WS, draft(C, "Returns policy", &[A]))
+            .unwrap();
+        // Start from a clean index so a stray dirty marker shows in the snapshot.
+        Cli::new(&fx, t(4, 9)).run(&["reindex"]).unwrap();
         let key_dir = fx.paths.key_dir.clone();
         let hidden = fx.dir.join("hidden-keys");
         match case {
@@ -363,7 +368,14 @@ fn lifecycle_revoke_without_key_fails_closed() {
             "{case}: files changed after a refused revoke: {err}"
         );
         assert!(err.to_string().contains("key"), "{case}: {err}");
+        let err = Cli::new(&fx, t(4, 9)).approve(C).unwrap_err();
+        assert!(
+            before == snapshot(&fx.dir),
+            "{case}: files changed after a refused supersede: {err}"
+        );
+        assert!(err.to_string().contains("key"), "{case}: {err}");
         assert_eq!(read_claim(&fx, A).status, CLAIM_STATUS_APPROVED);
+        assert_eq!(read_claim(&fx, C).status, CLAIM_STATUS_DRAFT);
     }
 }
 
@@ -506,6 +518,8 @@ fn lifecycle_terminating_commit_refuses_unseeded() {
     let fx = unseeded_fixture("unseeded");
     approve_new(&fx, A, "Refund policy");
     assert!(!head_path(&fx, WS).exists());
+    // Start from a clean index so a stray dirty marker shows in the snapshot.
+    Cli::new(&fx, t(4, 9)).run(&["reindex"]).unwrap();
 
     let before = snapshot(&fx.dir);
     let err = store_at(&fx, t(4, 9))
@@ -524,12 +538,19 @@ fn lifecycle_terminating_commit_refuses_unseeded() {
     store_at(&fx, t(4, 8))
         .write_draft(WS, draft(C, "Returns policy", &[A]))
         .unwrap();
+    Cli::new(&fx, t(4, 9)).run(&["reindex"]).unwrap();
     let before = snapshot(&fx.dir);
     let err = store_at(&fx, t(4, 9)).approve(WS, C).unwrap_err();
     assert!(err.to_string().contains("zbrain upgrade"), "{err}");
     assert!(
         before == snapshot(&fx.dir),
         "supersede changed files: {err}"
+    );
+    let err = Cli::new(&fx, t(4, 9)).approve(C).unwrap_err();
+    assert!(err.to_string().contains("zbrain upgrade"), "{err}");
+    assert!(
+        before == snapshot(&fx.dir),
+        "CLI supersede changed files: {err}"
     );
     assert_eq!(read_claim(&fx, A).status, CLAIM_STATUS_APPROVED);
     assert_eq!(read_claim(&fx, C).status, CLAIM_STATUS_DRAFT);

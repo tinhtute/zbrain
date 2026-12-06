@@ -336,20 +336,11 @@ impl ClaimStore {
     /// verifies. A pending intent is left for the locked command to resolve.
     pub fn check_termination_ready(&self, workspace: &str) -> Result<(), ClaimError> {
         let keys = self.termination_keys()?;
-        match self.check_terminations_unlocked(workspace, &keys) {
-            Err(_) if self.termination_intent_pending(workspace, &keys)? => Ok(()),
-            other => other,
+        let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
+        match crate::termination::verify(&keys, &self.paths.runtime_dir, workspace, &root) {
+            Ok(_) | Err(TerminationError::PendingIntent(_)) => Ok(()),
+            Err(err) => Err(termination_message(workspace, err)),
         }
-    }
-
-    fn termination_intent_pending(
-        &self,
-        workspace: &str,
-        keys: &crate::signing::KeyStore,
-    ) -> Result<bool, ClaimError> {
-        let path = crate::termination::intent_path(keys.dir(), &self.paths.runtime_dir, workspace)
-            .map_err(|err| termination_message(workspace, err))?;
-        Ok(std::fs::symlink_metadata(path).is_ok())
     }
 
     /// Resolve an interrupted termination write from its intent file. Runs

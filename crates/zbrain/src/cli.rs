@@ -822,6 +822,14 @@ impl App {
         let prepare = store
             .approve_challenge_prepare(&workspace, &parsed.rest[0])
             .map_err(|err| CliError::failure(err.to_string()))?;
+        // A supersede terminates claims: check the owner key and the
+        // termination head before a challenge is written or the index is
+        // marked dirty, so a refusal leaves every file unchanged.
+        if !prepare.superseded_ids.is_empty() {
+            store
+                .check_termination_ready(&workspace)
+                .map_err(|err| CliError::failure(err.to_string()))?;
+        }
         let prepared = store
             .prepare_challenge(&workspace, prepare)
             .map_err(|err| CliError::failure(err.to_string()))?;
