@@ -10,9 +10,10 @@ the harness never refreshes, overwrites, or deletes it.
 
 | You want to | Read |
 |---|---|
-| Run a workflow stage | docs/WORKFLOW.md, then the one playbook it names |
+| Run a workflow stage | .monows/WORKFLOW.md, then the installed stage skill it names |
 | Know why something is built the way it is | docs/decisions/README.md |
-| See what is being built right now | the active plan under docs/plans/active/ |
+| Know what the project is and how it is gated | .monows/PROJECT.md |
+| See what is being built right now | the active plan under .monows/plans/active/ (finished ones in .monows/plans/completed/) |
 | Benchmark & eval baseline | docs/benchmark.md, docs/eval/queries.json, docs/eval/draft-precision.md, docs/eval/trust-integrity/, docs/proofs/ |
 
 Add a row for each authored document as you write it.
@@ -21,10 +22,9 @@ Add a row for each authored document as you write it.
 
 Three classes. The class decides who is allowed to edit the file.
 
-- **managed** — projected from the binary's embedded doc set and hash-tracked.
-  Edit the embedded source and cut a release; a local edit is staged under
-  .kit/conflicts/ rather than silently overwritten. Covers docs/WORKFLOW.md and
-  docs/playbooks/.
+- **managed** — written by `zhrn install`/`zhrn update` and hash-tracked under
+  `.zhrn/base/`. Covers .monows/WORKFLOW.md and the marked `ZHRN` block in
+  AGENTS.md; `update` overwrites them, so edit outside the markers.
 - **scaffold-once** — written by `zharness init` only when absent, then owned by
   you. Covers this file, docs/decisions/README.md, and
   docs/decisions/templates/decision.md.

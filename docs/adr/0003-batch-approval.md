@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-05
 - Deciders: owner (decided 2026-12-05, see Decision)
-- Plan: `docs/plans/completed/lean-from-knowledge-wiki.md` R8 (ADR only, no code in this wave)
+- Plan: `.monows/plans/completed/lean-from-knowledge-wiki.md` R8 (ADR only, no code in this wave)
 - Review: read-only architect review, 2026-12-05, at `74008f8`
 
 ## Problem

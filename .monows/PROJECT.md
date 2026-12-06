@@ -18,9 +18,13 @@
   connectors fetching remote sources; session transcript storage; viewer
   mutation APIs or remote binds.
 
-## How do we run the tests?
-- `cargo test --workspace` · `cargo clippy --workspace --all-targets -- -D warnings` · `cargo fmt --all -- --check` · `make build` · `make smoke`
-- plus `cargo audit` and `cargo build --release`
+## What are the gate commands?
+- run from: repository root
+- tests: `cargo test --workspace` · `make smoke`
+- types: n/a (Rust type checking runs inside every cargo build/test)
+- lint: `cargo clippy --workspace --all-targets -- -D warnings` · `cargo audit` · `git diff --check`
+- build: `make build` · `cargo build --release`
+- format: `cargo fmt --all -- --check`
 
 ## Architecture in one breath
 - runtime shape: thin CLI in `crates/zbrain/src/main.rs`/`cli.rs`; durable behavior in
@@ -33,5 +37,5 @@
   (127.0.0.1 only)
 
 ## What are we working on right now?
-- plan: none in flight. Last completed: `docs/plans/completed/lean-from-knowledge-wiki.md` (measure → cut → add, borrowing from knowledge-wiki; merged in #34). `docs/plans/active/harness-improvement-trust-inputs.md` awaits a fresh rerun.
+- plan: none in flight. Last completed: `.monows/plans/completed/lean-from-knowledge-wiki.md` (measure → cut → add, borrowing from knowledge-wiki; merged in #34). `.monows/plans/active/harness-improvement-trust-inputs.md` (retro note, old shape — not a `zhrn plan` block) awaits a fresh rerun.
 - production LOC ceiling (`scripts/lean-baseline.sh`): 23,159. The owner raised it from 23,089 on 2026-12-05 for two-way conflict blocking (#40); later work may only lower it.
