@@ -200,6 +200,13 @@ lane: high-risk
 - 2026-12-06T05:34:43Z — revoke-tracer/T3 — decision — batch apply cannot terminate a claim (prepare_batch_challenge refuses non-empty superseded_ids), so the plan's "batch apply hook" premise is void. lifecycle_batch_apply_appends pins two things: a superseding batch item is refused, and batch apply resolves a pending intent.
 - 2026-12-06T05:34:43Z — revoke-tracer/T3 — decision — after a crash re-run, the set entry keeps the first run's `at` and the canonical transition gets the re-run's. The signed set entry is authoritative for as-of (T4 reads `at` from the set). Accepted fail-closed side effects: MCP prepare of a supersede in an unseeded workspace still writes a challenge, and apply refuses with canonical unchanged; workspace create refuses when the key dir exists but cannot sign.
 - 2026-12-06T05:34:43Z — revoke-tracer — start — wave 3 (T4 read paths + trust-input registration) on an engineer in the main checkout; base 3083bd6
+- 2026-12-06T06:36:26Z — revoke-tracer/T4 — done — check: `cargo test -p zbrain --test termination_head` 16 passed (5 repros + 11 new). Red-first: 0/16 before the src change. Surfaces: index.rs, index_state.rs, manifest.rs (new kind "terminations"), query.rs, trust.rs, termination.rs (read helpers only), tests/termination_head.rs. Worker: engineer/opus t4-readpaths-2 in the main checkout, commit 25a06e2 (the first T4 agent died in a session restart after writing only tests; resumed from its diff). stop_if: not matched (asof_verification, conflict_scope, slim_graph unchanged and green). Read-path audit: user-facing approved reads go through trusted_query, scan_workspace_trusted or read_trusted, so gateway.rs needed no edit.
+- 2026-12-06T06:36:26Z — revoke-tracer/T4 — decision — accepted deviations:
+  1. The inherited forge test built the manifest with json! (sorted keys) and passed vacuously; it now uses manifest::TrustInput.
+  2. match_temporal_claim still drops a terminal claim when the canonical `at` <= as_of before consulting the set. This only narrows trust, so a back-dated canonical `at` yields gap. Open for T5: make the set entry the only clock.
+  3. TrustValidator::from_store reads the set without a head or manifest binding (status, viewer, MCP read_trusted). T5 adds the live-head check there.
+  INDEX_SCHEMA_VERSION stays 5 until T5.
+- 2026-12-06T06:36:26Z — revoke-tracer — done — phase check: `cargo test --workspace --no-fail-fast` at 25a06e2, all binaries ok (lib 460, termination_head 16, termination_lifecycle 16), no FAILED; clippy -D warnings, fmt --check and git diff --check clean (lead re-ran them); make smoke OK (worker). Next: independent verifier, then the gate.
 
 ## Validation
 
@@ -208,4 +215,4 @@ lane: high-risk
 - lifecycle_status: in-progress
 - blockers: none
 - open_items: none
-- exact_next_action: run wave 3 (T4) of revoke-tracer, then the phase check and an independent verifier
+- exact_next_action: run the independent verifier on c8fcace..25a06e2, then `zhrn plan gate revoke-tracer --verdict <v> --mode full --judge independent --judge-model <id> --plan termination-head`
