@@ -962,3 +962,393 @@ fn f2_tampered_restore_with_forged_index() {
         as_of.1
     );
 }
+
+// ---------------------------------------------------------------------------
+// T5a: every trusted read path checks the set against the LIVE owner-signed
+// head. The forged indexes below copy the live head's counter and digest into
+// the index (an attacker can read the head), so the stored-head staleness
+// check cannot be what stops them: only the live set-versus-head check can.
+// ---------------------------------------------------------------------------
+
+/// The live head's (counter, set_digest), read from the key dir as an
+/// attacker without the private key could.
+fn live_head_fields(paths: &Paths, workspace: &str) -> (i64, String) {
+    let head = zbrain::termination::head_path(&paths.key_dir, &paths.runtime_dir, workspace)
+        .unwrap();
+    let text = std::fs::read_to_string(head).unwrap();
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}: ")))
+            .unwrap_or_else(|| panic!("head has no {name}: {text}"))
+            .trim_matches('"')
+            .to_string()
+    };
+    (field("counter").parse().unwrap(), field("set_digest"))
+}
+
+/// Forges the published index of \`workspace\` to match the files on disk:
+/// rehashes every recorded trust input, drops the rows of a deleted input,
+/// optionally relabels OLD_ID as approved, and copies the live head fields
+/// into the stored head state when the index has one.
+fn forge_index_live(paths: &Paths, workspace: &str, relabel_old_approved: bool) {
+    use std::os::unix::fs::MetadataExt;
+    let root = workspace_root(paths, workspace);
+    let db = IndexStore::new(paths.clone())
+        .database_path(workspace)
+        .unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    if relabel_old_approved {
+        let changed = conn
+            .execute(
+                "update claims set status = 'approved' where id = ?",
+                [OLD_ID],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+    let rows: Vec<(String, String)> = conn
+        .prepare("select path, kind from trust_inputs order by path")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut entries = Vec::new();
+    for (path, kind) in rows {
+        let Ok(bytes) = std::fs::read(root.join(&path)) else {
+            conn.execute("delete from trust_inputs where path = ?", [&path])
+                .unwrap();
+            conn.execute("delete from trust_input_mtimes where path = ?", [&path])
+                .unwrap();
+            continue;
+        };
+        let info = std::fs::metadata(root.join(&path)).unwrap();
+        let sha = sha256_hex(&bytes);
+        conn.execute(
+            "update trust_inputs set byte_length = ?, sha256 = ? where path = ?",
+            rusqlite::params![bytes.len() as i64, &sha, &path],
+        )
+        .unwrap();
+        conn.execute(
+            "update trust_input_mtimes set modified_at = ?, change_token = ? where path = ?",
+            rusqlite::params![
+                info.mtime() * 1_000_000_000 + info.mtime_nsec(),
+                info.ctime() * 1_000_000_000 + info.ctime_nsec(),
+                path
+            ],
+        )
+        .unwrap();
+        entries.push(zbrain::manifest::TrustInput {
+            path,
+            kind,
+            byte_length: bytes.len() as i64,
+            sha256: sha,
+        });
+    }
+    let digest = sha256_hex(&serde_json::to_vec(&entries).unwrap());
+    conn.execute("update rebuild_state set manifest_digest = ?", [digest])
+        .unwrap();
+    let has_head_state: bool = conn
+        .query_row(
+            "select count(*) > 0 from sqlite_master where type = 'table' and name = 'termination_state'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if has_head_state {
+        let (counter, set_digest) = live_head_fields(paths, workspace);
+        conn.execute(
+            "update termination_state set head_counter = ?, set_digest = ?",
+            rusqlite::params![counter, set_digest],
+        )
+        .unwrap();
+    }
+}
+
+/// No ask outcome may serve OLD_ID as trusted, with or without as-of.
+fn assert_ask_never_serves_old(paths: &Paths, workspace: &str, includes: &[&str], finding: &str) {
+    for as_of in ["", "2026-08-10T00:00:00Z"] {
+        let as_of = if as_of.is_empty() {
+            String::new()
+        } else {
+            as_of.to_string()
+        };
+        let outcome = ask_in(paths, workspace, includes, QUERY, &as_of);
+        assert!(
+            !ready_with(&outcome, OLD_ID),
+            "SECURITY {finding} (as_of={as_of:?}): terminated claim served: {outcome:?}"
+        );
+    }
+    let now = ask_in(paths, workspace, includes, QUERY, &rfc3339(Utc::now()));
+    assert!(
+        !ready_with(&now, OLD_ID),
+        "SECURITY {finding} (as_of=now): terminated claim served: {now:?}"
+    );
+}
+
+/// The index-free trusted reads (status, viewer, MCP read) never serve OLD_ID.
+fn assert_reads_never_serve_old(paths: &Paths, workspace: &str, finding: &str) {
+    let store = ClaimStore::new(paths.clone());
+    let read = store.read_trusted(workspace, OLD_ID);
+    assert!(
+        !matches!(&read, Ok(claim) if claim.status == CLAIM_STATUS_APPROVED),
+        "SECURITY {finding}: read_trusted served the restored claim as approved"
+    );
+    if let Ok(scan) = store.scan_workspace_trusted(workspace) {
+        assert!(
+            !scan.claims.iter().any(|claim| claim.id == OLD_ID),
+            "SECURITY {finding}: scan_workspace_trusted kept the restored claim"
+        );
+    }
+}
+
+#[test]
+fn head_live_f2_set_and_index() {
+    let fx = fixture("live-f2-set-index");
+    approve_then_revoke(&fx.paths);
+    rebuild_in(&fx.paths, "research").unwrap();
+    tamper_resurrect(&fx.paths);
+    std::fs::write(set_file(&fx.paths, "research"), b"").unwrap();
+    forge_index_live(&fx.paths, "research", true);
+    assert_ask_never_serves_old(&fx.paths, "research", &[], "F2 claim+set+index");
+    assert_reads_never_serve_old(&fx.paths, "research", "F2 claim+set+index");
+}
+
+#[test]
+fn head_live_f1_entry_and_index() {
+    let fx = fixture("live-f1-entry-index");
+    approve_then_revoke(&fx.paths);
+    rebuild_in(&fx.paths, "research").unwrap();
+    let future = rfc3339(Utc::now() + Duration::days(365));
+    tamper_future_at(&fx.paths);
+    edit_set_field(&fx.paths, "research", "at", &future);
+    forge_index_live(&fx.paths, "research", false);
+    let outcome = ask_in(&fx.paths, "research", &[], QUERY, &rfc3339(Utc::now()));
+    assert!(
+        !ready_with(&outcome, OLD_ID),
+        "SECURITY F1 entry+index: terminated claim served as-of now: {outcome:?}"
+    );
+    assert!(outcome.is_err(), "edited set did not fail closed: {outcome:?}");
+}
+
+#[test]
+fn head_live_set_deleted_forged_index() {
+    let fx = fixture("live-set-deleted");
+    approve_then_revoke(&fx.paths);
+    rebuild_in(&fx.paths, "research").unwrap();
+    tamper_resurrect(&fx.paths);
+    std::fs::remove_file(set_file(&fx.paths, "research")).unwrap();
+    forge_index_live(&fx.paths, "research", true);
+    assert_ask_never_serves_old(&fx.paths, "research", &[], "set deleted+index");
+    assert_reads_never_serve_old(&fx.paths, "research", "set deleted+index");
+}
+
+#[test]
+fn head_live_symlinked_home() {
+    let fx = fixture("live-symlinked-home");
+    approve_then_revoke(&fx.paths);
+    rebuild_in(&fx.paths, "research").unwrap();
+    // The same runtime reached through a symlinked ZBRAIN_HOME.
+    let link = fx.dir.join("zbrain-home-link");
+    std::os::unix::fs::symlink(&fx.paths.runtime_dir, &link).unwrap();
+    let mut linked = Paths::resolve(Options {
+        cwd: Some(fx.dir.join("project")),
+        home_dir: Some(fx.dir.clone()),
+        runtime_dir: Some(link.clone()),
+    })
+    .unwrap();
+    linked.key_dir = fx.paths.key_dir.clone();
+    assert_ne!(linked.runtime_dir, fx.paths.runtime_dir);
+    // Control: through the link the head is found and the set verifies.
+    let control = ask_in(&linked, "research", &[], QUERY, "2026-08-10T00:00:00Z");
+    assert!(ready_with(&control, OLD_ID), "control: {control:?}");
+    tamper_resurrect(&fx.paths);
+    std::fs::remove_file(set_file(&fx.paths, "research")).unwrap();
+    forge_index_live(&fx.paths, "research", true);
+    assert_ask_never_serves_old(&linked, "research", &[], "symlinked home");
+    assert_reads_never_serve_old(&linked, "research", "symlinked home");
+}
+
+#[test]
+fn head_live_include_secondary() {
+    let fx = fixture("live-include");
+    let t0 = Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap();
+    create_workspace(&fx.paths, "personal", &FixedClock::new(t0)).unwrap();
+    approve_then_revoke_in(&fx.paths, "personal");
+    rebuild_in(&fx.paths, "research").unwrap();
+    rebuild_in(&fx.paths, "personal").unwrap();
+    let mut claim = read_claim_in(&fx.paths, "personal", OLD_ID);
+    claim.transitions.pop().unwrap();
+    claim.status = CLAIM_STATUS_APPROVED.into();
+    write_claim_in(&fx.paths, "personal", &claim);
+    std::fs::write(set_file(&fx.paths, "personal"), b"").unwrap();
+    forge_index_live(&fx.paths, "personal", true);
+    assert_ask_never_serves_old(&fx.paths, "research", &["personal"], "include secondary");
+}
+
+/// Whether the viewer page lists OLD_ID.
+fn viewer_lists_old(paths: &Paths) -> bool {
+    let page = String::from_utf8(zbrain::view::render_page(paths).unwrap()).unwrap();
+    page.contains(OLD_ID)
+}
+
+/// Whether MCP resources/read of OLD_ID returns its content.
+fn mcp_read_serves_old(paths: &Paths) -> bool {
+    let uri = format!("zbrain://workspace/research/claim/{OLD_ID}");
+    let requests = format!(
+        "{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"zbrain-termination-head","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":uri}}),
+    );
+    let registry = ZbrainRegistry::new(paths.clone(), Box::new(FixedClock::new(Utc::now())));
+    let mut server = Server::new(
+        registry,
+        McpOptions {
+            version: "termination-head".to_string(),
+            ..Default::default()
+        },
+    );
+    let mut transport = MemoryTransport::with_requests(requests.into_bytes());
+    server.run(&mut transport).unwrap();
+    let frames = String::from_utf8(transport.into_writer()).unwrap();
+    let read = frames.lines().nth(1).unwrap_or_default().to_string();
+    let response: serde_json::Value = serde_json::from_str(&read).unwrap();
+    response["result"]["contents"]
+        .as_array()
+        .is_some_and(|contents| {
+            contents.iter().any(|content| {
+                content["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(OLD_ID))
+            })
+        })
+}
+
+#[test]
+fn head_live_viewer_and_mcp_read() {
+    for (name, delete) in [("live-reads-emptied", false), ("live-reads-deleted", true)] {
+        let fx = fixture(name);
+        approve_old(&fx.paths);
+        rebuild_in(&fx.paths, "research").unwrap();
+        // Control: while honestly approved, every read path serves it.
+        assert!(viewer_lists_old(&fx.paths), "{name}: control viewer");
+        assert!(mcp_read_serves_old(&fx.paths), "{name}: control MCP read");
+        store_at(&fx.paths, terminated_at())
+            .revoke("research", OLD_ID, "owner withdrew claim")
+            .unwrap();
+        rebuild_in(&fx.paths, "research").unwrap();
+        IndexStore::new(fx.paths.clone())
+            .check_fresh("research")
+            .expect("control: fresh after the revoke");
+        tamper_resurrect(&fx.paths);
+        if delete {
+            std::fs::remove_file(set_file(&fx.paths, "research")).unwrap();
+        } else {
+            std::fs::write(set_file(&fx.paths, "research"), b"").unwrap();
+        }
+        forge_index_live(&fx.paths, "research", true);
+        assert_reads_never_serve_old(&fx.paths, "research", name);
+        assert!(
+            !viewer_lists_old(&fx.paths),
+            "SECURITY {name}: viewer page lists the restored claim"
+        );
+        assert!(
+            !mcp_read_serves_old(&fx.paths),
+            "SECURITY {name}: MCP resources/read served the restored claim"
+        );
+        // status / memory_status: the forged index is not reported fresh.
+        let fresh = IndexStore::new(fx.paths.clone()).check_fresh("research");
+        assert!(fresh.is_err(), "SECURITY {name}: check_fresh passed");
+    }
+}
+
+/// Rewrites the anchor so its only key is retired at \`boundary\`.
+fn retire_key_at(paths: &Paths, boundary: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = paths.key_dir.join(zbrain::signing::KEY_STATE_FILE);
+    let before = std::fs::read_to_string(&path).unwrap();
+    let state_line = before
+        .lines()
+        .find(|line| line.trim_start().starts_with("state: "))
+        .unwrap_or_else(|| panic!("no state line: {before}"));
+    assert!(state_line.contains("active"), "{before}");
+    let indent = &state_line[..state_line.len() - state_line.trim_start().len()];
+    let after = before.replacen(
+        state_line,
+        &format!("{indent}state: retired\n{indent}retired_at: \"{boundary}\""),
+        1,
+    );
+    std::fs::write(&path, after).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    zbrain::signing::KeyStore::open(paths).expect("the retired anchor still loads");
+}
+
+#[test]
+fn head_live_revoked_key_head() {
+    let fx = fixture("live-key-head");
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", draft(NEW_ID, "Returns policy", NEW_BODY))
+        .unwrap();
+    store_at(&fx.paths, approved_at())
+        .approve("research", NEW_ID)
+        .unwrap();
+    approve_then_revoke(&fx.paths);
+    rebuild_in(&fx.paths, "research").unwrap();
+    let control = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(ready_with(&control, NEW_ID), "control: {control:?}");
+    // The key stays valid for the approvals (2026-08-05) but not for the
+    // head it signed at the revoke (2026-08-20): key_allows_at refuses it.
+    retire_key_at(&fx.paths, "2026-08-10T00:00:00Z");
+    let claim_ok = ClaimStore::new(fx.paths.clone()).read("research", NEW_ID);
+    assert!(claim_ok.is_ok());
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(
+        outcome.is_err(),
+        "a head the key may not sign at signed_at left ask ready: {outcome:?}"
+    );
+    let read = ClaimStore::new(fx.paths.clone()).read_trusted("research", NEW_ID);
+    assert!(
+        read.is_err(),
+        "read_trusted served a claim under a refused head: {read:?}"
+    );
+    let rebuilt = rebuild_in(&fx.paths, "research");
+    assert!(rebuilt.is_err(), "reindex accepted a refused head: {rebuilt:?}");
+}
+
+#[test]
+fn head_live_conflict_target_restored() {
+    let fx = fixture("live-conflict-target");
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", draft(OLD_ID, "Refund policy", OLD_BODY))
+        .unwrap();
+    store_at(&fx.paths, approved_at())
+        .approve("research", OLD_ID)
+        .unwrap();
+    let mut declarer = draft(NEW_ID, "Returns policy", NEW_BODY);
+    declarer.conflicts_with = vec![OLD_ID.into()];
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", declarer)
+        .unwrap();
+    store_at(&fx.paths, approved_at())
+        .approve("research", NEW_ID)
+        .unwrap();
+    rebuild_in(&fx.paths, "research").unwrap();
+    let blocked = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(
+        matches!(&blocked, Ok((status, _)) if status == "blocked"),
+        "control: a trusted conflict target blocks: {blocked:?}"
+    );
+    store_at(&fx.paths, terminated_at())
+        .revoke("research", OLD_ID, "owner withdrew claim")
+        .unwrap();
+    rebuild_in(&fx.paths, "research").unwrap();
+    // The revoked target is restored on disk and the index forged to match.
+    tamper_resurrect(&fx.paths);
+    forge_index_live(&fx.paths, "research", true);
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(
+        outcome.is_err(),
+        "SECURITY N4: a restored terminated conflict target was dropped instead of failing closed: {outcome:?}"
+    );
+}
