@@ -376,9 +376,8 @@ fn write_v1_signed_claim(fx: &Fixture, id: &str, title: &str, body: &str) {
 
 #[test]
 fn signed_claim_is_trusted_end_to_end() {
-    let fx = fixture("trusted");
+    let fx = fixture_with("trusted", true);
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
     let id = draft(&mut cli, "Agent fact", "signed trusted answer\n");
     approve_via_cli(&mut cli, &id);
     cli.run_ok(&["reindex"]);
