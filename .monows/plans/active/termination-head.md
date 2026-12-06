@@ -195,6 +195,11 @@ lane: high-risk
 - 2026-12-06T05:14:21Z — revoke-tracer/T2 — decision — accepted DESIGN deviation: an intent left behind after the head write (set already equal to the signed head) is discarded rather than failing closed, as R6 requires. Test: termination_intent_after_head_write_is_discarded.
 - 2026-12-06T05:14:21Z — revoke-tracer/T2 — decision — open for T3: a torn trailing set line (crash mid-append) makes resolve_intent error and needs manual repair. T3 should truncate a trailing partial line that is a byte prefix of the intended line. Also remove the module's cfg_attr(dead_code) allow once T3 wires it in.
 - 2026-12-06T05:14:21Z — revoke-tracer — decision — wave-1 session digest signal "repeat tool=Poll count=5" was the lead waiting on background workers, not a loop. skip: scout supervisor run.
+- 2026-12-06T05:34:43Z — revoke-tracer/T3 — done — check: `cargo test -p zbrain --test termination_lifecycle` 16 passed; `cargo test --workspace` all suites ok except exactly the 5 termination_head repros (still red at the SECURITY assert, read side is T4); lib 457; clippy, fmt and diff --check clean; make smoke OK (worker). Surfaces: lifecycle.rs, approval.rs, cli.rs, workspace.rs, termination.rs, tests/termination_lifecycle.rs (new), fixture setup in asof_verification/conflict_scope/eval_suite/signed_approvals/upgrade (key init first; no assertion weakened). Worker: engineer/opus in the main checkout, commits 1eac964 and 3083bd6. Lead re-ran the tests at 3083bd6. Red-first: 15/16 failed before wiring. stop_if: not matched (grant format unchanged).
+- 2026-12-06T05:34:43Z — revoke-tracer/T3 — decision — intent format extended (option A): `{ws}.pending` = sha256 hex + the full intended line. Resolve truncates a torn trailing line only when it is a strict prefix of that line and the bytes before it verify against the head. Location stays the key dir, as ní confirmed.
+- 2026-12-06T05:34:43Z — revoke-tracer/T3 — decision — batch apply cannot terminate a claim (prepare_batch_challenge refuses non-empty superseded_ids), so the plan's "batch apply hook" premise is void. lifecycle_batch_apply_appends pins two things: a superseding batch item is refused, and batch apply resolves a pending intent.
+- 2026-12-06T05:34:43Z — revoke-tracer/T3 — decision — after a crash re-run, the set entry keeps the first run's `at` and the canonical transition gets the re-run's. The signed set entry is authoritative for as-of (T4 reads `at` from the set). Accepted fail-closed side effects: MCP prepare of a supersede in an unseeded workspace still writes a challenge, and apply refuses with canonical unchanged; workspace create refuses when the key dir exists but cannot sign.
+- 2026-12-06T05:34:43Z — revoke-tracer — start — wave 3 (T4 read paths + trust-input registration) on an engineer in the main checkout; base 3083bd6
 
 ## Validation
 
@@ -203,4 +208,4 @@ lane: high-risk
 - lifecycle_status: in-progress
 - blockers: none
 - open_items: none
-- exact_next_action: run wave 2 (T3) of revoke-tracer
+- exact_next_action: run wave 3 (T4) of revoke-tracer, then the phase check and an independent verifier
