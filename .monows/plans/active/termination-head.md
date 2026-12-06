@@ -143,7 +143,7 @@ lane: high-risk
       - stop_if: an existing test in `asof_verification`, `conflict_scope` or `slim_graph` breaks.
   - phase check: `cargo test --workspace`
 - phase_slug: `trust-input`
-  status: planned
+  status: in-progress
   - goal: R4 (live head on every read path), R6 (rotation) | depends_on: revoke-tracer
   - surfaces: `index_state.rs` (schema 6), `index.rs` (store the head counter and digest), `query.rs`, `trust.rs`, `view.rs`, `mcp/gateway.rs`, `cli.rs` (`doctor`, `key init --recover`), `signing.rs` | avoided: the upgrade ceremony, docs
   - escalate_when: the viewer or MCP cannot reach `key_dir` without new config, or bench p95 rises above 2s.
@@ -232,12 +232,13 @@ lane: high-risk
     - N5 → T6: revoke help says "zbrain upgrade", but upgrade does not seed until T6; do not release before T6.
     - S1: fix the flaky key_id test helper separately.
 - 2026-12-06T07:19:45Z — revoke-tracer — done — gate: `zhrn plan gate revoke-tracer --verdict APPROVE_WITH_REQUESTS --mode full --judge independent --judge-model claude-opus-5-5` rc=0; v: line recorded at 970fc46. Next: trust-input.
+- 2026-12-06T14:56:36Z — trust-input — start — swarm partition of T5, owner-requested ("swarm làm luôn T5"); base 809dcff. T5a (engineer/opus, worktree): live head on read paths, schema 6, N3, N4 — writes index_state.rs, index.rs, query.rs, trust.rs, view.rs, mcp/gateway.rs and head_live_* in tests/termination_head.rs. T5b (engineer/opus, worktree): doctor cases, N2, key init --recover, N1 — writes cli.rs, signing.rs, termination.rs, and rotate_*/doctor_* in tests/termination_lifecycle.rs. No shared file; anything outside a set is held for the lead.
 
 ## Validation
 
 ## Current State and Next Action
 - active_phase: trust-input
-- lifecycle_status: planned
+- lifecycle_status: in-progress
 - blockers: none
 - open_items: N1-N4 for trust-input (T5), N5 for seed (T6), the S1 flaky test helper, and the unrevocable tamper-without-recompute claim (see Log)
-- exact_next_action: start phase trust-input (T5), folding in N1-N4 from the revoke-tracer verifier
+- exact_next_action: integrate T5a (read paths) and T5b (doctor, recover, fsync), then the phase check, an independent verifier and the gate
