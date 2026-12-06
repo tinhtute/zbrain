@@ -239,6 +239,10 @@ pub enum SeedOutcome {
     AlreadySeeded,
 }
 
+/// The set path relative to the workspace root, as the trust-input manifest
+/// records it.
+pub const SET_RELATIVE_PATH: &str = "lifecycle/terminations.jsonl";
+
 /// `{workspace_root}/lifecycle/terminations.jsonl`.
 pub fn set_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join(SET_DIR).join(SET_FILE)
@@ -309,7 +313,7 @@ fn head_message(
     .into_bytes()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -591,6 +595,17 @@ pub fn read_set(
     workspace: &str,
 ) -> Result<Vec<TerminationEntry>, TerminationError> {
     parse_set(&read_set_bytes(&set_path(workspace_root))?, workspace)
+}
+
+/// Read the set bytes with the placement and mode checks (no head check).
+/// `None` when the set file or its directory does not exist.
+pub fn read_set_file(workspace_root: &Path) -> Result<Option<Vec<u8>>, TerminationError> {
+    let set = set_path(workspace_root);
+    let dir = set.parent().unwrap_or(&set);
+    if !exists(dir)? || !exists(&set)? {
+        return Ok(None);
+    }
+    read_set_bytes(&set).map(Some)
 }
 
 fn line_count(bytes: &[u8]) -> u64 {
@@ -996,6 +1011,14 @@ mod tests {
 
     fn later() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 6, 11, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn set_relative_path_matches_set_path() {
+        let root = Path::new("/ws");
+        assert_eq!(set_path(root), root.join(SET_RELATIVE_PATH));
+        let missing = std::env::temp_dir().join(format!("zbrain-no-set-{}", std::process::id()));
+        assert_eq!(read_set_file(&missing).unwrap(), None);
     }
 
     /// A fresh key dir and runtime dir per test; never the shared test key.

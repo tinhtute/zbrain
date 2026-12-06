@@ -22,13 +22,14 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 
 use zbrain::assets::extract_bundled_assets;
 use zbrain::claims::{
-    parse_claim_markdown, render_claim_markdown, Claim, ClaimStore, CLAIM_BASIS_OWNER,
-    CLAIM_STATUS_APPROVED, CLAIM_STATUS_DRAFT, CLAIM_STATUS_REVOKED, CLAIM_STATUS_SUPERSEDED,
-    OKF_CLAIM_TYPE,
+    parse_claim_markdown, render_claim_markdown, Claim, ClaimStore, ClaimTransition,
+    CLAIM_BASIS_DERIVED, CLAIM_BASIS_OWNER, CLAIM_STATUS_APPROVED, CLAIM_STATUS_DRAFT,
+    CLAIM_STATUS_REVOKED, CLAIM_STATUS_SUPERSEDED, CLAIM_TRANSITION_REVOKE, OKF_CLAIM_TYPE,
 };
 use zbrain::clock::{rfc3339, FixedClock};
 use zbrain::config::ensure_config;
-use zbrain::index::IndexStore;
+use zbrain::index::{IndexStore, IndexSummary};
+use zbrain::index_state::{REBUILD_STATUS_CLEAN, REBUILD_STATUS_REJECTED};
 use zbrain::mcp::transport::MemoryTransport;
 use zbrain::mcp::{McpOptions, Server, ZbrainRegistry};
 use zbrain::paths::{Options, Paths};
@@ -345,4 +346,450 @@ fn f2_supersede_resurrect() {
     let reindex = reindex(&fx.paths);
     let outcome = ask(&fx.paths, "");
     assert_not_trusted("F2 supersede", &reindex, outcome);
+}
+
+// ---------------------------------------------------------------------------
+// T4: read-side closure of F1/F2. Helpers below take the workspace explicitly;
+// the helpers above stay pinned to "research".
+// ---------------------------------------------------------------------------
+
+const MID_ID: &str = "clm_0000000000000000000000000000e003";
+const MID_BODY: &str = "derived note leaning on the termination marker
+";
+
+fn workspace_root(paths: &Paths, workspace: &str) -> PathBuf {
+    paths.workspaces_dir.join(workspace)
+}
+
+fn set_file(paths: &Paths, workspace: &str) -> PathBuf {
+    zbrain::termination::set_path(&workspace_root(paths, workspace))
+}
+
+fn claim_path_in(paths: &Paths, workspace: &str, id: &str) -> PathBuf {
+    workspace_root(paths, workspace)
+        .join("wiki/projects")
+        .join(format!("{id}.md"))
+}
+
+fn read_claim_in(paths: &Paths, workspace: &str, id: &str) -> Claim {
+    let bytes = std::fs::read(claim_path_in(paths, workspace, id)).unwrap();
+    parse_claim_markdown("projects", &format!("projects/{id}.md"), &bytes).unwrap()
+}
+
+fn write_claim_in(paths: &Paths, workspace: &str, claim: &Claim) {
+    let path = claim_path_in(paths, workspace, &claim.id);
+    let before = std::fs::read(&path).unwrap();
+    let after = render_claim_markdown(claim).unwrap();
+    assert_ne!(before, after, "edit did not change the canonical file");
+    std::fs::write(&path, after).unwrap();
+}
+
+fn approve_then_revoke_in(paths: &Paths, workspace: &str) {
+    store_at(paths, approved_at())
+        .write_draft(workspace, draft(OLD_ID, "Refund policy", OLD_BODY))
+        .unwrap();
+    store_at(paths, approved_at())
+        .approve(workspace, OLD_ID)
+        .unwrap();
+    store_at(paths, terminated_at())
+        .revoke(workspace, OLD_ID, "owner withdrew claim")
+        .unwrap();
+    assert_eq!(
+        read_claim_in(paths, workspace, OLD_ID).status,
+        CLAIM_STATUS_REVOKED
+    );
+}
+
+fn tamper_future_at_in(paths: &Paths, workspace: &str) {
+    let mut claim = read_claim_in(paths, workspace, OLD_ID);
+    let last = claim.transitions.last_mut().unwrap();
+    assert_eq!(last.at, rfc3339(terminated_at()));
+    last.at = rfc3339(Utc::now() + Duration::days(365));
+    write_claim_in(paths, workspace, &claim);
+}
+
+/// Rebuild outcome: Ok(summary) only for a clean index, Err(text) for a
+/// rejected summary or a rebuild error.
+fn rebuild_in(paths: &Paths, workspace: &str) -> Result<IndexSummary, String> {
+    match IndexStore::new(paths.clone()).rebuild(workspace) {
+        Ok(summary) if summary.rebuild_state == REBUILD_STATUS_CLEAN => Ok(summary),
+        Ok(summary) => Err(format!(
+            "rebuild_state={} invalid={:?}",
+            summary.rebuild_state, summary.invalid_claims
+        )),
+        Err(error) => Err(format!("reindex error: {error}")),
+    }
+}
+
+fn rebuild_summary(paths: &Paths, workspace: &str) -> IndexSummary {
+    IndexStore::new(paths.clone())
+        .rebuild(workspace)
+        .unwrap_or_else(|error| panic!("rebuild {workspace} errored: {error}"))
+}
+
+/// Lexical ask with an explicit workspace, query and includes. Ok carries the
+/// response status and the returned claim ids; Err is a fail-closed error.
+fn ask_in(
+    paths: &Paths,
+    workspace: &str,
+    includes: &[&str],
+    query: &str,
+    as_of: &str,
+) -> Result<(String, Vec<String>), String> {
+    trusted_query(
+        paths,
+        TrustedQueryOptions {
+            workspace: workspace.into(),
+            includes: includes.iter().map(|name| name.to_string()).collect(),
+            query: query.into(),
+            as_of: as_of.into(),
+            limit: 10,
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .map(|response| {
+        let ids = response
+            .claims
+            .unwrap_or_default()
+            .into_iter()
+            .map(|claim| claim.id)
+            .collect();
+        (response.status, ids)
+    })
+    .map_err(|error| format!("ask error: {error}"))
+}
+
+fn ready_with(outcome: &Result<(String, Vec<String>), String>, id: &str) -> bool {
+    matches!(outcome, Ok((status, ids)) if status == QUERY_STATUS_READY && ids.iter().any(|got| got == id))
+}
+
+/// Rewrites the single set line with one field changed, keeping the rest of
+/// the canonical bytes, so only that field differs.
+fn edit_set_field(paths: &Paths, workspace: &str, field: &str, value: &str) {
+    let path = set_file(paths, workspace);
+    let before = std::fs::read_to_string(&path).unwrap();
+    let line: serde_json::Value = serde_json::from_str(before.lines().next().unwrap()).unwrap();
+    let old = line[field].as_str().unwrap().to_string();
+    let after = before.replacen(
+        &format!("\"{field}\":{}", serde_json::to_string(&old).unwrap()),
+        &format!("\"{field}\":{}", serde_json::to_string(value).unwrap()),
+        1,
+    );
+    assert_ne!(before, after, "set edit did not change the file");
+    std::fs::write(&path, after).unwrap();
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Forges the index so every recorded trust input matches the files on disk
+/// and OLD_ID is indexed as approved, without running reindex.
+fn forge_index_approved(paths: &Paths, workspace: &str) {
+    use std::os::unix::fs::MetadataExt;
+    let root = workspace_root(paths, workspace);
+    let db = IndexStore::new(paths.clone())
+        .database_path(workspace)
+        .unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let changed = conn
+        .execute(
+            "update claims set status = 'approved' where id = ?",
+            [OLD_ID],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let rows: Vec<(String, String)> = conn
+        .prepare("select path, kind from trust_inputs order by path")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut entries = Vec::new();
+    for (path, kind) in rows {
+        let bytes = std::fs::read(root.join(&path)).unwrap();
+        let info = std::fs::metadata(root.join(&path)).unwrap();
+        let sha = sha256_hex(&bytes);
+        conn.execute(
+            "update trust_inputs set byte_length = ?, sha256 = ? where path = ?",
+            rusqlite::params![bytes.len() as i64, &sha, &path],
+        )
+        .unwrap();
+        conn.execute(
+            "update trust_input_mtimes set modified_at = ?, change_token = ? where path = ?",
+            rusqlite::params![
+                info.mtime() * 1_000_000_000 + info.mtime_nsec(),
+                info.ctime() * 1_000_000_000 + info.ctime_nsec(),
+                path
+            ],
+        )
+        .unwrap();
+        // Field order matters for the digest: TrustInput serializes as
+        // path, kind, byte_length, sha256 (json! would sort the keys).
+        entries.push(zbrain::manifest::TrustInput {
+            path,
+            kind,
+            byte_length: bytes.len() as i64,
+            sha256: sha,
+        });
+    }
+    let digest = sha256_hex(&serde_json::to_vec(&entries).unwrap());
+    conn.execute("update rebuild_state set manifest_digest = ?", [digest])
+        .unwrap();
+}
+
+#[test]
+fn f1_with_set_edit() {
+    let fx = fixture("f1-set-edit");
+    approve_then_revoke(&fx.paths);
+    rebuild_in(&fx.paths, "research").unwrap();
+    tamper_future_at(&fx.paths);
+    edit_set_field(
+        &fx.paths,
+        "research",
+        "at",
+        &rfc3339(Utc::now() + Duration::days(365)),
+    );
+    let before = std::fs::read(claim_path(&fx.paths, OLD_ID)).unwrap();
+    let rebuilt = rebuild_in(&fx.paths, "research");
+    assert!(rebuilt.is_err(), "edited set passed reindex: {rebuilt:?}");
+    assert_eq!(
+        before,
+        std::fs::read(claim_path(&fx.paths, OLD_ID)).unwrap()
+    );
+    let outcome = ask_in(&fx.paths, "research", &[], QUERY, &rfc3339(Utc::now()));
+    assert!(outcome.is_err(), "ask did not fail closed: {outcome:?}");
+}
+
+#[test]
+fn f2_with_set_line_removed() {
+    let fx = fixture("f2-set-line");
+    approve_then_revoke(&fx.paths);
+    tamper_resurrect(&fx.paths);
+    std::fs::write(set_file(&fx.paths, "research"), b"").unwrap();
+    let rebuilt = rebuild_in(&fx.paths, "research");
+    assert!(rebuilt.is_err(), "emptied set passed reindex: {rebuilt:?}");
+    let outcome = ask_in(&fx.paths, "research", &[], QUERY, "");
+    assert!(outcome.is_err(), "ask did not fail closed: {outcome:?}");
+}
+
+#[test]
+fn f2_with_forged_index() {
+    let fx = fixture("f2-forged-index");
+    approve_then_revoke(&fx.paths);
+    rebuild_in(&fx.paths, "research").unwrap();
+    tamper_resurrect(&fx.paths);
+    forge_index_approved(&fx.paths, "research");
+    let outcome = ask_in(&fx.paths, "research", &[], QUERY, "");
+    assert!(
+        !ready_with(&outcome, OLD_ID),
+        "SECURITY F2 forged index: terminated claim returned: {outcome:?}"
+    );
+}
+
+#[test]
+fn reindex_rejects_set_head_mismatch() {
+    let fx = fixture("set-head-mismatch");
+    approve_then_revoke(&fx.paths);
+    rebuild_in(&fx.paths, "research").unwrap();
+    edit_set_field(&fx.paths, "research", "by", "mallory");
+    let claim_before = std::fs::read(claim_path(&fx.paths, OLD_ID)).unwrap();
+    let set_before = std::fs::read(set_file(&fx.paths, "research")).unwrap();
+    let rebuilt = rebuild_in(&fx.paths, "research");
+    assert!(rebuilt.is_err(), "set/head mismatch passed reindex");
+    assert_eq!(
+        claim_before,
+        std::fs::read(claim_path(&fx.paths, OLD_ID)).unwrap()
+    );
+    assert_eq!(
+        set_before,
+        std::fs::read(set_file(&fx.paths, "research")).unwrap()
+    );
+}
+
+#[test]
+fn reindex_rejects_terminated_approved() {
+    let fx = fixture("terminated-approved");
+    approve_then_supersede(&fx.paths);
+    tamper_resurrect(&fx.paths);
+    let summary = rebuild_summary(&fx.paths, "research");
+    assert_eq!(
+        summary.rebuild_state, REBUILD_STATUS_REJECTED,
+        "{summary:?}"
+    );
+    assert!(
+        summary
+            .invalid_claims
+            .iter()
+            .any(|invalid| invalid.path.contains(OLD_ID)),
+        "{:?}",
+        summary.invalid_claims
+    );
+}
+
+#[test]
+fn read_include_respects_secondary_set() {
+    let fx = fixture("include-secondary");
+    let t0 = Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap();
+    create_workspace(&fx.paths, "personal", &FixedClock::new(t0)).unwrap();
+    approve_then_revoke_in(&fx.paths, "personal");
+    tamper_future_at_in(&fx.paths, "personal");
+    rebuild_in(&fx.paths, "research").unwrap();
+    let _ = rebuild_in(&fx.paths, "personal");
+    // Positive control: before termination the secondary claim is trusted.
+    let before = ask_in(
+        &fx.paths,
+        "research",
+        &["personal"],
+        QUERY,
+        "2026-08-10T00:00:00Z",
+    );
+    assert!(ready_with(&before, OLD_ID), "control: {before:?}");
+    let now = ask_in(
+        &fx.paths,
+        "research",
+        &["personal"],
+        QUERY,
+        &rfc3339(Utc::now()),
+    );
+    assert!(
+        !ready_with(&now, OLD_ID),
+        "SECURITY include: terminated secondary claim returned: {now:?}"
+    );
+}
+
+#[test]
+fn read_closure_breaks_on_terminated_support() {
+    let fx = fixture("closure-support");
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", draft(OLD_ID, "Refund policy", OLD_BODY))
+        .unwrap();
+    store_at(&fx.paths, approved_at())
+        .approve("research", OLD_ID)
+        .unwrap();
+    let mut derived = draft(MID_ID, "Derived note", MID_BODY);
+    derived.basis = CLAIM_BASIS_DERIVED.into();
+    derived.supporting_claim_ids = vec![OLD_ID.into()];
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", derived)
+        .unwrap();
+    store_at(&fx.paths, approved_at())
+        .approve("research", MID_ID)
+        .unwrap();
+    store_at(&fx.paths, terminated_at())
+        .revoke("research", OLD_ID, "owner withdrew claim")
+        .unwrap();
+    tamper_resurrect(&fx.paths);
+    let summary = rebuild_summary(&fx.paths, "research");
+    assert!(
+        summary
+            .invalid_claims
+            .iter()
+            .any(|invalid| invalid.path.contains(MID_ID)),
+        "claim supported by a terminated claim stayed valid: {summary:?}"
+    );
+}
+
+#[test]
+fn read_asof_gap_without_entry() {
+    // Positive control: a lifecycle revoke records an entry, so the claim is
+    // trusted before the entry's time.
+    let control = fixture("asof-control");
+    approve_then_revoke(&control.paths);
+    rebuild_in(&control.paths, "research").unwrap();
+    let trusted = ask_in(
+        &control.paths,
+        "research",
+        &[],
+        QUERY,
+        "2026-08-10T00:00:00Z",
+    );
+    assert!(ready_with(&trusted, OLD_ID), "control: {trusted:?}");
+
+    // A terminal transition with no set entry: as-of must not trust it.
+    let fx = fixture("asof-no-entry");
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", draft(OLD_ID, "Refund policy", OLD_BODY))
+        .unwrap();
+    let approved = store_at(&fx.paths, approved_at())
+        .approve("research", OLD_ID)
+        .unwrap();
+    let mut claim = read_claim(&fx.paths, OLD_ID);
+    claim.status = CLAIM_STATUS_REVOKED.into();
+    claim.transitions.push(ClaimTransition {
+        kind: CLAIM_TRANSITION_REVOKE.into(),
+        at: rfc3339(terminated_at()),
+        by: "owner".into(),
+        reason: "hand-written revoke".into(),
+        prior_verification_digest: approved.verified_digest.clone(),
+        ..ClaimTransition::default()
+    });
+    write_tampered(&fx.paths, &claim);
+    assert!(!set_file(&fx.paths, "research").exists());
+    let rebuilt = rebuild_in(&fx.paths, "research");
+    let outcome = ask_in(&fx.paths, "research", &[], QUERY, "2026-08-10T00:00:00Z");
+    assert!(
+        !ready_with(&outcome, OLD_ID),
+        "terminal claim without a set entry trusted as-of; {rebuilt:?}; {outcome:?}"
+    );
+}
+
+const NEW_QUERY: &str = "returns policy";
+
+/// A clean index whose ask for NEW_ID is ready; the set holds one entry.
+fn ready_with_set(name: &str) -> Fixture {
+    let fx = fixture(name);
+    approve_then_supersede(&fx.paths);
+    assert!(set_file(&fx.paths, "research").exists());
+    rebuild_in(&fx.paths, "research").unwrap();
+    let baseline = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(ready_with(&baseline, NEW_ID), "baseline: {baseline:?}");
+    fx
+}
+
+#[test]
+fn trust_input_set_edit_fails_closed() {
+    let fx = ready_with_set("trust-set-edit");
+    edit_set_field(&fx.paths, "research", "by", "mallory");
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(outcome.is_err(), "edited set left ask ready: {outcome:?}");
+}
+
+#[test]
+fn trust_input_set_delete_fails_closed() {
+    let fx = ready_with_set("trust-set-delete");
+    std::fs::remove_file(set_file(&fx.paths, "research")).unwrap();
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(outcome.is_err(), "deleted set left ask ready: {outcome:?}");
+}
+
+#[test]
+fn trust_input_set_create_fails_closed() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let fx = fixture("trust-set-create");
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", draft(NEW_ID, "Returns policy", NEW_BODY))
+        .unwrap();
+    store_at(&fx.paths, approved_at())
+        .approve("research", NEW_ID)
+        .unwrap();
+    let set = set_file(&fx.paths, "research");
+    assert!(!set.exists(), "approve alone must not create the set");
+    rebuild_in(&fx.paths, "research").unwrap();
+    let baseline = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(ready_with(&baseline, NEW_ID), "baseline: {baseline:?}");
+    std::fs::create_dir_all(set.parent().unwrap()).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&set)
+        .unwrap();
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(outcome.is_err(), "created set left ask ready: {outcome:?}");
 }

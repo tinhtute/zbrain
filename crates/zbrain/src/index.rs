@@ -433,6 +433,19 @@ impl IndexStore {
                 crate::ontology::SUBJECTS_PATH
             ));
         }
+        // The termination set also lives outside the trust directories.
+        let set_present =
+            std::fs::symlink_metadata(crate::termination::set_path(&workspace_root)).is_ok();
+        let set_recorded = manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == crate::termination::SET_RELATIVE_PATH);
+        if set_present != set_recorded {
+            return msg(format!(
+                "workspace {workspace:?} index is stale; termination set {:?} changed after index; run zbrain reindex",
+                crate::termination::SET_RELATIVE_PATH
+            ));
+        }
         let recorded_mtimes = read_trust_input_mtimes(&conn).map_err(|err| {
             IndexError::Message(format!(
                 "workspace {workspace:?} index freshness metadata is missing or malformed: {err}; run zbrain reindex"
@@ -571,6 +584,31 @@ impl IndexStore {
         Ok(manifest)
     }
 
+    /// The termination set must match its signed head before its content
+    /// can steer trust. No set and no head is an empty set (an unseeded
+    /// workspace); a set without a verifiable head, a mismatch, a bad
+    /// signature or a pending intent fails the rebuild.
+    fn verify_termination_set(&self, workspace: &str) -> Result<(), IndexError> {
+        let root = validate_workspace(&self.paths, workspace)?;
+        let set_present = std::fs::symlink_metadata(crate::termination::set_path(&root)).is_ok();
+        let keys = match crate::signing::KeyStore::open(&self.paths) {
+            Ok(keys) => keys,
+            Err(_) if !set_present => return Ok(()),
+            Err(err) => {
+                return msg(format!(
+                    "workspace {workspace:?} termination set cannot be verified: {err}"
+                ))
+            }
+        };
+        match crate::termination::verify(&keys, &self.paths.runtime_dir, workspace, &root) {
+            Ok(_) => Ok(()),
+            Err(crate::termination::TerminationError::NoHead) if !set_present => Ok(()),
+            Err(err) => msg(format!(
+                "workspace {workspace:?} termination set is not trusted: {err}"
+            )),
+        }
+    }
+
     pub fn rebuild(&self, workspace: &str) -> Result<IndexSummary, IndexError> {
         validated_index_paths(&self.paths, workspace)?;
         let start_lock = acquire_workspace_lock(&self.paths, workspace, true)?;
@@ -609,6 +647,7 @@ impl IndexStore {
             create_index_schema(&conn)?;
 
             let manifest_before = build_trust_input_manifest(&self.paths, workspace)?;
+            self.verify_termination_set(workspace)?;
             let mut scan = ClaimStore::new(self.paths.clone())
                 .scan_workspace_inner(workspace, false)
                 .map_err(IndexError::from)?;
@@ -1408,7 +1447,7 @@ pub(crate) fn is_trust_directory_path(path: &str) -> bool {
 }
 
 pub(crate) fn is_trust_input_path(path: &str) -> bool {
-    if path == crate::ontology::SUBJECTS_PATH {
+    if path == crate::ontology::SUBJECTS_PATH || path == crate::termination::SET_RELATIVE_PATH {
         return true;
     }
     let parts: Vec<&str> = path.split('/').collect();

@@ -1,7 +1,7 @@
 // Memoized support-closure validation. Only approved claims with valid verification digests (and no
 // dependency cycles) are trusted; everything else fails closed with a
 // structured TrustValidationError.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::claims::{is_claim_id, verify_claim_digest, Claim, ClaimError, CLAIM_STATUS_APPROVED};
 
@@ -49,6 +49,9 @@ pub struct TrustValidator {
     failures: HashMap<String, TrustFailure>,
     visit_count: HashMap<String, usize>,
     active_roots: HashMap<String, bool>,
+    /// (id, verified digest) pairs in the workspace termination set: an
+    /// approved claim with one of them is dead, as a root or a support.
+    terminated: HashSet<(String, String)>,
 }
 
 impl TrustValidator {
@@ -60,6 +63,7 @@ impl TrustValidator {
             failures: HashMap::new(),
             visit_count: HashMap::with_capacity(claims.len()),
             active_roots: HashMap::new(),
+            terminated: HashSet::new(),
         };
         let mut ordered = claims;
         ordered.sort_by(|left, right| left.id.cmp(&right.id));
@@ -85,14 +89,30 @@ impl TrustValidator {
         store: &crate::claims::ClaimStore,
         workspace: &str,
     ) -> Result<Self, ClaimError> {
-        crate::boundary::validate_workspace(&store.paths, workspace)?;
+        let root = crate::boundary::validate_workspace(&store.paths, workspace)?;
         let mut validator = Self::new(Vec::new())?;
+        validator.terminated = crate::termination::read_set(&root, workspace)
+            .map_err(|err| {
+                crate::claims::message(format!(
+                    "workspace {workspace:?} termination set cannot be read: {err}"
+                ))
+            })?
+            .into_iter()
+            .map(|entry| (entry.id, entry.digest))
+            .collect();
         let store = store.paths.clone();
         let workspace = workspace.to_string();
         validator.load = Some(Box::new(move |id: &str| {
             crate::claims::ClaimStore::new(store.clone()).read(&workspace, id)
         }));
         Ok(validator)
+    }
+
+    fn is_terminated(&self, claim: &Claim) -> bool {
+        !self.terminated.is_empty()
+            && self
+                .terminated
+                .contains(&(claim.id.clone(), claim.verified_digest.clone()))
     }
 
     pub fn visit_count(&self, id: &str) -> usize {
@@ -124,6 +144,13 @@ impl TrustValidator {
                 root_id: root.id.clone(),
                 path: vec![root.id.clone()],
                 reason: format!("root claim id {:?} is unsafe", root.id),
+            });
+        }
+        if root.status == CLAIM_STATUS_APPROVED && self.is_terminated(root) {
+            return Err(TrustValidationError {
+                root_id: root.id.clone(),
+                path: vec![root.id.clone()],
+                reason: format!("claim {} is terminated in the termination set", root.id),
             });
         }
         self.active_roots.insert(root.id.clone(), true);
@@ -237,6 +264,17 @@ impl TrustValidator {
                 "supporting claim {id} is {}; only approved claims are trusted",
                 claim.status
             );
+            self.mark_invalid(
+                id,
+                TrustFailure {
+                    path: vec![id.to_string()],
+                    reason: reason.clone(),
+                },
+            );
+            return Err(new_trust_validation_error(root_id, path, &reason));
+        }
+        if self.is_terminated(&claim) {
+            let reason = format!("supporting claim {id} is terminated in the termination set");
             self.mark_invalid(
                 id,
                 TrustFailure {

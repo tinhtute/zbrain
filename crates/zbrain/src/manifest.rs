@@ -13,6 +13,7 @@ pub const TRUST_INPUT_KIND_CLAIM: &str = "claim";
 pub const TRUST_INPUT_KIND_EVIDENCE_METADATA: &str = "evidence_metadata";
 pub const TRUST_INPUT_KIND_EVIDENCE_RAW: &str = "evidence_raw";
 pub const TRUST_INPUT_KIND_REGISTRY: &str = "registry";
+pub const TRUST_INPUT_KIND_TERMINATIONS: &str = "terminations";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustInput {
@@ -109,6 +110,22 @@ pub fn build_trust_input_manifest(
     let registry = root.join(crate::ontology::SUBJECTS_PATH);
     if std::fs::symlink_metadata(&registry).is_ok_and(|info| info.file_type().is_file()) {
         add(&registry, TRUST_INPUT_KIND_REGISTRY)?;
+    }
+
+    // The termination set decides which approved digests are dead, so an
+    // edit, creation or deletion must make the index stale. Unlike the
+    // registry, a symlinked or non-regular set is an error, not "absent".
+    let set = crate::termination::set_path(&root);
+    match std::fs::symlink_metadata(&set) {
+        Ok(info) if info.file_type().is_file() => add(&set, TRUST_INPUT_KIND_TERMINATIONS)?,
+        Ok(_) => {
+            return Err(ManifestError::Message(format!(
+                "termination set {:?} must be a regular file",
+                crate::termination::SET_RELATIVE_PATH
+            )))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(ManifestError::Io(err)),
     }
 
     let mut entries: Vec<TrustInput> = Vec::with_capacity(inputs.len());

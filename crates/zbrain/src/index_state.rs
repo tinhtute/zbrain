@@ -345,6 +345,14 @@ pub(crate) fn validate_trust_input(entry: &TrustInput) -> Result<(), IndexError>
                 )));
             }
         }
+        crate::manifest::TRUST_INPUT_KIND_TERMINATIONS => {
+            if entry.path != crate::termination::SET_RELATIVE_PATH {
+                return Err(IndexError::Message(format!(
+                    "terminations path must be {}",
+                    crate::termination::SET_RELATIVE_PATH
+                )));
+            }
+        }
         other => {
             return Err(IndexError::Message(format!(
                 "kind {other:?} is not supported"
