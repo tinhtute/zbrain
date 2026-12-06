@@ -917,8 +917,8 @@ fn read_asof_uses_earliest_entry() {
     assert!(ready_with(&before, OLD_ID), "control: {before:?}");
     let between = ask_in(&fx.paths, "research", &[], QUERY, "2026-08-15T00:00:00Z");
     assert!(
-        !ready_with(&between, OLD_ID),
-        "as-of between two entries trusted the claim past its earliest termination: {between:?}"
+        matches!(&between, Ok((status, ids)) if status == "gap" && ids.is_empty()),
+        "as-of between two entries must be gap (earliest termination wins): {between:?}"
     );
 }
 
