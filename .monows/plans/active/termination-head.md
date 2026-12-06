@@ -190,6 +190,12 @@ lane: high-risk
 - 2026-12-06T05:01:01Z — revoke-tracer — start — wave 1 (T1 repro tests, T2 termination.rs) on sub-agents in worktrees; base 482f455
 - 2026-12-06T05:01:43Z — revoke-tracer — decision — baseline: 482f455 cargo test --workspace rc=0 (all suites ok, lib 440 passed)
 
+- 2026-12-06T05:14:21Z — revoke-tracer/T1 — done — check: per-test --exact loop; all 5 (f1_revoke_future_at, f1_supersede_future_at, f1_mcp_as_of, f2_revoke_resurrect, f2_supersede_resurrect) fail at the SECURITY assert (status ready, rebuild clean). Surfaces: crates/zbrain/tests/termination_head.rs. Worker: engineer/opus, branch worktree-agent-aedbbe9a0b10eee42 @ f2741ae. Tested source: c8fcace + staged diff sha256:39c07b45aff7. These are the red tests themselves. stop_if: not matched.
+- 2026-12-06T05:14:21Z — revoke-tracer/T2 — done — check: `cargo test -p zbrain --lib termination` 17 passed; `--lib` 457 passed; clippy and fmt clean. Surfaces: termination.rs (new), lib.rs, signing.rs (6 fns raised to pub(crate)). Worker: engineer/opus, branch worktree-agent-ad6c59c87fe4c74c8 @ 5980999. Tested source: c8fcace + staged diff sha256:39c07b45aff7. Red-first: unit tests written with the module. stop_if: not matched (KeyStore API unchanged).
+- 2026-12-06T05:14:21Z — revoke-tracer/T2 — decision — accepted DESIGN deviation: an intent left behind after the head write (set already equal to the signed head) is discarded rather than failing closed, as R6 requires. Test: termination_intent_after_head_write_is_discarded.
+- 2026-12-06T05:14:21Z — revoke-tracer/T2 — decision — open for T3: a torn trailing set line (crash mid-append) makes resolve_intent error and needs manual repair. T3 should truncate a trailing partial line that is a byte prefix of the intended line. Also remove the module's cfg_attr(dead_code) allow once T3 wires it in.
+- 2026-12-06T05:14:21Z — revoke-tracer — decision — wave-1 session digest signal "repeat tool=Poll count=5" was the lead waiting on background workers, not a loop. skip: scout supervisor run.
+
 ## Validation
 
 ## Current State and Next Action
@@ -197,4 +203,4 @@ lane: high-risk
 - lifecycle_status: in-progress
 - blockers: none
 - open_items: none
-- exact_next_action: run wave 1 (T1, T2) of revoke-tracer
+- exact_next_action: run wave 2 (T3) of revoke-tracer

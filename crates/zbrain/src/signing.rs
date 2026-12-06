@@ -643,7 +643,7 @@ pub fn verify_claim_signature_at(
     verify_claim_signature(claim, workspace, &store)
 }
 
-fn key_allows_at(key: &AnchorKey, verified_at: &str) -> Result<(), KeyError> {
+pub(crate) fn key_allows_at(key: &AnchorKey, verified_at: &str) -> Result<(), KeyError> {
     let signed_at = crate::clock::parse_rfc3339(verified_at)
         .map_err(|_| KeyError::new(format!("claim verified.at {verified_at:?} is not RFC3339")))?;
     let boundary = match key.state.as_str() {
@@ -688,7 +688,7 @@ fn key_allows_at(key: &AnchorKey, verified_at: &str) -> Result<(), KeyError> {
     )))
 }
 
-fn decode_signature(value: &str) -> Result<Signature, KeyError> {
+pub(crate) fn decode_signature(value: &str) -> Result<Signature, KeyError> {
     let bytes = BASE64
         .decode(value.trim())
         .map_err(|err| KeyError::new(format!("verified.sig is not base64: {err}")))?;
@@ -799,7 +799,7 @@ fn key_state_yaml(keys: &[AnchorKey]) -> Vec<u8> {
     ]))
 }
 
-fn check_placement(dir: &Path, runtime_dir: &Path) -> Result<(), KeyError> {
+pub(crate) fn check_placement(dir: &Path, runtime_dir: &Path) -> Result<(), KeyError> {
     let dir_abs = absolute(dir)
         .map_err(|err| KeyError::new(format!("resolve key directory {}: {err}", dir.display())))?;
     let runtime_abs = absolute(runtime_dir).map_err(|err| {
@@ -849,7 +849,7 @@ fn canonical_existing_prefix(path: &Path) -> PathBuf {
     }
 }
 
-fn check_directory(dir: &Path) -> Result<(), KeyError> {
+pub(crate) fn check_directory(dir: &Path) -> Result<(), KeyError> {
     let metadata = std::fs::symlink_metadata(dir).map_err(|err| {
         KeyError::new(format!(
             "approval key directory {} is unavailable: {err}; run `zbrain key init`",
@@ -871,7 +871,7 @@ fn check_directory(dir: &Path) -> Result<(), KeyError> {
     check_mode(dir, metadata.mode(), KEY_DIRECTORY_MODE, "directory")
 }
 
-fn check_file(path: &Path) -> Result<(), KeyError> {
+pub(crate) fn check_file(path: &Path) -> Result<(), KeyError> {
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|err| KeyError::new(format!("{} is unavailable: {err}", path.display())))?;
     if metadata.file_type().is_symlink() {
@@ -915,7 +915,7 @@ fn create_key_directory(dir: &Path) -> Result<(), KeyError> {
         .map_err(|err| KeyError::new(format!("set mode on {}: {err}", dir.display())))
 }
 
-fn write_key_file(dir: &Path, name: &str, contents: &[u8]) -> Result<PathBuf, KeyError> {
+pub(crate) fn write_key_file(dir: &Path, name: &str, contents: &[u8]) -> Result<PathBuf, KeyError> {
     let temporary = dir.join(format!(".{name}.tmp"));
     let final_path = dir.join(name);
     {
