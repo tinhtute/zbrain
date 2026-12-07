@@ -37,6 +37,10 @@ pub enum IndexError {
     Rusqlite(rusqlite::Error),
     Claim(ClaimError),
     Message(String),
+    /// The workspace's termination set does not verify against its live
+    /// signed head (or a termination write is pending); `reindex` cannot
+    /// clear it, a lifecycle command or key recovery must.
+    Termination(String),
     /// Markdown under `wiki/` that is not a claim in a wiki tier makes the
     /// rebuild reject the index, and `reindex` alone cannot clear it.
     /// `files` are wiki-relative paths; `other_invalid` counts the other
@@ -55,7 +59,7 @@ impl std::fmt::Display for IndexError {
             Self::Io(source) => write!(f, "{source}"),
             Self::Rusqlite(source) => write!(f, "{source}"),
             Self::Claim(source) => write!(f, "{source}"),
-            Self::Message(message) => write!(f, "{message}"),
+            Self::Message(message) | Self::Termination(message) => write!(f, "{message}"),
             Self::WikiMarkdown { message, .. } => write!(f, "{message}"),
         }
     }
@@ -321,6 +325,17 @@ impl IndexStore {
         &self,
         workspace: &str,
     ) -> Result<TrustInputManifest, IndexError> {
+        self.check_fresh_unlocked_verified(workspace)
+            .map(|(manifest, _)| manifest)
+    }
+
+    /// Like `check_fresh_unlocked_output`, also returning the termination
+    /// set verified against its live signed head (`None` only for a legacy
+    /// workspace with no key store, head or set).
+    pub(crate) fn check_fresh_unlocked_verified(
+        &self,
+        workspace: &str,
+    ) -> Result<(TrustInputManifest, Option<crate::termination::VerifiedSet>), IndexError> {
         validated_index_paths(&self.paths, workspace)?;
         transition::check_pending_transition_unlocked(&self.paths, workspace)?;
         let workspace_root = validate_workspace(&self.paths, workspace)?;
@@ -431,6 +446,42 @@ impl IndexStore {
             return msg(format!(
                 "workspace {workspace:?} index is stale; subject registry {:?} changed after index; run zbrain reindex",
                 crate::ontology::SUBJECTS_PATH
+            ));
+        }
+        // The termination set also lives outside the trust directories.
+        let set_present =
+            std::fs::symlink_metadata(crate::termination::set_path(&workspace_root)).is_ok();
+        let set_recorded = manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == crate::termination::SET_RELATIVE_PATH);
+        if set_present != set_recorded {
+            return msg(format!(
+                "workspace {workspace:?} index is stale; termination set {:?} changed after index; run zbrain reindex",
+                crate::termination::SET_RELATIVE_PATH
+            ));
+        }
+        // Every trusted read checks the set against the live owner-signed
+        // head, so a set, claim and index edited together still fail closed.
+        // The head the index recorded only detects a stale index: it must be
+        // the live head (or both absent, for a legacy workspace).
+        let live = live_termination_set(&self.paths, workspace, &workspace_root)
+            .map_err(IndexError::Termination)?;
+        let recorded_head = index_state::read_termination_state(&conn).map_err(|err| {
+            IndexError::Message(format!(
+                "workspace {workspace:?} index state is malformed or missing: {err}; run zbrain reindex"
+            ))
+        })?;
+        let head_matches = match (&live, &recorded_head) {
+            (None, None) => true,
+            (Some(set), Some((counter, digest))) => {
+                set.head().counter == *counter && &set.head().set_digest == digest
+            }
+            _ => false,
+        };
+        if !head_matches {
+            return msg(format!(
+                "workspace {workspace:?} index is stale; termination head changed after index; run zbrain reindex"
             ));
         }
         let recorded_mtimes = read_trust_input_mtimes(&conn).map_err(|err| {
@@ -568,7 +619,18 @@ impl IndexStore {
                 return Err(stale_input_error(workspace, &workspace_root, &input_path));
             }
         }
-        Ok(manifest)
+        Ok((manifest, live))
+    }
+
+    /// The termination set must match its live signed head before its
+    /// content can steer trust (see `live_termination_set`). Returns the
+    /// head's (counter, set digest) for the index to record, `None` for a
+    /// legacy workspace.
+    fn verify_termination_set(&self, workspace: &str) -> Result<Option<(u64, String)>, IndexError> {
+        let root = validate_workspace(&self.paths, workspace)?;
+        let live =
+            live_termination_set(&self.paths, workspace, &root).map_err(IndexError::Termination)?;
+        Ok(live.map(|set| (set.head().counter, set.head().set_digest.clone())))
     }
 
     pub fn rebuild(&self, workspace: &str) -> Result<IndexSummary, IndexError> {
@@ -609,6 +671,7 @@ impl IndexStore {
             create_index_schema(&conn)?;
 
             let manifest_before = build_trust_input_manifest(&self.paths, workspace)?;
+            let termination_head = self.verify_termination_set(workspace)?;
             let mut scan = ClaimStore::new(self.paths.clone())
                 .scan_workspace_inner(workspace, false)
                 .map_err(IndexError::from)?;
@@ -689,6 +752,12 @@ impl IndexStore {
                 rebuilt_at,
             };
             index_state::write_index_state(&tx, &manifest, &state)?;
+            index_state::write_termination_state(
+                &tx,
+                termination_head
+                    .as_ref()
+                    .map(|(counter, digest)| (*counter, digest.as_str())),
+            )?;
             write_trust_input_mtimes(&tx, &input_mtimes)?;
             write_trust_directories(&tx, &directories)?;
             tx.commit()?;
@@ -1407,8 +1476,47 @@ pub(crate) fn is_trust_directory_path(path: &str) -> bool {
             && !parts[2].is_empty())
 }
 
+/// The workspace termination set verified against its live owner-signed
+/// head. `None` only for a legacy workspace (NG6): no usable key store or
+/// no head, and no set and no pending intent. A set without a verifiable
+/// head, a head the key store cannot check, a digest or count mismatch
+/// (including no set while the head counts entries), a bad signature, a key
+/// that may not sign at `signed_at`, or a pending intent is an error.
+pub(crate) fn live_termination_set(
+    paths: &Paths,
+    workspace: &str,
+    workspace_root: &Path,
+) -> Result<Option<crate::termination::VerifiedSet>, String> {
+    let set_present =
+        std::fs::symlink_metadata(crate::termination::set_path(workspace_root)).is_ok();
+    let keys = match crate::signing::KeyStore::open(paths) {
+        Ok(keys) => keys,
+        Err(err) => {
+            let head_or_intent_present = [
+                crate::termination::head_path(&paths.key_dir, &paths.runtime_dir, workspace),
+                crate::termination::intent_path(&paths.key_dir, &paths.runtime_dir, workspace),
+            ]
+            .into_iter()
+            .any(|path| path.map_or(true, |path| std::fs::symlink_metadata(path).is_ok()));
+            if !set_present && !head_or_intent_present {
+                return Ok(None);
+            }
+            return Err(format!(
+                "workspace {workspace:?} termination set cannot be verified: {err}"
+            ));
+        }
+    };
+    match crate::termination::verify(&keys, &paths.runtime_dir, workspace, workspace_root) {
+        Ok(set) => Ok(Some(set)),
+        Err(crate::termination::TerminationError::NoHead) if !set_present => Ok(None),
+        Err(err) => Err(format!(
+            "workspace {workspace:?} termination set is not trusted: {err}"
+        )),
+    }
+}
+
 pub(crate) fn is_trust_input_path(path: &str) -> bool {
-    if path == crate::ontology::SUBJECTS_PATH {
+    if path == crate::ontology::SUBJECTS_PATH || path == crate::termination::SET_RELATIVE_PATH {
         return true;
     }
     let parts: Vec<&str> = path.split('/').collect();
@@ -1662,8 +1770,13 @@ create table claim_conflicts (
   target text not null,
   primary key (source, target)
 );
+create table termination_state (
+  id integer not null primary key default 1 check (id = 1),
+  head_counter integer not null,
+  set_digest text not null
+);
 create index claim_conflicts_by_target on claim_conflicts(target);
-pragma user_version = 5;
+pragma user_version = 6;
 "#,
     )?;
     conn.execute_batch(graph::GRAPH_SCHEMA)?;

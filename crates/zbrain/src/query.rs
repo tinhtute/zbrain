@@ -235,8 +235,13 @@ fn trusted_query_unrecorded(
     run_workspace_generation_test_hook(WORKSPACE_GENERATION_HOOK_TRUSTED_QUERY_AFTER_LOCKING);
     let mut manifests: HashMap<String, TrustInputManifest> =
         HashMap::with_capacity(workspaces.len());
+    let mut terminations: HashMap<String, Terminations> = HashMap::with_capacity(workspaces.len());
     for workspace in &workspaces {
-        let manifest = idx.check_fresh_unlocked_output(workspace)?;
+        let (manifest, live_set) = idx.check_fresh_unlocked_verified(workspace)?;
+        terminations.insert(
+            workspace.clone(),
+            load_terminations(workspace, live_set.as_ref())?,
+        );
         manifests.insert(workspace.clone(), manifest);
         response.index.push(QueryIndexMetadata {
             workspace: workspace.clone(),
@@ -257,6 +262,9 @@ fn trusted_query_unrecorded(
             .get(workspace)
             .cloned()
             .expect("manifest captured for workspace");
+        let workspace_terminations = terminations
+            .get(workspace)
+            .expect("terminations captured for workspace");
         let approved = idx.search_unlocked_internal(
             workspace,
             SearchOptions {
@@ -273,7 +281,14 @@ fn trusted_query_unrecorded(
                 merge_vector_results(paths, &idx, workspace, approved, &options.query, limit)?;
         }
         for claim in approved {
-            let Some(canonical) = trusted_claim_at(paths, workspace, &manifest, &claim, &temporal)?
+            let Some(canonical) = trusted_claim_at(
+                paths,
+                workspace,
+                &manifest,
+                workspace_terminations,
+                &claim,
+                &temporal,
+            )?
             else {
                 continue;
             };
@@ -351,6 +366,7 @@ fn trusted_query_unrecorded(
         paths,
         &idx,
         &manifests,
+        &terminations,
         &trusted_statuses,
         response.claims.as_deref().unwrap_or(&[]),
         &temporal,
@@ -733,16 +749,18 @@ fn validate_indexed_claim_binding_internal(
 fn verify_historical_claim(
     paths: &Paths,
     workspace: &str,
+    terminations: &Terminations,
     canonical: &Claim,
     as_of: DateTime<Utc>,
 ) -> Result<(), String> {
-    verify_claim_trust_at(paths, workspace, canonical, as_of)?;
+    verify_claim_trust_at(paths, workspace, terminations, canonical, as_of)?;
     let mut visiting = HashSet::new();
     visiting.insert(canonical.id.clone());
     let mut verified = HashSet::new();
     verify_support_closure(
         paths,
         workspace,
+        terminations,
         canonical,
         as_of,
         &mut visiting,
@@ -751,13 +769,33 @@ fn verify_historical_claim(
 }
 
 /// Verifies one claim as trusted at `as_of`: it was active then, its digest
-/// covers the approved content, and its evidence closure verifies.
+/// covers the approved content, and its evidence closure verifies. The end of
+/// a terminated claim's window is the termination set entry's `at`, never the
+/// canonical transition's: a terminal claim without an entry is not trusted,
+/// and neither is an approved claim whose id the set names (at any digest).
 fn verify_claim_trust_at(
     paths: &Paths,
     workspace: &str,
+    terminations: &Terminations,
     claim: &Claim,
     as_of: DateTime<Utc>,
 ) -> Result<(), String> {
+    let ended = terminations.get(&claim.id);
+    if claim.status == crate::claims::CLAIM_STATUS_APPROVED {
+        if ended.is_some() {
+            return Err(format!(
+                "claim {:?} is terminated in the termination set",
+                claim.id
+            ));
+        }
+    } else {
+        let Some(ended) = ended else {
+            return Err(format!("claim {:?} has no termination set entry", claim.id));
+        };
+        if *ended <= as_of {
+            return Err(format!("claim {:?} was terminated by as_of", claim.id));
+        }
+    }
     let filter = TemporalFilter {
         after: None,
         before: None,
@@ -824,6 +862,7 @@ fn verify_claim_trust_at(
 fn verify_support_closure(
     paths: &Paths,
     workspace: &str,
+    terminations: &Terminations,
     claim: &Claim,
     as_of: DateTime<Utc>,
     visiting: &mut HashSet<String>,
@@ -846,8 +885,16 @@ fn verify_support_closure(
         let support = ClaimStore::new(paths.clone())
             .read(workspace, id)
             .map_err(|err| format!("load supporting claim {id:?}: {err}"))?;
-        verify_claim_trust_at(paths, workspace, &support, as_of)?;
-        verify_support_closure(paths, workspace, &support, as_of, visiting, verified)?;
+        verify_claim_trust_at(paths, workspace, terminations, &support, as_of)?;
+        verify_support_closure(
+            paths,
+            workspace,
+            terminations,
+            &support,
+            as_of,
+            visiting,
+            verified,
+        )?;
         visiting.remove(id);
         verified.insert(id.clone());
     }
@@ -935,6 +982,7 @@ fn trusted_claim_at(
     paths: &Paths,
     workspace: &str,
     manifest: &TrustInputManifest,
+    terminations: &Terminations,
     indexed: &IndexedClaim,
     temporal: &TemporalFilter,
 ) -> Result<Option<Claim>, IndexError> {
@@ -948,14 +996,65 @@ fn trusted_claim_at(
     if temporal.as_of.is_none() && claim_stale_at(&canonical, temporal.now) {
         return Ok(None);
     }
-    if let Some(as_of) = temporal.as_of {
-        let terminal = canonical.status == crate::claims::CLAIM_STATUS_SUPERSEDED
-            || canonical.status == crate::claims::CLAIM_STATUS_REVOKED;
-        if terminal && verify_historical_claim(paths, workspace, &canonical, as_of).is_err() {
-            return Ok(None);
+    let in_set = terminations.contains_key(&canonical.id);
+    if in_set && canonical.status == crate::claims::CLAIM_STATUS_APPROVED {
+        // The signed set terminates this id, yet the canonical file says
+        // approved: an interrupted revoke/supersede or a restored file. It
+        // must neither be served nor be silently dropped (as a conflict
+        // target it would unblock its declarer), so fail closed.
+        return Err(IndexError::Message(format!(
+            "workspace {workspace:?} claim {:?} is approved but terminated in the termination set; re-run the interrupted claim revoke, or claim approve of its successor, then zbrain reindex",
+            canonical.id
+        )));
+    }
+    match temporal.as_of {
+        None if in_set => return Ok(None),
+        None => {}
+        Some(as_of) => {
+            let terminal = canonical.status == crate::claims::CLAIM_STATUS_SUPERSEDED
+                || canonical.status == crate::claims::CLAIM_STATUS_REVOKED;
+            if (terminal || in_set)
+                && verify_historical_claim(paths, workspace, terminations, &canonical, as_of)
+                    .is_err()
+            {
+                return Ok(None);
+            }
         }
     }
     Ok(Some(canonical))
+}
+
+/// Termination time of each terminated claim id in one workspace (the
+/// earliest entry's `at`), from the set verified against the live signed
+/// head. Membership is by id: the entry's digest does not narrow it.
+type Terminations = HashMap<String, DateTime<Utc>>;
+
+/// The terminations of the set `check_fresh_unlocked_verified` verified
+/// against the live head and bound to the index manifest. `None` is a
+/// legacy workspace with no head and no set: nothing is terminated.
+fn load_terminations(
+    workspace: &str,
+    live_set: Option<&crate::termination::VerifiedSet>,
+) -> Result<Terminations, IndexError> {
+    let Some(set) = live_set else {
+        return Ok(Terminations::new());
+    };
+    crate::termination::earliest_by_id(set.entries()).map_err(|err| {
+        IndexError::Message(format!(
+            "workspace {workspace:?} termination set is invalid: {err}"
+        ))
+    })
+}
+
+fn workspace_terminations<'a>(
+    terminations: &'a HashMap<String, Terminations>,
+    workspace: &str,
+) -> Result<&'a Terminations, IndexError> {
+    terminations.get(workspace).ok_or_else(|| {
+        IndexError::Message(format!(
+            "workspace {workspace:?} has no captured termination set"
+        ))
+    })
 }
 
 fn record_conflict(
@@ -988,6 +1087,7 @@ fn find_query_conflicts(
     paths: &Paths,
     idx: &IndexStore,
     manifests: &HashMap<String, TrustInputManifest>,
+    terminations: &HashMap<String, Terminations>,
     trusted_statuses: &[String],
     claims: &[QueryClaim],
     temporal: &TemporalFilter,
@@ -1056,8 +1156,10 @@ fn find_query_conflicts(
         };
         let rows =
             idx.claims_by_ids_with_statuses_unlocked(workspace, &declarers, trusted_statuses)?;
+        let ended = workspace_terminations(terminations, workspace)?;
         for row in rows {
-            let Some(canonical) = trusted_claim_at(paths, workspace, manifest, &row, temporal)?
+            let Some(canonical) =
+                trusted_claim_at(paths, workspace, manifest, ended, &row, temporal)?
             else {
                 continue;
             };
@@ -1080,8 +1182,9 @@ fn find_query_conflicts(
         };
         let ids: Vec<String> = ids.into_iter().collect();
         let rows = idx.claims_by_ids_with_statuses_unlocked(&workspace, &ids, trusted_statuses)?;
+        let ended = workspace_terminations(terminations, &workspace)?;
         for row in rows {
-            if trusted_claim_at(paths, &workspace, manifest, &row, temporal)?.is_some() {
+            if trusted_claim_at(paths, &workspace, manifest, ended, &row, temporal)?.is_some() {
                 trusted.insert((workspace.clone(), row.id));
             }
         }
@@ -1338,27 +1441,9 @@ fn match_temporal_claim(canonical: &Claim, filter: &TemporalFilter) -> bool {
         if claim_stale_at(canonical, as_of) {
             return false;
         }
-        if canonical.status == crate::claims::CLAIM_STATUS_SUPERSEDED
-            || canonical.status == crate::claims::CLAIM_STATUS_REVOKED
-        {
-            // Only the terminal transition ends the active window. A claim
-            // born by supersession also carries a "supersede" transition for
-            // its own approval, which must not count as its end.
-            let Some(end) = canonical.transitions.last() else {
-                return false;
-            };
-            if end.kind != crate::claims::CLAIM_TRANSITION_SUPERSEDE
-                && end.kind != crate::claims::CLAIM_TRANSITION_REVOKE
-            {
-                return false;
-            }
-            let Ok(end_time) = parse_rfc3339(&end.at) else {
-                return false;
-            };
-            if end_time <= as_of {
-                return false;
-            }
-        }
+        // A terminated claim's window ends at its signed termination set
+        // entry's `at` alone (`verify_claim_trust_at`); the canonical
+        // transition time is not a clock.
     }
 
     if let Some(after) = filter.after {

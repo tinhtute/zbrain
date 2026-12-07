@@ -268,12 +268,21 @@ impl App {
         let mut freshness_failed = false;
         // Some(other_invalid) when non-claim wiki Markdown blocks the index.
         let mut wiki_markdown: Option<i64> = None;
-        if let Err(err) = IndexStore::new(self.paths.clone()).check_fresh(&workspace) {
-            if let crate::index::IndexError::WikiMarkdown { other_invalid, .. } = &err {
-                wiki_markdown = Some(*other_invalid);
+        // A live-head failure is named by the head checks below; it surfaces
+        // here only when they found nothing to name.
+        let mut termination_err: Option<String> = None;
+        match IndexStore::new(self.paths.clone()).check_fresh(&workspace) {
+            Ok(_) => {}
+            Err(crate::index::IndexError::Termination(message)) => {
+                termination_err = Some(message);
             }
-            findings.push(err.to_string());
-            freshness_failed = true;
+            Err(err) => {
+                if let crate::index::IndexError::WikiMarkdown { other_invalid, .. } = &err {
+                    wiki_markdown = Some(*other_invalid);
+                }
+                findings.push(err.to_string());
+                freshness_failed = true;
+            }
         }
         let structural = crate::lint::structural_findings(&self.paths, &workspace)
             .map_err(|err| CliError::failure(err.to_string()))?;
@@ -294,9 +303,18 @@ impl App {
                 }
             }
         }
+        let mut head_findings = false;
+        let mut head_blocks = false;
+        let mut key_unavailable = false;
         match crate::signing::KeyStore::open(&self.paths) {
-            Err(err) => findings.push(format!("approval signing key unavailable: {err}")),
-            Ok(_) => {
+            Err(err) => {
+                key_unavailable = true;
+                findings.push(format!("approval signing key unavailable: {err}"));
+            }
+            Ok(keys) => {
+                let before = findings.len();
+                head_blocks = self.termination_findings(&keys, &workspace, &mut findings);
+                head_findings = findings.len() > before;
                 let (upgradable, unsigned) = ClaimStore::new(self.paths.clone())
                     .unsigned_approved_claims(&workspace)
                     .map_err(|err| CliError::failure(err.to_string()))?;
@@ -316,6 +334,13 @@ impl App {
                 }
             }
         }
+        if let Some(message) = termination_err {
+            // The key and head findings already name the cause.
+            if !head_findings && !key_unavailable {
+                findings.push(message);
+                freshness_failed = true;
+            }
+        }
         if probe {
             let emb_store = crate::embedder::EmbeddingStore::new(self.paths.clone());
             match emb_store.count(&workspace) {
@@ -332,8 +357,14 @@ impl App {
         } else {
             "degraded"
         };
+        // An unusable key, then a head finding that blocks reindex, is named
+        // before any reindex advice.
         let mut next_action = "zbrain reindex";
-        if let Some(other_invalid) = wiki_markdown {
+        if key_unavailable {
+            next_action = "fix the approval signing key finding, then zbrain reindex";
+        } else if head_blocks {
+            next_action = "review termination head findings";
+        } else if let Some(other_invalid) = wiki_markdown {
             next_action = if other_invalid == 0 {
                 "move non-claim files out of wiki/, then zbrain reindex"
             } else {
@@ -341,6 +372,8 @@ impl App {
             };
         } else if !freshness_failed && !structural.is_empty() {
             next_action = "review structural findings";
+        } else if !freshness_failed && head_findings {
+            next_action = "review termination head findings";
         }
         #[derive(Serialize)]
         struct DoctorOutput<'a> {
@@ -364,6 +397,64 @@ impl App {
             return Err(CliError::usage("doctor found domain findings"));
         }
         Ok(())
+    }
+
+    /// Doctor checks of the workspace's signed termination head: each failure
+    /// case is named, and every approved claim whose id the verified set
+    /// already terminates gets the revoke command that finishes it.
+    ///
+    /// Returns true when a finding blocks `reindex`; an unseeded workspace
+    /// with no set (NG6) is named but does not block it.
+    fn termination_findings(
+        &self,
+        keys: &crate::signing::KeyStore,
+        workspace: &str,
+        findings: &mut Vec<String>,
+    ) -> bool {
+        let root = match crate::boundary::validate_workspace(&self.paths, workspace) {
+            Ok(root) => root,
+            Err(err) => {
+                findings.push(format!("termination head: {err}"));
+                return true;
+            }
+        };
+        let set =
+            match crate::termination::diagnose(keys, &self.paths.runtime_dir, workspace, &root) {
+                Ok(set) => set,
+                Err(finding) => {
+                    findings.push(finding.to_string());
+                    let set_present =
+                        std::fs::symlink_metadata(crate::termination::set_path(&root)).is_ok();
+                    return set_present
+                        || !matches!(finding, crate::termination::HeadFinding::Unseeded(_));
+                }
+            };
+        if set.entries().is_empty() {
+            return false;
+        }
+        let scan = match ClaimStore::new(self.paths.clone()).scan_workspace(workspace) {
+            Ok(scan) => scan,
+            Err(err) => {
+                findings.push(format!("termination head: claim scan failed: {err}"));
+                return true;
+            }
+        };
+        let mut blocks = false;
+        for claim in &scan.claims {
+            if claim.status != claims::CLAIM_STATUS_APPROVED {
+                continue;
+            }
+            if let Some(entry) = set.get(&claim.id) {
+                blocks = true;
+                findings.push(format!(
+                    "claim {} is approved on disk but the signed termination set {} it at {}; \
+                     it is never trusted. Finish it: zbrain claim revoke --workspace {workspace} {} \
+                     --reason 'terminated in the signed set'",
+                    claim.id, entry.kind, entry.at, claim.id
+                ));
+            }
+        }
+        blocks
     }
 
     fn run_mcp(&mut self, args: &[String]) -> Result<(), CliError> {
@@ -822,6 +913,14 @@ impl App {
         let prepare = store
             .approve_challenge_prepare(&workspace, &parsed.rest[0])
             .map_err(|err| CliError::failure(err.to_string()))?;
+        // A supersede terminates claims: check the owner key and the
+        // termination head before a challenge is written or the index is
+        // marked dirty, so a refusal leaves every file unchanged.
+        if !prepare.superseded_ids.is_empty() {
+            store
+                .check_termination_ready(&workspace)
+                .map_err(|err| CliError::failure(err.to_string()))?;
+        }
         let prepared = store
             .prepare_challenge(&workspace, prepare)
             .map_err(|err| CliError::failure(err.to_string()))?;
@@ -1152,10 +1251,32 @@ impl App {
         let recovery = crate::signing::KeyStore::recover(&self.paths, self.clock.now())
             .map_err(|err| CliError::failure(err.to_string()))?;
         let retired = recovery.retired_key_ids();
+        // Every termination head of this runtime must verify, with its set,
+        // under the previous anchor before anything is written: re-signing an
+        // unverified head would launder whatever a writer changed.
+        let heads = crate::termination::check_heads_for_rotation(
+            &recovery.previous_store(),
+            &self.paths.runtime_dir,
+            |workspace| {
+                crate::boundary::validate_workspace(&self.paths, workspace)
+                    .map_err(|err| err.to_string())
+            },
+        )
+        .map_err(|err| {
+            CliError::failure(format!("key recovery refused, nothing was written: {err}"))
+        })?;
         let _ = writeln!(
             self.stderr,
             "recovering the approval key: the private key is gone"
         );
+        if !heads.is_empty() {
+            let names: Vec<&str> = heads.iter().map(|head| head.workspace()).collect();
+            let _ = writeln!(
+                self.stderr,
+                "termination heads verified under the previous key, re-signed after commit: {}",
+                names.join(", ")
+            );
+        }
         if !retired.is_empty() {
             let _ = writeln!(
                 self.stderr,
@@ -1178,6 +1299,35 @@ impl App {
         let report = recovery
             .commit()
             .map_err(|err| CliError::failure(err.to_string()))?;
+        // Re-sign each verified head under the new key, carrying its counter
+        // and set digest over. A crash before this point is safe: the heads
+        // still verify under the retired key for signed_at before retirement.
+        let store = crate::signing::KeyStore::open(&self.paths)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        for head in &heads {
+            let resign =
+                crate::coordination::acquire_workspace_lock(&self.paths, head.workspace(), true)
+                    .map_err(|err| err.to_string())
+                    .and_then(|_lock| {
+                        crate::termination::resign_head(
+                            &store,
+                            &self.paths.runtime_dir,
+                            head,
+                            self.clock.now(),
+                        )
+                        .map_err(|err| err.to_string())
+                    });
+            if let Err(err) = resign {
+                return Err(CliError::failure(format!(
+                    "key recovered as {}, but re-signing the termination head of workspace {} \
+                     failed: {err}; the head still verifies under the retired key, and the next \
+                     revoke or supersede in {} signs a new head with the new key",
+                    report.key_id,
+                    head.workspace(),
+                    head.workspace()
+                )));
+            }
+        }
         self.write_key_init(&report, Some(retired), Vec::new())
     }
 
@@ -1282,10 +1432,16 @@ impl App {
         }
         let reason = parsed.single("reason");
         let workspace = self.resolve_workspace(parsed.single("workspace"))?;
+        let store = ClaimStore::with_clock(self.paths.clone(), self.clock.clone());
+        // The owner key and a seeded termination head are checked before
+        // anything is marked dirty, so a refusal leaves every file unchanged.
+        store
+            .check_termination_ready(&workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
         IndexStore::new(self.paths.clone())
             .mark_dirty(&workspace)
             .map_err(|err| CliError::failure(err.to_string()))?;
-        let claim = ClaimStore::new(self.paths.clone())
+        let claim = store
             .revoke(&workspace, &parsed.rest[0], &reason)
             .map_err(|err| CliError::failure(err.to_string()))?;
         self.write_claim_mutation(&workspace, &claim)
@@ -1697,7 +1853,7 @@ impl App {
     fn print_claim_revoke_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain claim revoke <id> --reason <text> [--workspace <name>]\n\nRevoke a claim with an operator-provided reason.\n"
+            "Usage: zbrain claim revoke <id> --reason <text> [--workspace <name>]\n\nRevoke an approved claim with an operator-provided reason.\n\nRevoking records the claim in the workspace termination set and advances its\nowner-signed head, so it needs the owner key (`zbrain key init`). A workspace\nwith no termination head is refused until `zbrain upgrade` seeds it; a missing\nor loose key is refused with every file unchanged.\n"
         );
     }
 

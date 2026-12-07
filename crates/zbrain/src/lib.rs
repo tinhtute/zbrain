@@ -25,6 +25,7 @@ pub mod search;
 pub mod setup;
 pub mod signing;
 pub mod term;
+pub mod termination;
 pub mod transition;
 pub mod trust;
 pub mod view;

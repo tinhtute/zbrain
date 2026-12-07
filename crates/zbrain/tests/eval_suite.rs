@@ -59,8 +59,9 @@ fn eval_paths(name: &str) -> (std::path::PathBuf, Paths) {
     paths.key_dir = dir.join("xdg/zbrain-keys");
     ensure_config(&paths.config_file).unwrap();
     zbrain::assets::extract_bundled_assets(&paths).unwrap();
-    create_workspace(&paths, "research", &FixedClock::new(eval_now())).unwrap();
+    // The owner key first: `create_workspace` signs the empty termination head.
     zbrain::signing::KeyStore::init(&paths, eval_now()).unwrap();
+    create_workspace(&paths, "research", &FixedClock::new(eval_now())).unwrap();
     (dir, paths)
 }
 
@@ -1401,8 +1402,9 @@ fn golden_paths(key_init_at: chrono::DateTime<Utc>) -> (std::path::PathBuf, Path
     paths.key_dir = dir.join("xdg/zbrain-keys");
     ensure_config(&paths.config_file).unwrap();
     zbrain::assets::extract_bundled_assets(&paths).unwrap();
-    create_workspace(&paths, "research", &FixedClock::new(key_init_at)).unwrap();
+    // The owner key first: `create_workspace` signs the empty termination head.
     zbrain::signing::KeyStore::init(&paths, key_init_at).unwrap();
+    create_workspace(&paths, "research", &FixedClock::new(key_init_at)).unwrap();
     (dir, paths)
 }
 

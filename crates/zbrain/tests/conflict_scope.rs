@@ -47,14 +47,15 @@ fn conflict_paths(name: &str) -> (PathBuf, Paths) {
     paths.key_dir = dir.join("xdg/zbrain-keys");
     ensure_config(&paths.config_file).unwrap();
     extract_bundled_assets(&paths).unwrap();
+    // The owner key first: `create_workspace` signs the empty termination head.
+    zbrain::signing::KeyStore::init(&paths, Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap())
+        .unwrap();
     create_workspace(
         &paths,
         "research",
         &FixedClock::new(Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap()),
     )
     .unwrap();
-    zbrain::signing::KeyStore::init(&paths, Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap())
-        .unwrap();
     (dir, paths)
 }
 
