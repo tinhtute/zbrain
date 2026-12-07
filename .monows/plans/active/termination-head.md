@@ -19,6 +19,7 @@ p: revoke-tracer 3 unit,integration	cargo test --workspace
 p: trust-input 3 integration	cargo test --workspace
 p: seed 2 integration	cargo test --workspace
 v: revoke-tracer 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 970fc46d2b832393f64c55ed476bf4e3816de47a 0e1f1dd2558b
+v: trust-input 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 62091b388c68b1360dbb17d9c08cff714405bf72 c4084f4d289e
 ---
 ---
 status: active
@@ -143,7 +144,7 @@ lane: high-risk
       - stop_if: an existing test in `asof_verification`, `conflict_scope` or `slim_graph` breaks.
   - phase check: `cargo test --workspace`
 - phase_slug: `trust-input`
-  status: in-progress
+  status: done
   - goal: R4 (live head on every read path), R6 (rotation) | depends_on: revoke-tracer
   - surfaces: `index_state.rs` (schema 6), `index.rs` (store the head counter and digest), `query.rs`, `trust.rs`, `view.rs`, `mcp/gateway.rs`, `cli.rs` (`doctor`, `key init --recover`), `signing.rs` | avoided: the upgrade ceremony, docs
   - escalate_when: the viewer or MCP cannot reach `key_dir` without new config, or bench p95 rises above 2s.
@@ -246,12 +247,13 @@ lane: high-risk
 - 2026-12-07T12:18:46Z — trust-input — done — 99b0047: doctor separates a head finding from one that blocks reindex; an unusable key gets "fix the approval signing key finding, then zbrain reindex" with no duplicate; recover message names revoke or supersede. Red-first 3/3 on c5a2cc2's cli.rs. cargo test --workspace 655 passed 0 failed; clippy, fmt, diff-check rc 0; make smoke OK.
 - 2026-12-07T12:28:49Z — trust-input — decision — verifier 4 (claude-opus-5-5, independent) on c5a2cc2..8151f35: APPROVE_WITH_REQUESTS; every probed head/key case picks a next_action that makes progress, recover message confirmed. Requests done in 3e47442 (pin missing-key and unseeded-stale-index next_action, comment). Routed: unseeded has no exit until T6 seeds (N5); one cause can still give a second "index is stale … reindex" finding beside the head finding (nit, open); losing the whole key dir with a non-empty set leaves "set without a head" with no recovery command (NG1/NG8, owner note).
 - 2026-12-07T12:28:49Z — trust-input — done — phase check at 3e47442: cargo test --workspace passed=657 failed=0; clippy, fmt, diff-check rc 0; make smoke OK.
+- 2026-12-07T12:29:04Z — trust-input — done — gate: `zhrn plan gate trust-input --verdict APPROVE_WITH_REQUESTS --mode full --judge independent --judge-model claude-opus-5-5 --plan termination-head` rc=0; v: line recorded at 62091b3. Next: seed.
 
 ## Validation
 
 ## Current State and Next Action
-- active_phase: trust-input
+- active_phase: seed
 - lifecycle_status: in-progress
 - blockers: none
-- open_items: N1-N4 for trust-input (T5), N5 for seed (T6), the S1 flaky test helper, and the unrevocable tamper-without-recompute claim (see Log)
-- exact_next_action: verifier on c5a2cc2..99b0047, then the trust-input gate; owner decides the pending-intent plus lost-key escape hatch
+- open_items: N5 for seed (T6; unseeded workspaces have no exit until seed lands), owner decision on the pending-intent plus lost-key deadlock, trust-input nits (read_trusted asymmetry, no O_NOFOLLOW on head/intent reads, empty set labelled Unseeded, a second stale-index finding beside a head finding), the S1 flaky test helper, and the unrevocable tamper-without-recompute claim (see Log)
+- exact_next_action: start seed (T6): upgrade seeds every workspace head so N5 closes; owner decides the pending-intent plus lost-key escape hatch
