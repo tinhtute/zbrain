@@ -304,10 +304,17 @@ impl App {
             }
         }
         let mut head_findings = false;
+        let mut head_blocks = false;
+        let mut key_unavailable = false;
         match crate::signing::KeyStore::open(&self.paths) {
-            Err(err) => findings.push(format!("approval signing key unavailable: {err}")),
+            Err(err) => {
+                key_unavailable = true;
+                findings.push(format!("approval signing key unavailable: {err}"));
+            }
             Ok(keys) => {
-                head_findings = self.termination_findings(&keys, &workspace, &mut findings);
+                let before = findings.len();
+                head_blocks = self.termination_findings(&keys, &workspace, &mut findings);
+                head_findings = findings.len() > before;
                 let (upgradable, unsigned) = ClaimStore::new(self.paths.clone())
                     .unsigned_approved_claims(&workspace)
                     .map_err(|err| CliError::failure(err.to_string()))?;
@@ -328,7 +335,8 @@ impl App {
             }
         }
         if let Some(message) = termination_err {
-            if !head_findings {
+            // The key and head findings already name the cause.
+            if !head_findings && !key_unavailable {
                 findings.push(message);
                 freshness_failed = true;
             }
@@ -349,9 +357,11 @@ impl App {
         } else {
             "degraded"
         };
-        // A head finding that blocks reindex is named first.
+        // A key or head finding that blocks reindex is named first.
         let mut next_action = "zbrain reindex";
-        if head_findings {
+        if key_unavailable {
+            next_action = "fix the approval signing key finding, then zbrain reindex";
+        } else if head_blocks {
             next_action = "review termination head findings";
         } else if let Some(other_invalid) = wiki_markdown {
             next_action = if other_invalid == 0 {
@@ -361,6 +371,8 @@ impl App {
             };
         } else if !freshness_failed && !structural.is_empty() {
             next_action = "review structural findings";
+        } else if !freshness_failed && head_findings {
+            next_action = "review termination head findings";
         }
         #[derive(Serialize)]
         struct DoctorOutput<'a> {
@@ -1308,7 +1320,7 @@ impl App {
                 return Err(CliError::failure(format!(
                     "key recovered as {}, but re-signing the termination head of workspace {} \
                      failed: {err}; the head still verifies under the retired key, and the next \
-                     lifecycle command in {} signs a new head with the new key",
+                     revoke or supersede in {} signs a new head with the new key",
                     report.key_id,
                     head.workspace(),
                     head.workspace()

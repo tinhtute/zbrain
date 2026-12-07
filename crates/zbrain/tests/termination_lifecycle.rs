@@ -1216,6 +1216,7 @@ fn recover_resign_failure_leaves_a_valid_head() {
         err.contains("still verifies under the retired key"),
         "{err}"
     );
+    assert!(err.contains("next revoke or supersede"), "{err}");
     assert!(!err.contains("zbrain doctor"), "{err}");
     // The key committed; the head is untouched and still trusted.
     assert_eq!(head_field(&fx, WS, "key_id"), old_key);
@@ -1226,4 +1227,38 @@ fn recover_resign_failure_leaves_a_valid_head() {
     Cli::new(&fx, t(6, 11)).revoke(B).unwrap();
     assert_eq!(head_counter(&fx), 2);
     assert_ne!(head_field(&fx, WS, "key_id"), old_key);
+}
+
+#[test]
+fn doctor_next_action_names_head_findings_for_unseeded_on_a_fresh_index() {
+    let fx = unseeded_fixture("doctor-unseeded-fresh");
+    Cli::new(&fx, t(5, 9))
+        .run(&["reindex", "--workspace", WS])
+        .unwrap();
+    let (code, findings, next_action) = doctor_full(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings:?}");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("is not seeded"), "{findings:?}");
+    assert_eq!(next_action, HEAD_ACTION, "{findings:?}");
+}
+
+#[test]
+fn doctor_next_action_names_the_key_when_it_is_unusable() {
+    let (fx, _) = revoked_fixture("doctor-loose-key");
+    Cli::new(&fx, t(5, 9))
+        .run(&["reindex", "--workspace", WS])
+        .unwrap();
+    std::fs::set_permissions(&fx.paths.key_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, findings, next_action) = doctor_full(&fx, t(5, 9));
+    std::fs::set_permissions(&fx.paths.key_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(code, 2, "{findings:?}");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0].starts_with("approval signing key unavailable"),
+        "{findings:?}"
+    );
+    assert_eq!(
+        next_action, "fix the approval signing key finding, then zbrain reindex",
+        "{findings:?}"
+    );
 }
