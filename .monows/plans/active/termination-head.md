@@ -237,6 +237,11 @@ lane: high-risk
 - 2026-12-06T16:07:49Z — trust-input/T5b — done — red-first: 0/10; landed df2eb89, 3cd9251 (doctor head cases + N2 revoke command, key init --recover, N1 dir fsync).
 - 2026-12-06T16:07:49Z — trust-input — decision — key init --recover re-signs every verified head with the new key (counter and set_digest kept) and aborts with no file change on any failure; an unseeded workspace is a doctor finding (exit 2); doctor's revoke command carries --reason.
 - 2026-12-06T16:07:49Z — trust-input — done — integration: one T5a×T5b interaction failed (doctor duplicated a pending-intent finding and said "zbrain reindex"); fixed in 36477f9 (IndexError::Termination, doctor folds it into head findings). Held fixture diff landed 519ae7e. Phase check: cargo test --workspace 645 passed 0 failed; clippy, fmt, diff-check rc 0; make smoke OK.
+- 2026-12-07T12:08:10Z — trust-input — decision — verifier 2 (claude-opus-5-5, independent) on fee38c4..9f80cf4: REQUEST_CHANGES, no trust hole found; all in-scope combined attacks fail closed.
+- 2026-12-07T12:08:10Z — trust-input — decision — correction to the 16:07:49Z decision entry: key init --recover leaves every file unchanged only for failures before the key commit. A re-sign failure after it leaves the new key committed and the head signed by the retired key; that head still verifies, and the next lifecycle command signs a new head with the new key (test recover_resign_failure_leaves_a_valid_head).
+- 2026-12-07T12:08:10Z — trust-input — decision — the head and intent live in the key dir, outside the workspace, so the index records the head in termination_state instead of a manifest entry; tests trust_input_head_{edit,delete,create}_fails_closed and trust_input_intent_create_fails_closed cover the AGENTS.md trust-input rule for them.
+- 2026-12-07T12:08:10Z — trust-input — done — fixes for verifier 2: doctor names a blocking head finding first (unseeded with no set keeps the old precedence); red-first 4/4 failing (3 doctor next_action, 1 recover message). cargo test --workspace 653 passed 0 failed; clippy, fmt, diff-check rc 0; make smoke OK.
+- 2026-12-07T12:08:10Z — trust-input — decision — open, owner decision needed: a pending intent plus a lost key deadlocks. Recover refuses on the intent; deleting the .pending file is not enough when the crash came after the set line, because the set then mismatches the head and recover still refuses. Any escape hatch is a new trust policy. Open nits: read_trusted serves a non-approved claim without a head check; head/intent reads have no O_NOFOLLOW; an empty set without a head is labelled Unseeded (NG6).
 
 ## Validation
 
@@ -245,4 +250,4 @@ lane: high-risk
 - lifecycle_status: in-progress
 - blockers: none
 - open_items: N1-N4 for trust-input (T5), N5 for seed (T6), the S1 flaky test helper, and the unrevocable tamper-without-recompute claim (see Log)
-- exact_next_action: independent verifier on fee38c4..HEAD for trust-input, then the gate
+- exact_next_action: fresh verifier on the verifier-2 fixes, then the trust-input gate; owner decides the pending-intent plus lost-key escape hatch
