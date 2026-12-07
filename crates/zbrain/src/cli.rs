@@ -307,9 +307,7 @@ impl App {
         match crate::signing::KeyStore::open(&self.paths) {
             Err(err) => findings.push(format!("approval signing key unavailable: {err}")),
             Ok(keys) => {
-                let before = findings.len();
-                self.termination_findings(&keys, &workspace, &mut findings);
-                head_findings = findings.len() > before;
+                head_findings = self.termination_findings(&keys, &workspace, &mut findings);
                 let (upgradable, unsigned) = ClaimStore::new(self.paths.clone())
                     .unsigned_approved_claims(&workspace)
                     .map_err(|err| CliError::failure(err.to_string()))?;
@@ -351,8 +349,11 @@ impl App {
         } else {
             "degraded"
         };
+        // A head finding that blocks reindex is named first.
         let mut next_action = "zbrain reindex";
-        if let Some(other_invalid) = wiki_markdown {
+        if head_findings {
+            next_action = "review termination head findings";
+        } else if let Some(other_invalid) = wiki_markdown {
             next_action = if other_invalid == 0 {
                 "move non-claim files out of wiki/, then zbrain reindex"
             } else {
@@ -360,8 +361,6 @@ impl App {
             };
         } else if !freshness_failed && !structural.is_empty() {
             next_action = "review structural findings";
-        } else if !freshness_failed && head_findings {
-            next_action = "review termination head findings";
         }
         #[derive(Serialize)]
         struct DoctorOutput<'a> {
@@ -390,17 +389,20 @@ impl App {
     /// Doctor checks of the workspace's signed termination head: each failure
     /// case is named, and every approved claim whose id the verified set
     /// already terminates gets the revoke command that finishes it.
+    ///
+    /// Returns true when a finding blocks `reindex`; an unseeded workspace
+    /// with no set (NG6) is named but does not block it.
     fn termination_findings(
         &self,
         keys: &crate::signing::KeyStore,
         workspace: &str,
         findings: &mut Vec<String>,
-    ) {
+    ) -> bool {
         let root = match crate::boundary::validate_workspace(&self.paths, workspace) {
             Ok(root) => root,
             Err(err) => {
                 findings.push(format!("termination head: {err}"));
-                return;
+                return true;
             }
         };
         let set =
@@ -408,24 +410,29 @@ impl App {
                 Ok(set) => set,
                 Err(finding) => {
                     findings.push(finding.to_string());
-                    return;
+                    let set_present =
+                        std::fs::symlink_metadata(crate::termination::set_path(&root)).is_ok();
+                    return set_present
+                        || !matches!(finding, crate::termination::HeadFinding::Unseeded(_));
                 }
             };
         if set.entries().is_empty() {
-            return;
+            return false;
         }
         let scan = match ClaimStore::new(self.paths.clone()).scan_workspace(workspace) {
             Ok(scan) => scan,
             Err(err) => {
                 findings.push(format!("termination head: claim scan failed: {err}"));
-                return;
+                return true;
             }
         };
+        let mut blocks = false;
         for claim in &scan.claims {
             if claim.status != claims::CLAIM_STATUS_APPROVED {
                 continue;
             }
             if let Some(entry) = set.get(&claim.id) {
+                blocks = true;
                 findings.push(format!(
                     "claim {} is approved on disk but the signed termination set {} it at {}; \
                      it is never trusted. Finish it: zbrain claim revoke --workspace {workspace} {} \
@@ -434,6 +441,7 @@ impl App {
                 ));
             }
         }
+        blocks
     }
 
     fn run_mcp(&mut self, args: &[String]) -> Result<(), CliError> {
@@ -1299,7 +1307,8 @@ impl App {
             if let Err(err) = resign {
                 return Err(CliError::failure(format!(
                     "key recovered as {}, but re-signing the termination head of workspace {} \
-                     failed: {err}; run `zbrain doctor --workspace {}`",
+                     failed: {err}; the head still verifies under the retired key, and the next \
+                     lifecycle command in {} signs a new head with the new key",
                     report.key_id,
                     head.workspace(),
                     head.workspace()

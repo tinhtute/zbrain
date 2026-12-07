@@ -1113,3 +1113,117 @@ fn doctor_next_action_names_head_findings_on_a_fresh_index() {
         "{out}"
     );
 }
+
+/// Runs `doctor` and returns its exit code, findings and next action.
+fn doctor_full(fx: &Fixture, at: DateTime<Utc>) -> (i32, Vec<String>, String) {
+    let mut cli = Cli::new(fx, at);
+    let code = match cli.run(&["doctor", "--workspace", WS]) {
+        Ok(_) => 0,
+        Err(err) => err.exit_code(),
+    };
+    let out = String::from_utf8(cli.out.0.borrow().clone()).unwrap();
+    let parsed: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|err| panic!("{err}: {out}"));
+    let findings = parsed["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no findings: {out}"))
+        .iter()
+        .map(|finding| finding.as_str().unwrap().to_string())
+        .collect();
+    (
+        code,
+        findings,
+        parsed["next_action"].as_str().unwrap().to_string(),
+    )
+}
+
+const HEAD_ACTION: &str = "review termination head findings";
+
+#[test]
+fn doctor_next_action_names_head_findings_after_a_failed_reindex() {
+    let (fx, _) = revoked_fixture("doctor-after-reindex");
+    Cli::new(&fx, t(5, 9))
+        .run(&["reindex", "--workspace", WS])
+        .unwrap();
+    let edited = String::from_utf8(set_bytes(&fx))
+        .unwrap()
+        .replace(&rfc3339(t(4, 9)), &rfc3339(t(28, 9)));
+    std::fs::write(set_path(&fx), edited).unwrap();
+    // The owner follows the advice and reindexes; it cannot succeed.
+    assert!(Cli::new(&fx, t(5, 9))
+        .run(&["reindex", "--workspace", WS])
+        .is_err());
+    let (code, findings, next_action) = doctor_full(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings:?}");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("set digest differs from the head")),
+        "{findings:?}"
+    );
+    assert_eq!(next_action, HEAD_ACTION, "{findings:?}");
+}
+
+#[test]
+fn doctor_next_action_names_head_findings_when_the_set_is_deleted() {
+    let (fx, _) = revoked_fixture("doctor-set-deleted");
+    Cli::new(&fx, t(5, 9))
+        .run(&["reindex", "--workspace", WS])
+        .unwrap();
+    std::fs::remove_file(set_path(&fx)).unwrap();
+    let (code, findings, next_action) = doctor_full(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings:?}");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("head counter 1 > 0 without a set")),
+        "{findings:?}"
+    );
+    assert_eq!(next_action, HEAD_ACTION, "{findings:?}");
+}
+
+#[test]
+fn doctor_next_action_names_head_findings_for_approved_in_set_after_reindex() {
+    let fx = fixture("doctor-approved-in-set-reindex");
+    approve_new(&fx, A, "Refund policy");
+    let approved_bytes = std::fs::read(claim_path(&fx, A)).unwrap();
+    Cli::new(&fx, t(4, 9)).revoke(A).unwrap();
+    std::fs::write(claim_path(&fx, A), &approved_bytes).unwrap();
+    let _ = Cli::new(&fx, t(5, 9)).run(&["reindex", "--workspace", WS]);
+    let (code, findings, next_action) = doctor_full(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings:?}");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains(&format!("zbrain claim revoke --workspace {WS} {A}"))),
+        "{findings:?}"
+    );
+    assert_eq!(next_action, HEAD_ACTION, "{findings:?}");
+}
+
+#[test]
+fn recover_resign_failure_leaves_a_valid_head() {
+    let (fx, _) = revoked_fixture("recover-resign-fails");
+    approve_new(&fx, B, "Shipping policy");
+    let old_key = head_field(&fx, WS, "key_id");
+    let digest = head_field(&fx, WS, "set_digest");
+    lose_private_key(&fx);
+    let dir = head_dir(&fx);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let err = recover(&fx, t(6, 9)).unwrap_err().to_string();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        err.contains("still verifies under the retired key"),
+        "{err}"
+    );
+    assert!(!err.contains("zbrain doctor"), "{err}");
+    // The key committed; the head is untouched and still trusted.
+    assert_eq!(head_field(&fx, WS, "key_id"), old_key);
+    assert_eq!(head_field(&fx, WS, "set_digest"), digest);
+    let (_, findings) = doctor(&fx, t(6, 10));
+    assert!(!findings.contains("termination head"), "{findings}");
+    // The next lifecycle command signs a new head with the new key.
+    Cli::new(&fx, t(6, 11)).revoke(B).unwrap();
+    assert_eq!(head_counter(&fx), 2);
+    assert_ne!(head_field(&fx, WS, "key_id"), old_key);
+}
