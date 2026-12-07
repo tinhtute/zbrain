@@ -357,7 +357,8 @@ impl App {
         } else {
             "degraded"
         };
-        // A key or head finding that blocks reindex is named first.
+        // An unusable key, then a head finding that blocks reindex, is named
+        // before any reindex advice.
         let mut next_action = "zbrain reindex";
         if key_unavailable {
             next_action = "fix the approval signing key finding, then zbrain reindex";

@@ -1262,3 +1262,43 @@ fn doctor_next_action_names_the_key_when_it_is_unusable() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn doctor_next_action_names_the_key_when_it_is_missing() {
+    let (fx, _) = revoked_fixture("doctor-missing-key");
+    Cli::new(&fx, t(5, 9))
+        .run(&["reindex", "--workspace", WS])
+        .unwrap();
+    std::fs::remove_dir_all(&fx.paths.key_dir).unwrap();
+    let (code, findings, next_action) = doctor_full(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings:?}");
+    assert!(
+        findings[0].starts_with("approval signing key unavailable"),
+        "{findings:?}"
+    );
+    assert_eq!(
+        next_action, "fix the approval signing key finding, then zbrain reindex",
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn doctor_next_action_keeps_reindex_for_unseeded_on_a_stale_index() {
+    let fx = unseeded_fixture("doctor-unseeded-stale");
+    Cli::new(&fx, t(5, 9))
+        .run(&["reindex", "--workspace", WS])
+        .unwrap();
+    approve_new(&fx, A, "Refund policy");
+    let (code, findings, next_action) = doctor_full(&fx, t(5, 9));
+    assert_eq!(code, 2, "{findings:?}");
+    assert!(
+        findings.iter().any(|f| f.contains("is not seeded")),
+        "{findings:?}"
+    );
+    assert_eq!(next_action, "zbrain reindex", "{findings:?}");
+    Cli::new(&fx, t(5, 10))
+        .run(&["reindex", "--workspace", WS])
+        .unwrap();
+    let (_, findings, next_action) = doctor_full(&fx, t(5, 10));
+    assert_eq!(next_action, HEAD_ACTION, "{findings:?}");
+}
