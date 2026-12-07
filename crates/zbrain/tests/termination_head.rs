@@ -1392,3 +1392,68 @@ fn head_live_conflict_target_restored() {
         "SECURITY N4: a restored terminated conflict target was dropped instead of failing closed: {outcome:?}"
     );
 }
+
+use std::os::unix::fs::PermissionsExt;
+
+fn head_file(paths: &Paths, workspace: &str) -> PathBuf {
+    zbrain::termination::head_path(&paths.key_dir, &paths.runtime_dir, workspace).unwrap()
+}
+
+#[test]
+fn trust_input_head_edit_fails_closed() {
+    let fx = ready_with_set("trust-head-edit");
+    let head = head_file(&fx.paths, "research");
+    let text = std::fs::read_to_string(&head).unwrap();
+    assert!(text.contains("counter: 1\n"), "{text}");
+    std::fs::write(&head, text.replace("counter: 1\n", "counter: 2\n")).unwrap();
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(outcome.is_err(), "edited head left ask ready: {outcome:?}");
+}
+
+#[test]
+fn trust_input_head_delete_fails_closed() {
+    let fx = ready_with_set("trust-head-delete");
+    std::fs::remove_file(head_file(&fx.paths, "research")).unwrap();
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(outcome.is_err(), "deleted head left ask ready: {outcome:?}");
+}
+
+#[test]
+fn trust_input_head_create_fails_closed() {
+    let fx = fixture("trust-head-create");
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", draft(NEW_ID, "Returns policy", NEW_BODY))
+        .unwrap();
+    store_at(&fx.paths, approved_at())
+        .approve("research", NEW_ID)
+        .unwrap();
+    // A legacy workspace: no set, no head, no intent (NG6).
+    let head = head_file(&fx.paths, "research");
+    let signed = std::fs::read(&head).unwrap();
+    std::fs::remove_file(&head).unwrap();
+    rebuild_in(&fx.paths, "research").unwrap();
+    let baseline = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(ready_with(&baseline, NEW_ID), "baseline: {baseline:?}");
+    std::fs::write(&head, signed).unwrap();
+    std::fs::set_permissions(&head, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(outcome.is_err(), "created head left ask ready: {outcome:?}");
+}
+
+#[test]
+fn trust_input_intent_create_fails_closed() {
+    let fx = ready_with_set("trust-intent-create");
+    let intent =
+        zbrain::termination::intent_path(&fx.paths.key_dir, &fx.paths.runtime_dir, "research")
+            .unwrap();
+    let line = b"{\"id\":\"clm_0000000000000000000000000000e009\"}\n";
+    let mut body = format!("{}\n", sha256_hex(line)).into_bytes();
+    body.extend_from_slice(line);
+    std::fs::write(&intent, body).unwrap();
+    std::fs::set_permissions(&intent, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let outcome = ask_in(&fx.paths, "research", &[], NEW_QUERY, "");
+    assert!(
+        outcome.is_err(),
+        "pending intent left ask ready: {outcome:?}"
+    );
+}
