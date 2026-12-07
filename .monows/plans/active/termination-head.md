@@ -242,6 +242,8 @@ lane: high-risk
 - 2026-12-07T12:08:10Z — trust-input — decision — the head and intent live in the key dir, outside the workspace, so the index records the head in termination_state instead of a manifest entry; tests trust_input_head_{edit,delete,create}_fails_closed and trust_input_intent_create_fails_closed cover the AGENTS.md trust-input rule for them.
 - 2026-12-07T12:08:10Z — trust-input — done — fixes for verifier 2: doctor names a blocking head finding first (unseeded with no set keeps the old precedence); red-first 4/4 failing (3 doctor next_action, 1 recover message). cargo test --workspace 653 passed 0 failed; clippy, fmt, diff-check rc 0; make smoke OK.
 - 2026-12-07T12:08:10Z — trust-input — decision — open, owner decision needed: a pending intent plus a lost key deadlocks. Recover refuses on the intent; deleting the .pending file is not enough when the crash came after the set line, because the set then mismatches the head and recover still refuses. Any escape hatch is a new trust policy. Open nits: read_trusted serves a non-approved claim without a head check; head/intent reads have no O_NOFOLLOW; an empty set without a head is labelled Unseeded (NG6).
+- 2026-12-07T12:18:46Z — trust-input — decision — verifier 3 (claude-opus-5-5, independent) on 9f80cf4..c5a2cc2: REQUEST_CHANGES. S2 and Std1 fixed, predecessor S1 cases fixed, S3 log entry confirmed accurate; new regression: an unseeded workspace on a fresh index was told to reindex forever; an unusable key also looped. Note: 60b560f's subject overstates (only intent creation is tested; edit or delete of an intent does not weaken ask).
+- 2026-12-07T12:18:46Z — trust-input — done — 99b0047: doctor separates a head finding from one that blocks reindex; an unusable key gets "fix the approval signing key finding, then zbrain reindex" with no duplicate; recover message names revoke or supersede. Red-first 3/3 on c5a2cc2's cli.rs. cargo test --workspace 655 passed 0 failed; clippy, fmt, diff-check rc 0; make smoke OK.
 
 ## Validation
 
@@ -250,4 +252,4 @@ lane: high-risk
 - lifecycle_status: in-progress
 - blockers: none
 - open_items: N1-N4 for trust-input (T5), N5 for seed (T6), the S1 flaky test helper, and the unrevocable tamper-without-recompute claim (see Log)
-- exact_next_action: fresh verifier on the verifier-2 fixes, then the trust-input gate; owner decides the pending-intent plus lost-key escape hatch
+- exact_next_action: verifier on c5a2cc2..99b0047, then the trust-input gate; owner decides the pending-intent plus lost-key escape hatch
