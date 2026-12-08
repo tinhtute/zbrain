@@ -220,7 +220,7 @@ still got an owner signature. All three are fixed in the same release.
 
 ## Amendment (2026-12-08): Termination head
 
-Plan: `.monows/plans/active/termination-head.md`. This amendment carries out
+Plan: `.monows/plans/completed/termination-head.md`. This amendment carries out
 Decision 3's follow-up for revoke and supersede. It does not sign the
 transition body (NG5). Instead, every termination goes into a set, and a
 termination head signed with the owner key covers that set.
