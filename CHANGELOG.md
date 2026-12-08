@@ -5,12 +5,14 @@
 ### Upgrade (do this first)
 1. Seed each workspace's termination head in a TTY. With an owner key, run
    `zbrain upgrade --workspace <name>` for each workspace. Without one, run
-   `zbrain key init`, which seeds every workspace after the key commits. The
+   `zbrain upgrade`, then `zbrain key init`, which seeds every workspace
+   after the key commits. The
    ceremony lists each revoked or superseded claim, then asks for the last 16
    hex characters of the set digest, even when the set is empty. Review the
    list on a clean checkout verified against git. Revoke and supersede refuse
    until the workspace is seeded. With a key, `doctor` exits `2` with
-   "termination head: workspace <name> is not seeded" until then.
+   "termination head: workspace <name> is not seeded" until then, and
+   `ask --as-of` answers `gap` for every revoked or superseded claim.
 2. `zbrain reindex` — the index schema is now 6 (it adds a reverse lookup for
    declared conflicts, and it records the termination head), so 0.6.0
    indexes fail closed with "unsupported index schema version" until rebuilt.
@@ -24,6 +26,9 @@
   approve does not need a seed.
 - `zbrain key init` now needs a TTY whenever a workspace exists, even with no
   approved claims to sign, because it seeds every workspace.
+- `zbrain upgrade` with an owner key needs a TTY until the workspace is
+  seeded, even when nothing needs re-signing. A scripted upgrade that ran
+  without a TTY before now fails until the seed is done once.
 
 ### Added
 - Termination head (ADR 0002, amendment 2026-12-08). Every revoke or

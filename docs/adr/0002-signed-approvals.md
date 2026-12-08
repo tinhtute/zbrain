@@ -322,8 +322,11 @@ closure.
 - Under `--as-of`, a terminated claim's window ends at the earliest set entry
   for its id, never at the canonical transition's `at`. A terminated claim
   with no set entry is not trusted, so the answer is `gap`.
-- A workspace with no head, no set and no intent is unseeded. Its reads keep
-  the legacy behaviour (NG6), and `doctor` names it. A set with no head fails
+- A workspace with no head, no set and no intent is unseeded, and `doctor`
+  names it. Its live reads (`ask`, `status`, the viewer, MCP) keep the
+  legacy behaviour, so they cannot block an F2 resurrection (NG6). `--as-of`
+  is stricter: with no set entries, it answers `gap` for every revoked or
+  superseded claim until the workspace is seeded. A set with no head fails
   closed.
 
 Tests: `reindex_*`, `read_*`, `head_live_*` and `trust_input_*` in
@@ -332,8 +335,9 @@ Tests: `reindex_*`, `read_*`, `head_live_*` and `trust_input_*` in
 `doctor` names each head finding and exits `2`: not seeded, a set without
 a head, a head without a set, a set digest mismatch, a bad signature, a key
 that refuses the head's `signed_at`, a pending intent, and invalid files or
-modes (`HeadFinding` in
-`termination.rs`; `doctor_names_*`). For an approved claim that the
+modes (`HeadFinding` in `termination.rs`). `doctor_names_*` in
+`termination_lifecycle.rs` covers each finding except the refused key and
+invalid files. For an approved claim that the
 verified set already terminates, `doctor` prints the revoke command that
 finishes it (`doctor_prints_revoke_for_terminated_approved`).
 
@@ -354,9 +358,10 @@ Existing workspaces are seeded through a TTY ceremony:
 - `zbrain key init` seeds every workspace after the key commits. It opens
   the prompt before writing anything, so it needs a TTY whenever a workspace
   exists, even with no approved claims
-  (`key_init_without_approved_claims_prompts_only_the_seed`). If a seed
-  fails, the key stays committed and the error names `zbrain upgrade
-  --workspace <name>`.
+  (`key_init_without_approved_claims_prompts_only_the_seed`). It stops at
+  the first workspace whose seed fails: the key stays committed, the error
+  names `zbrain upgrade --workspace <name>`, and every workspace after it
+  stays unseeded until `upgrade` seeds it (`doctor` names each one).
 
 The seed holds:
 
@@ -392,9 +397,9 @@ Whitespace runs collapse to one space (`seed_ceremony_*`).
   - a successor that carries signature fields that verify neither as v2 nor
     as v1 (`seed_refuses_a_successor_whose_signature_no_longer_verifies`,
     `seed_refuses_a_tampered_signed_chain_link`).
-- A seed marks the index dirty, so run `zbrain reindex` after it. Seeding
-  unlocks revoke and supersede and clears the `doctor` finding
-  (`seed_unlocks_revoke_and_clears_doctor`).
+- A seed marks the index dirty (`cli.rs`, after a seed is written), so run
+  `zbrain reindex` after it. Seeding unlocks revoke and supersede and clears
+  the `doctor` finding (`seed_unlocks_revoke_and_clears_doctor`).
 
 ### Rotation
 

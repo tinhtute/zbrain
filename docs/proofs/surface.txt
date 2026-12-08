@@ -73,6 +73,12 @@ safe and a run with nothing to do writes nothing:
      with the supersede and revoke commands that retire it. Supersede reads
      the replacement body from stdin and writes a draft; the old claim is
      retired when the owner approves that draft.
+  4. With an owner key: seed the workspace termination head in a TTY
+     ceremony. It lists each revoked or superseded claim (id, kind, time,
+     by), the entry count and the set digest, then asks for the last 16
+     hex characters of the set digest, even when the set is empty. A head
+     that verifies is skipped; a head that does not verify is refused.
+     Revoke and supersede refuse until the workspace is seeded.
 
 It never signs a claim without a valid signature: legacy claims are signed
 only by `zbrain key init`. Run `zbrain upgrade` before `zbrain key init`.

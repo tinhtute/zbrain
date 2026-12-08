@@ -207,8 +207,9 @@ The rules are in ADR 0002, amendment 2026-12-08.
 - A workspace with no termination head is unseeded. It refuses terminating
   commits (a plain approve still works) until `zbrain upgrade` or `zbrain
   key init` seeds it in a TTY ceremony. `workspace create` signs an empty
-  head when the owner key exists. Until a workspace is seeded, reads keep the
-  legacy behaviour and `doctor` names the workspace.
+  head when the owner key exists. Until a workspace is seeded, `doctor` names
+  it, live reads keep the legacy behaviour, and `--as-of` answers `gap` for
+  every revoked or superseded claim.
 
 ## 6. Verification Digest Contract
 
