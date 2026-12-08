@@ -119,12 +119,26 @@ pub struct App {
 #[derive(Clone)]
 struct ArcClock(std::sync::Arc<dyn Clock>);
 
-/// Writer-controlled text as a ceremony shows it: control characters are
-/// escaped so a claim file cannot draw or erase lines the owner reviews.
+/// Writer-controlled text as a ceremony shows it: control, bidi and other
+/// invisible format characters (and `\`, so an escape cannot be faked) are
+/// escaped so a claim file cannot draw, reorder or erase lines the owner
+/// reviews.
 fn shown(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() {
+            let invisible = matches!(
+                c,
+                '\\'
+                    | '\u{00ad}'
+                    | '\u{061c}'
+                    | '\u{180e}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}'
+            );
+            if c.is_control() || invisible {
                 c.escape_default().to_string()
             } else {
                 c.to_string()

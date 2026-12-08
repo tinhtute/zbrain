@@ -1864,14 +1864,21 @@ fn seed_ceremony_escapes_control_characters() {
     let fx = fixture("seed-escape");
     approve_then_revoke(&fx.paths);
     let mut claim = read_claim(&fx.paths, OLD_ID);
-    claim.transitions.last_mut().unwrap().by = "owner\nterminations: 0\u{1b}[2K".into();
+    claim.transitions.last_mut().unwrap().by =
+        "owner\nterminations: 0\u{1b}[2K\u{202e}\u{2028}\\n".into();
     write_tampered(&fx.paths, &claim);
     unseed(&fx.paths);
 
     let mut cli = SeedCli::new(&fx.paths);
     cli.upgrade_owner().unwrap();
     let shown = cli.err.text();
-    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+    for hidden in ['\u{1b}', '\u{202e}', '\u{2028}'] {
+        assert!(!shown.contains(hidden), "{hidden:?} in {shown:?}");
+    }
+    assert!(
+        shown.contains("\\\\n"),
+        "a literal backslash is escaped: {shown:?}"
+    );
     assert_eq!(
         shown
             .lines()
@@ -1898,4 +1905,104 @@ fn seed_ceremony_labels_a_clamped_at() {
         "{}",
         cli.err.text()
     );
+}
+
+const THIRD_ID: &str = "clm_0000000000000000000000000000e003";
+
+fn third_approved_at() -> DateTime<Utc> {
+    terminated_at() + Duration::days(3)
+}
+
+/// A -> B -> C: OLD superseded by NEW, then NEW superseded by THIRD.
+fn approve_chain(paths: &Paths) {
+    approve_then_supersede(paths);
+    store_at(paths, third_approved_at())
+        .write_superseding_draft(
+            "research",
+            NEW_ID,
+            draft(THIRD_ID, "Returns policy third", NEW_BODY),
+        )
+        .unwrap();
+    store_at(paths, third_approved_at())
+        .approve("research", THIRD_ID)
+        .unwrap();
+    assert_eq!(read_claim(paths, NEW_ID).status, CLAIM_STATUS_SUPERSEDED);
+}
+
+#[test]
+fn seed_follows_a_supersede_chain_past_a_resurrected_head() {
+    let fx = fixture("seed-chain-resurrect");
+    approve_chain(&fx.paths);
+    unseed(&fx.paths);
+    tamper_resurrect(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    cli.upgrade_owner().unwrap();
+    let entries = set_entries(&fx.paths);
+    let old = entries
+        .iter()
+        .find(|entry| entry.id == OLD_ID)
+        .unwrap_or_else(|| panic!("the chain's first claim is in the set: {entries:?}"));
+    assert_eq!(old.kind, "superseded");
+    assert_eq!(old.at, read_claim(&fx.paths, NEW_ID).verified_at);
+    assert_not_trusted(
+        "seed_follows_a_supersede_chain_past_a_resurrected_head",
+        &reindex(&fx.paths),
+        ask(&fx.paths, ""),
+    );
+}
+
+#[test]
+fn seed_refuses_a_chain_predecessor_hidden_as_draft() {
+    let fx = fixture("seed-chain-draft");
+    approve_chain(&fx.paths);
+    unseed(&fx.paths);
+    let mut claim = read_claim(&fx.paths, OLD_ID);
+    claim.transitions.pop();
+    claim.status = CLAIM_STATUS_DRAFT.into();
+    write_tampered(&fx.paths, &claim);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let error = cli.upgrade_answering(&[]).unwrap_err();
+    assert!(
+        error.contains(&format!("{NEW_ID} supersedes {OLD_ID}")),
+        "{error}"
+    );
+    assert!(!head_file(&fx.paths, "research").exists());
+}
+
+#[test]
+fn seed_bounds_a_chain_predecessor_at_by_its_signed_successor() {
+    let fx = fixture("seed-chain-bound");
+    approve_chain(&fx.paths);
+    tamper_future_at(&fx.paths);
+    unseed(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    cli.upgrade_owner().unwrap();
+    let entries = set_entries(&fx.paths);
+    let old = entries.iter().find(|entry| entry.id == OLD_ID).unwrap();
+    assert_eq!(old.at, read_claim(&fx.paths, NEW_ID).verified_at);
+    reindex(&fx.paths);
+    let between = rfc3339(terminated_at() + Duration::days(1));
+    assert!(!ask_ids(&fx.paths, &between).contains(&OLD_ID.to_string()));
+}
+
+#[test]
+fn seed_ignores_supersedes_of_a_tampered_terminated_successor() {
+    let fx = fixture("seed-chain-tampered");
+    approve_chain(&fx.paths);
+    unseed(&fx.paths);
+    // NEW's approved view no longer matches its digest: its supersedes is
+    // writer-controlled and must not decide the seed.
+    let mut claim = read_claim(&fx.paths, NEW_ID);
+    claim.title = "Returns policy forged".into();
+    write_tampered(&fx.paths, &claim);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    cli.upgrade_owner().unwrap();
+    let entries = set_entries(&fx.paths);
+    let old = entries.iter().find(|entry| entry.id == OLD_ID).unwrap();
+    // OLD's own supersede transition still terminates it at its own at.
+    assert_eq!(old.at, rfc3339(terminated_at()));
 }

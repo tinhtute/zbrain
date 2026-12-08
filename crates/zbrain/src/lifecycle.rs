@@ -131,6 +131,32 @@ fn termination_digest<'a>(claim: &'a Claim, transition_kind: &str) -> &'a str {
     }
 }
 
+/// Whether `claim`, as it stood when approved, carries a valid digest and
+/// owner signature: a terminated claim is checked without its terminal
+/// transition, which must bind the approved digest (as `ask --as-of` does).
+fn signed_when_approved(claim: &Claim, workspace: &str, keys: &crate::signing::KeyStore) -> bool {
+    let mut approved = claim.clone();
+    match claim.status.as_str() {
+        CLAIM_STATUS_APPROVED => {}
+        CLAIM_STATUS_SUPERSEDED | CLAIM_STATUS_REVOKED => {
+            let Some(terminal) = claim.transitions.last() else {
+                return false;
+            };
+            if (terminal.kind != CLAIM_TRANSITION_SUPERSEDE
+                && terminal.kind != CLAIM_TRANSITION_REVOKE)
+                || terminal.prior_verification_digest != claim.verified_digest
+            {
+                return false;
+            }
+            approved.status = CLAIM_STATUS_APPROVED.to_string();
+            approved.transitions.pop();
+        }
+        _ => return false,
+    }
+    verify_claim_digest(&approved).is_ok()
+        && crate::signing::verify_claim_signature(claim, workspace, keys).is_ok()
+}
+
 fn resign_candidate(claim: &Claim) -> ResignCandidate {
     ResignCandidate {
         id: claim.id.clone(),
@@ -612,14 +638,10 @@ impl ClaimStore {
             .iter()
             .map(|claim| (claim.id.as_str(), claim))
             .collect();
-        for successor in scan
-            .claims
-            .iter()
-            .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
-        {
-            if successor.supersedes.is_empty()
-                || verify_claim_digest(successor).is_err()
-                || crate::signing::verify_claim_signature(successor, workspace, keys).is_err()
+        // Every signed successor counts, terminated ones included (checked
+        // as they stood when approved), so a chain A -> B -> C still names A.
+        for successor in &scan.claims {
+            if successor.supersedes.is_empty() || !signed_when_approved(successor, workspace, keys)
             {
                 continue;
             }
