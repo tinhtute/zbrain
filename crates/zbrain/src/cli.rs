@@ -119,6 +119,20 @@ pub struct App {
 #[derive(Clone)]
 struct ArcClock(std::sync::Arc<dyn Clock>);
 
+/// Writer-controlled text as a ceremony shows it: control characters are
+/// escaped so a claim file cannot draw or erase lines the owner reviews.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 /// One workspace's seed ceremony outcome (`upgrade`, `key init`).
 #[derive(Serialize)]
 struct SeedReport {
@@ -1116,10 +1130,18 @@ impl App {
              below was revoked or superseded and no other was"
         );
         for entry in &plan.entries {
+            let clamped = plan
+                .clamped
+                .get(&entry.id)
+                .map(|forged| format!(" (clamped from {})", shown(forged)))
+                .unwrap_or_default();
             let _ = writeln!(
                 self.stderr,
-                "terminated {} {} at {} by {}",
-                entry.id, entry.kind, entry.at, entry.by
+                "terminated {} {} at {}{clamped} by {}",
+                shown(&entry.id),
+                shown(&entry.kind),
+                shown(&entry.at),
+                shown(&entry.by)
             );
         }
         let _ = writeln!(self.stderr, "terminations: {}", plan.entries.len());
@@ -1190,7 +1212,10 @@ impl App {
             let _ = writeln!(
                 self.stderr,
                 "{marker} {} {} approved {} {}",
-                candidate.id, candidate.title, candidate.verified_at, candidate.digest
+                shown(&candidate.id),
+                shown(&candidate.title),
+                shown(&candidate.verified_at),
+                shown(&candidate.digest)
             );
         }
         let items: Vec<crate::approval::ChallengeItem> = to_sign

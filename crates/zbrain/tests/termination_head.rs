@@ -1793,3 +1793,109 @@ fn seed_unlocks_revoke_and_clears_doctor() {
         cli.out.text()
     );
 }
+
+fn ask_ids(paths: &Paths, as_of: &str) -> Vec<String> {
+    ask(paths, as_of).0.unwrap_or_default()
+}
+
+#[test]
+fn seed_refuses_a_superseded_predecessor_hidden_as_draft() {
+    let fx = fixture("seed-hidden-draft");
+    approve_then_supersede(&fx.paths);
+    unseed(&fx.paths);
+    let mut claim = read_claim(&fx.paths, OLD_ID);
+    claim.transitions.pop();
+    claim.status = CLAIM_STATUS_DRAFT.into();
+    write_tampered(&fx.paths, &claim);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let error = cli.upgrade_answering(&[]).unwrap_err();
+    assert!(
+        error.contains(&format!("{NEW_ID} supersedes {OLD_ID}")),
+        "{error}"
+    );
+    assert!(!head_file(&fx.paths, "research").exists());
+    assert!(!set_file(&fx.paths, "research").exists());
+}
+
+#[test]
+fn seed_refuses_a_missing_superseded_predecessor() {
+    let fx = fixture("seed-hidden-missing");
+    approve_then_supersede(&fx.paths);
+    unseed(&fx.paths);
+    std::fs::remove_file(claim_path(&fx.paths, OLD_ID)).unwrap();
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let error = cli.upgrade_answering(&[]).unwrap_err();
+    assert!(
+        error.contains(&format!("{NEW_ID} supersedes {OLD_ID}")),
+        "{error}"
+    );
+    assert!(!head_file(&fx.paths, "research").exists());
+}
+
+#[test]
+fn seed_bounds_a_superseded_at_by_the_successor() {
+    let fx = fixture("seed-bound");
+    approve_then_supersede(&fx.paths);
+    tamper_future_at(&fx.paths);
+    unseed(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    cli.upgrade_owner().unwrap();
+    let entries = set_entries(&fx.paths);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].id, OLD_ID);
+    assert_eq!(
+        entries[0].at,
+        read_claim(&fx.paths, NEW_ID).verified_at,
+        "the successor's signed verified.at bounds a forged transition at"
+    );
+    reindex(&fx.paths);
+    let between = rfc3339(terminated_at() + Duration::days(5));
+    assert!(
+        !ask_ids(&fx.paths, &between).contains(&OLD_ID.to_string()),
+        "as-of after the supersede serves the old claim"
+    );
+}
+
+#[test]
+fn seed_ceremony_escapes_control_characters() {
+    let fx = fixture("seed-escape");
+    approve_then_revoke(&fx.paths);
+    let mut claim = read_claim(&fx.paths, OLD_ID);
+    claim.transitions.last_mut().unwrap().by = "owner\nterminations: 0\u{1b}[2K".into();
+    write_tampered(&fx.paths, &claim);
+    unseed(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    cli.upgrade_owner().unwrap();
+    let shown = cli.err.text();
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+    assert_eq!(
+        shown
+            .lines()
+            .filter(|line| line.starts_with("terminations: "))
+            .count(),
+        1,
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn seed_ceremony_labels_a_clamped_at() {
+    let fx = fixture("seed-clamp-label");
+    approve_then_revoke(&fx.paths);
+    let forged = tamper_future_at(&fx.paths);
+    unseed(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    cli.upgrade_owner().unwrap();
+    assert!(
+        cli.err
+            .text()
+            .contains(&format!("(clamped from {})", rfc3339(forged))),
+        "{}",
+        cli.err.text()
+    );
+}

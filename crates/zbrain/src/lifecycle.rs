@@ -61,6 +61,9 @@ pub struct SeedPlan {
     pub workspace: String,
     pub entries: Vec<TerminationEntry>,
     pub set_digest: String,
+    /// Entry id -> the future `at` it was clamped from, so the ceremony can
+    /// show the owner the forged time.
+    pub clamped: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +108,27 @@ enum SignAuthority<'a> {
         elsewhere: &'a std::collections::HashMap<String, String>,
     },
     KeyInit(&'a crate::signing::KeyInitPlan),
+}
+
+fn terminal_transition<'a>(
+    claim: &'a Claim,
+    transition_kind: &str,
+) -> Option<&'a crate::claims::ClaimTransition> {
+    claim
+        .transitions
+        .iter()
+        .rev()
+        .find(|transition| transition.kind == transition_kind)
+}
+
+/// The digest a terminated claim carried when it was terminated.
+fn termination_digest<'a>(claim: &'a Claim, transition_kind: &str) -> &'a str {
+    match terminal_transition(claim, transition_kind) {
+        Some(transition) if !transition.prior_verification_digest.is_empty() => {
+            &transition.prior_verification_digest
+        }
+        _ => &claim.verified_digest,
+    }
 }
 
 fn resign_candidate(claim: &Claim) -> ResignCandidate {
@@ -452,13 +476,14 @@ impl ClaimStore {
                 )))
             }
         }
-        let entries = self.seed_entries(workspace, &keys)?;
+        let (entries, clamped) = self.seed_entries(workspace, &keys)?;
         let set_digest = crate::termination::seed_digest(&entries, workspace)
             .map_err(|err| termination_message(workspace, err))?;
         Ok(SeedCheck::Ready(SeedPlan {
             workspace: workspace.to_string(),
             entries,
             set_digest,
+            clamped,
         }))
     }
 
@@ -503,7 +528,13 @@ impl ClaimStore {
         &self,
         workspace: &str,
         keys: &crate::signing::KeyStore,
-    ) -> Result<Vec<TerminationEntry>, ClaimError> {
+    ) -> Result<
+        (
+            Vec<TerminationEntry>,
+            std::collections::BTreeMap<String, String>,
+        ),
+        ClaimError,
+    > {
         let now = self.now();
         let scan = self.scan_workspace_inner(workspace, false)?;
         if !scan.invalid.is_empty() {
@@ -520,17 +551,21 @@ impl ClaimStore {
         }
         let mut by_id: std::collections::BTreeMap<
             String,
-            (chrono::DateTime<chrono::Utc>, TerminationEntry),
+            (
+                chrono::DateTime<chrono::Utc>,
+                TerminationEntry,
+                Option<String>,
+            ),
         > = std::collections::BTreeMap::new();
         let mut add = |id: &str, digest: &str, kind: &str, at: &str, by: &str| {
             let parsed = crate::clock::parse_rfc3339(at)
                 .map_err(|_| message(format!("seed entry {id}: at {at:?} is not RFC3339")))?;
-            let (parsed, at) = if parsed > now {
-                (now, rfc3339(now))
+            let (parsed, kept_at, clamped_from) = if parsed > now {
+                (now, rfc3339(now), Some(at.to_string()))
             } else {
-                (parsed, at.to_string())
+                (parsed, at.to_string(), None)
             };
-            if by_id.get(id).is_some_and(|(kept, _)| *kept <= parsed) {
+            if by_id.get(id).is_some_and(|(kept, _, _)| *kept <= parsed) {
                 return Ok::<(), ClaimError>(());
             }
             by_id.insert(
@@ -542,9 +577,10 @@ impl ClaimStore {
                         id: id.to_string(),
                         digest: digest.to_string(),
                         kind: kind.to_string(),
-                        at,
+                        at: kept_at,
                         by: by.to_string(),
                     },
+                    clamped_from,
                 ),
             );
             Ok(())
@@ -555,18 +591,9 @@ impl ClaimStore {
                 CLAIM_STATUS_SUPERSEDED => (KIND_SUPERSEDED, CLAIM_TRANSITION_SUPERSEDE),
                 _ => continue,
             };
-            match claim
-                .transitions
-                .iter()
-                .rev()
-                .find(|transition| transition.kind == transition_kind)
-            {
+            match terminal_transition(claim, transition_kind) {
                 Some(transition) => {
-                    let digest = if transition.prior_verification_digest.is_empty() {
-                        &claim.verified_digest
-                    } else {
-                        &transition.prior_verification_digest
-                    };
+                    let digest = termination_digest(claim, transition_kind);
                     add(&claim.id, digest, kind, &transition.at, &transition.by)?;
                 }
                 // A legacy row with no terminal transition: terminated no
@@ -580,10 +607,9 @@ impl ClaimStore {
                 )?,
             }
         }
-        let approved: std::collections::HashMap<&str, &Claim> = scan
+        let by_claim_id: std::collections::HashMap<&str, &Claim> = scan
             .claims
             .iter()
-            .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
             .map(|claim| (claim.id.as_str(), claim))
             .collect();
         for successor in scan
@@ -597,19 +623,45 @@ impl ClaimStore {
             {
                 continue;
             }
+            // The signed successor bounds the predecessor's termination: its
+            // verified.at wins over a later (forged) transition at, and a
+            // predecessor hidden from the scan refuses the seed.
             for old_id in &successor.supersedes {
-                if let Some(old) = approved.get(old_id.as_str()) {
-                    add(
-                        &old.id,
-                        &old.verified_digest,
-                        KIND_SUPERSEDED,
-                        &successor.verified_at,
-                        &successor.verified_by,
-                    )?;
-                }
+                let hidden = |state: &str| {
+                    message(format!(
+                        "workspace {workspace}: approved claim {} supersedes {old_id}, which is \
+                         {state}; restore {old_id} from history before seeding, since the set \
+                         would leave it out",
+                        successor.id
+                    ))
+                };
+                let old = by_claim_id
+                    .get(old_id.as_str())
+                    .ok_or_else(|| hidden("missing"))?;
+                let digest = match old.status.as_str() {
+                    CLAIM_STATUS_APPROVED => old.verified_digest.as_str(),
+                    CLAIM_STATUS_SUPERSEDED => termination_digest(old, CLAIM_TRANSITION_SUPERSEDE),
+                    CLAIM_STATUS_REVOKED => termination_digest(old, CLAIM_TRANSITION_REVOKE),
+                    _ => return Err(hidden("not approved, superseded or revoked")),
+                };
+                add(
+                    &old.id,
+                    digest,
+                    KIND_SUPERSEDED,
+                    &successor.verified_at,
+                    &successor.verified_by,
+                )?;
             }
         }
-        Ok(by_id.into_values().map(|(_, entry)| entry).collect())
+        let mut clamped = std::collections::BTreeMap::new();
+        let mut entries = Vec::with_capacity(by_id.len());
+        for (id, (_, entry, clamped_from)) in by_id {
+            if let Some(forged) = clamped_from {
+                clamped.insert(id, forged);
+            }
+            entries.push(entry);
+        }
+        Ok((entries, clamped))
     }
 
     /// Approved claims `key init` offers to sign: every approved claim, since
