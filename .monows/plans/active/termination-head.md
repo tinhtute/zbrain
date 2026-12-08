@@ -21,6 +21,7 @@ p: seed 2 integration	cargo test --workspace
 v: revoke-tracer 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 970fc46d2b832393f64c55ed476bf4e3816de47a 0e1f1dd2558b
 v: trust-input 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 62091b388c68b1360dbb17d9c08cff714405bf72 c4084f4d289e
 v: seed 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 994cf434181d4bfd4179314ae1e3e668451544c7 c4084f4d289e
+v: docs-gate 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 62e86b834f08485cef69f33a13b2e8c3db6a75d3 7f4a3f916b84
 ---
 ---
 status: active
@@ -162,7 +163,7 @@ lane: high-risk
       - stop_if: re-signing during recover needs to read a key other than the retired and new ones.
   - phase check: `cargo test --workspace`
 - phase_slug: `seed`
-  status: planned
+  status: done
   - goal: R5 | depends_on: trust-input
   - surfaces: the upgrade and `key init` flows in `lifecycle.rs`/`cli.rs`/`signing.rs`, `termination.rs` `seed_head`, the doctor finding, `tests/termination_head.rs` `seed_*` and `tests/upgrade.rs` | avoided: the approval signing domain
   - escalate_when: seeding would need to re-sign a legacy terminated row (NG3), or the TTY ceremony cannot be driven in tests the way `approve_ceremony.rs` does.
@@ -179,7 +180,7 @@ lane: high-risk
       - stop_if: `upgrade` ordering conflicts with the v1→v2 resign batch.
   - phase check: `cargo test --workspace`
 - phase_slug: `docs-gate`
-  status: planned
+  status: done
   - goal: R7, R8 | depends_on: seed
   - surfaces: `docs/adr/0002-signed-approvals.md`, `AGENTS.md`, `trusted-memory-spec.md`, `CHANGELOG.md`, `docs/cli-contract.md`, and `scripts/smoke.sh` only if smoke needs to revoke | avoided: production code
   - escalate_when: the docs and `--help` disagree, or the full gate fails outside the new suites.
@@ -275,8 +276,8 @@ lane: high-risk
   - R7 check: `for f in docs/adr/0002-signed-approvals.md AGENTS.md trusted-memory-spec.md CHANGELOG.md; do rg -q 'termination head' $f || exit 1; done` rc=0
 
 ## Current State and Next Action
-- active_phase: docs-gate
-- lifecycle_status: in-progress
+- active_phase: none (all four phases gated)
+- lifecycle_status: complete
 - blockers: none
-- open_items: T7 docs: seed residuals (hidden successor, strip-signature chain link; seed from a clean checkout), seed nits from verifier 5 (silent overwrite of a headless set, RFC3339 error without a file, doctor unseeded hint, key init TTY note for T7, deleted-predecessor refusal exit for T7), backlog follow-up outside this plan: owner-signed termination reset for the pending-intent plus lost-key deadlock (T7 documents key restore from backup), trust-input nits (read_trusted asymmetry, no O_NOFOLLOW on head/intent reads, empty set labelled Unseeded, a second stale-index finding beside a head finding), the S1 flaky test helper, and the unrevocable tamper-without-recompute claim (see Log)
+- open_items: follow-ups outside this plan: owner-signed termination reset for the pending-intent plus lost-key deadlock (documented: restore the key from backup); `signing.rs:393` rotation error text; doctor tests for the KeyRefused and Invalid findings; bench p95 re-measure on an idle host (1.53× the 0.6.0 proof under load); seed nits (silent replace of a headless set, RFC3339 error without a file, doctor unseeded finding without an `upgrade` hint, AlreadySeeded race reporting plan counts, tautological digest recheck in `commit_seed`); trust-input nits (read_trusted asymmetry, no O_NOFOLLOW on head/intent reads, empty set labelled Unseeded, a second stale-index finding beside a head finding); the S1 flaky test helper; the unrevocable tamper-without-recompute claim (see Log)
 - exact_next_action: none in this plan; follow-ups: owner-signed termination reset (pending intent + lost key), signing.rs:393 rotation text, doctor tests for KeyRefused/Invalid, bench re-measure on an idle host, the seed and trust-input nits in open_items; master lacks this branch, so merge/release is the owner's call
