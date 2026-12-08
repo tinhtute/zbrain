@@ -262,8 +262,16 @@ lane: high-risk
 - 2026-12-08T12:36:15Z — seed — done — gate: `zhrn plan gate seed --verdict APPROVE_WITH_REQUESTS --mode full --judge independent --judge-model claude-opus-5-5 --plan termination-head` rc=0 at 994cf43 (verifier 7's requests: (b) done in 994cf43, (a) decided by the owner). Next: docs-gate.
 - 2026-12-08T13:41:50Z — docs-gate — start — swarm wave 1: one T7 owner (engineer/opus) for every doc file plus the help strings, branched from e5525e6; T8 (gate + bench) runs in the main thread on the integrated tree, and the main thread alone writes this plan. rc=101 on the frontmatter base line is the base check at 1847fee (red-first F1/F2 repros fail on master), not a fault.
 - 2026-12-08T13:41:50Z — docs-gate — decision — owner: `upgrade --help` and `key init --help` omit the termination-head seed (and `--recover` omits re-signing heads), which trips escalate_when; the help-string fix joins T7, so T7 writes `crates/zbrain/src/cli.rs` help text (and help tests) as well as the docs.
+- 2026-12-08T14:38:25Z — docs-gate/T7 — done — engineer/opus, branch t7-docs 4ff3dec + 7d0a795, fast-forwarded. Wrote the ADR 0002 amendment (2026-12-08), AGENTS.md gotcha + NG3 rewording, spec §5, CHANGELOG Unreleased (seed step, index schema 6, BREAKING revoke/key init TTY), and the upgrade/key init help strings with test `upgrade_and_key_init_help_name_the_termination_head_seed`. Aggregate: all 41 test names the docs cite exist; R7 rg check rc=0. Left out of scope: `docs/proofs/surface.txt` holds the old upgrade help; `signing.rs:393` still says "rotation is a separate ceremony"; `docs/cli-contract.md` unchanged (prompts stay on stderr). 451f411 points the ADR at the completed plan path.
+- 2026-12-08T14:38:25Z — docs-gate/T8 — done — full gate green; bench p95 1.677s on rerun (see Validation). stop_if matched on run 1 (3.445s under host load); owner chose the rerun.
 
 ## Validation
+- 2026-12-08T14:38:25Z — docs-gate/T8 at 7d0a795 (+ 451f411, ADR link only), main thread:
+  - `cargo test --workspace` rc=0, 679 passed / 0 failed
+  - `cargo clippy --workspace --all-targets -- -D warnings` rc=0; `cargo fmt --all -- --check` rc=0; `make smoke` rc=0 ("smoke: OK"); `git diff --check` rc=0
+  - `make bench` run 1 rc=2: p95 3.445s (stop_if matched) under host load average 67–107 from other processes (headless chromium, node); owner chose a rerun when idle
+  - `make bench` run 2 rc=0: corpus 100000, p50 1.554s, p95 1.677s, p99 1.685s, 40 samples (load 18 at start, 57 at end); proof in `docs/proofs/rust-bench-100k.json`. Under target, but p95 is 1.53× the committed 0.6.0 proof (1.098s); host load was not controlled, so whether the live-head check adds query cost is unmeasured (open item)
+  - R7 check: `for f in docs/adr/0002-signed-approvals.md AGENTS.md trusted-memory-spec.md CHANGELOG.md; do rg -q 'termination head' $f || exit 1; done` rc=0
 
 ## Current State and Next Action
 - active_phase: docs-gate
