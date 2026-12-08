@@ -3,9 +3,49 @@
 ## Unreleased
 
 ### Upgrade (do this first)
-1. `zbrain reindex` — the index schema is now 5 (it adds a reverse lookup for
-   declared conflicts), so 0.6.0 indexes fail closed with "unsupported index
-   schema version" until rebuilt.
+1. Seed each workspace's termination head in a TTY. With an owner key, run
+   `zbrain upgrade --workspace <name>` for each workspace. Without one, run
+   `zbrain upgrade`, then `zbrain key init`, which seeds every workspace
+   after the key commits. The
+   ceremony lists each revoked or superseded claim, then asks for the last 16
+   hex characters of the set digest, even when the set is empty. Review the
+   list on a clean checkout verified against git. Revoke and supersede refuse
+   until the workspace is seeded. With a key, `doctor` exits `2` with
+   "termination head: workspace <name> is not seeded" until then, and
+   `ask --as-of` answers `gap` for every revoked or superseded claim.
+2. `zbrain reindex` — the index schema is now 6 (it adds a reverse lookup for
+   declared conflicts, and it records the termination head), so 0.6.0
+   indexes fail closed with "unsupported index schema version" until rebuilt.
+   Run it after seeding, because a seed marks the index dirty.
+
+### BREAKING
+- `claim revoke` now needs the owner key (MCP `claim_lifecycle apply`
+  already did), and both refuse in a workspace that is not seeded. The
+  approval of a draft that supersedes (CLI `claim approve` or MCP `apply`)
+  already needed the key and now also needs a seeded workspace. A plain
+  approve does not need a seed.
+- `zbrain key init` now needs a TTY whenever a workspace exists, even with no
+  approved claims to sign, because it seeds every workspace.
+- `zbrain upgrade` with an owner key needs a TTY until the workspace is
+  seeded, even when nothing needs re-signing. A scripted upgrade that ran
+  without a TTY before now fails until the seed is done once.
+
+### Added
+- Termination head (ADR 0002, amendment 2026-12-08). Every revoke or
+  supersede appends one line to the per-workspace termination set
+  `lifecycle/terminations.jsonl` and advances an owner-signed termination head
+  in the key directory (`heads/<runtime_hash>/<workspace>.yaml`). `reindex`,
+  `ask`, `--as-of`, `status`, the viewer, MCP, `--include` and support and
+  conflict closure never trust an approved claim whose id is in the set. A
+  set or head that does not match fails closed. This closes resurrection by
+  editing a claim file: moving a terminal transition's `at` into the future,
+  or deleting it and setting `status: approved`.
+- `zbrain upgrade` and `zbrain key init` seed unseeded workspaces through a
+  TTY ceremony. `workspace create` signs an empty head when the owner key
+  exists. `key init --recover` verifies every termination head under the
+  retired key and re-signs it under the new key. `doctor` names head
+  findings: unseeded, set without a head, head without a set, digest
+  mismatch, bad signature, refused key, pending intent and invalid files.
 
 ### Changed
 - Declared conflicts block in both directions. A query that returns only the target of a `conflicts_with` declaration now answers `blocked` with the pair, the same as a query that returns the declaring claim. Before, only returned claims' own declarations were checked, so the target side answered `ready`. The declarer must be trusted at the query instant (approved and signed, or historically verified under `--as-of`, and not stale); a draft or stale declarer blocks nothing. The golden row `ready-conflict-one-way-target` is now `blocked-conflict-target-side`.

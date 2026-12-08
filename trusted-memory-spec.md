@@ -189,6 +189,28 @@ trusted answer set. Draft, superseded, revoked, legacy-unindexed, and invalid
 claims remain visible to maintenance commands where useful but are excluded
 from `zbrain ask`.
 
+Revoke and supersede are recorded in the workspace termination set,
+`<workspace>/lifecycle/terminations.jsonl`, and the termination head signs
+it with the owner key: `{key_dir}/heads/{runtime_hash}/{workspace}.yaml`.
+The rules are in ADR 0002, amendment 2026-12-08.
+
+- `claim revoke` and the approval of a draft that supersedes (CLI `claim
+  approve` or MCP `claim_lifecycle apply`) need the owner key. Each
+  appends one entry `{workspace, id, digest, kind, at, by}` and advances the
+  termination head before it writes the canonical claim. A missing or loose
+  key fails closed with no file change.
+- An approved claim whose id is in the set is never trusted, at any digest.
+  `reindex` and every trusted read check the set against the live head, and
+  a set or head that does not match fails closed.
+- Under `--as-of`, a terminated claim's window ends at its set entry's
+  `at`. A terminated claim with no set entry answers `gap`.
+- A workspace with no termination head is unseeded. It refuses terminating
+  commits (a plain approve still works) until `zbrain upgrade` or `zbrain
+  key init` seeds it in a TTY ceremony. `workspace create` signs an empty
+  head when the owner key exists. Until a workspace is seeded, `doctor` names
+  it, live reads keep the legacy behaviour, and `--as-of` answers `gap` for
+  every revoked or superseded claim.
+
 ## 6. Verification Digest Contract
 
 `ClaimVerificationDigest` hashes the canonical output of

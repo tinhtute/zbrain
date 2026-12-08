@@ -266,6 +266,15 @@ pub enum CreateOutcome {
     Existing,
 }
 
+/// Where a workspace stands before seeding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedState {
+    /// A head (or a pending intent) exists and verifies with its set.
+    Seeded,
+    /// No head and no intent: the workspace still needs its seed.
+    Unseeded,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeedOutcome {
     Seeded,
@@ -982,16 +991,7 @@ pub fn seed(
         verify_at(store, &location, workspace)?;
         return Ok(SeedOutcome::AlreadySeeded);
     }
-    let mut bytes = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut counter = 0u64;
-    for entry in entries {
-        entry.validate(workspace)?;
-        if seen.insert((entry.id.clone(), entry.digest.clone())) {
-            bytes.extend_from_slice(&entry.encode()?);
-            counter += 1;
-        }
-    }
+    let (bytes, counter) = seed_set(entries, workspace)?;
     store.active_signing_key().map_err(key_invalid)?;
     ensure_set_dir(&location.set)?;
     write_set_atomic(&location.set, &bytes)?;
@@ -1004,6 +1004,50 @@ pub fn seed(
         now,
     )?;
     Ok(SeedOutcome::Seeded)
+}
+
+/// Whether `workspace` is seeded. A head or intent that does not verify is
+/// an error: seeding over it is refused. Read-only.
+pub fn seed_state(
+    store: &KeyStore,
+    runtime_dir: &Path,
+    workspace: &str,
+    workspace_root: &Path,
+) -> Result<SeedState, TerminationError> {
+    let location = locate(store, runtime_dir, workspace, workspace_root)?;
+    if location.head_present()? || location.intent_pending()? {
+        verify_at(store, &location, workspace)?;
+        return Ok(SeedState::Seeded);
+    }
+    Ok(SeedState::Unseeded)
+}
+
+/// The set bytes [`seed`] writes for `entries` (validated, deduplicated by
+/// `(id, digest)`, first wins) and their line count.
+pub fn seed_set(
+    entries: &[TerminationEntry],
+    workspace: &str,
+) -> Result<(Vec<u8>, u64), TerminationError> {
+    let mut bytes = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut counter = 0u64;
+    for entry in entries {
+        entry.validate(workspace)?;
+        if seen.insert((entry.id.clone(), entry.digest.clone())) {
+            bytes.extend_from_slice(&entry.encode()?);
+            counter += 1;
+        }
+    }
+    Ok((bytes, counter))
+}
+
+/// The `set_digest` the seed head signs for `entries`: what the owner
+/// confirms in the seed ceremony.
+pub fn seed_digest(
+    entries: &[TerminationEntry],
+    workspace: &str,
+) -> Result<String, TerminationError> {
+    Ok(sha256_hex(&seed_set(entries, workspace)?.0))
 }
 
 fn write_set_atomic(set: &Path, bytes: &[u8]) -> Result<(), TerminationError> {
