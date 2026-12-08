@@ -119,6 +119,18 @@ pub struct App {
 #[derive(Clone)]
 struct ArcClock(std::sync::Arc<dyn Clock>);
 
+/// One workspace's seed ceremony outcome (`upgrade`, `key init`).
+#[derive(Serialize)]
+struct SeedReport {
+    workspace: String,
+    /// `seeded` or `already_seeded`.
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminations: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    set_digest: Option<String>,
+}
+
 /// Claims `key init` signed in one workspace.
 #[derive(Serialize)]
 struct KeyInitWorkspace {
@@ -979,6 +991,8 @@ impl App {
         let owner_key = std::fs::symlink_metadata(&self.paths.key_dir).is_ok();
         let mut resign = None;
         let mut unsigned = None;
+        let mut seed = None;
+        let mut prompt: Option<Box<dyn ApprovalPrompt>> = None;
         if owner_key {
             crate::signing::KeyStore::open(&self.paths).map_err(|err| {
                 CliError::failure(format!("approval signing key unavailable: {err}"))
@@ -989,8 +1003,8 @@ impl App {
             let targets = if candidates.is_empty() {
                 Vec::new()
             } else {
-                let mut prompt = self.make_prompt()?;
-                self.confirm_signing_batch(&mut *prompt, &workspace, "resign", &candidates, &[])?
+                let prompt = self.prompt_slot(&mut prompt)?;
+                self.confirm_signing_batch(prompt, &workspace, "resign", &candidates, &[])?
             };
             let report = store
                 .resign_approved(&workspace, &targets, &[])
@@ -1009,6 +1023,9 @@ impl App {
                     .map(|claim| UnsignedClaimEntry::new(&workspace, claim))
                     .collect(),
             );
+            // After the re-sign: a successor signed just now counts toward
+            // the seed's supersedes entries.
+            seed = Some(self.seed_ceremony(&mut prompt, &workspace)?);
         }
         let mut index_fresh = true;
         let mut index_fresh_error = String::new();
@@ -1029,6 +1046,8 @@ impl App {
             #[serde(skip_serializing_if = "Option::is_none")]
             unsigned: Option<Vec<UnsignedClaimEntry>>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            seed: Option<SeedReport>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             note: Option<&'static str>,
             index_fresh: bool,
             #[serde(skip_serializing_if = "String::is_empty")]
@@ -1043,6 +1062,7 @@ impl App {
                 migration,
                 resign,
                 unsigned,
+                seed,
                 note: (!owner_key).then_some(
                     "no owner key yet: run `zbrain key init` to sign approved claims; \
                      re-sign and the unsigned list run once the key exists",
@@ -1051,6 +1071,93 @@ impl App {
                 index_fresh_error,
             },
         )
+    }
+
+    /// One prompt per command, opened on first use and shared by every
+    /// ceremony in it.
+    fn prompt_slot<'a>(
+        &mut self,
+        slot: &'a mut Option<Box<dyn ApprovalPrompt>>,
+    ) -> Result<&'a mut dyn ApprovalPrompt, CliError> {
+        if slot.is_none() {
+            *slot = Some(self.make_prompt()?);
+        }
+        Ok(slot.as_deref_mut().expect("prompt opened above"))
+    }
+
+    /// The seed ceremony shared by `upgrade` and `key init` (R5): a workspace
+    /// whose head verifies is skipped with no prompt; otherwise list every
+    /// entry, print the set digest the first head will sign, require its last
+    /// 16 hex characters, then write the set and sign the head. An empty set
+    /// is confirmed too: only `workspace create` writes an empty head unseen.
+    fn seed_ceremony(
+        &mut self,
+        slot: &mut Option<Box<dyn ApprovalPrompt>>,
+        workspace: &str,
+    ) -> Result<SeedReport, CliError> {
+        let store = ClaimStore::with_clock(self.paths.clone(), self.clock.clone());
+        let plan = match store
+            .seed_check(workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?
+        {
+            crate::lifecycle::SeedCheck::AlreadySeeded => {
+                return Ok(SeedReport {
+                    workspace: workspace.to_string(),
+                    status: "already_seeded",
+                    terminations: None,
+                    set_digest: None,
+                })
+            }
+            crate::lifecycle::SeedCheck::Ready(plan) => plan,
+        };
+        let _ = writeln!(
+            self.stderr,
+            "seed the termination set of workspace {workspace}: confirm only if every claim \
+             below was revoked or superseded and no other was"
+        );
+        for entry in &plan.entries {
+            let _ = writeln!(
+                self.stderr,
+                "terminated {} {} at {} by {}",
+                entry.id, entry.kind, entry.at, entry.by
+            );
+        }
+        let _ = writeln!(self.stderr, "terminations: {}", plan.entries.len());
+        let _ = writeln!(self.stderr, "set digest: {}", plan.set_digest);
+        let _ = write!(
+            self.stderr,
+            "confirm the last 16 hex characters of the set digest: "
+        );
+        let _ = self.stderr.flush();
+        let confirm = self
+            .prompt_slot(slot)?
+            .read_confirmation()
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        let suffix = &plan.set_digest[plan.set_digest.len().saturating_sub(16)..];
+        if confirm.trim() != suffix {
+            return Err(CliError::failure(format!(
+                "seed of workspace {workspace} denied: digest suffix mismatch; nothing was written"
+            )));
+        }
+        let _ = writeln!(self.stderr);
+        let outcome = store
+            .commit_seed(&plan)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        let status = match outcome {
+            crate::termination::SeedOutcome::Seeded => {
+                IndexStore::new(self.paths.clone())
+                    .mark_dirty(workspace)
+                    .map_err(|err| CliError::failure(err.to_string()))?;
+                "seeded"
+            }
+            crate::termination::SeedOutcome::AlreadySeeded => "already_seeded",
+        };
+        Ok(SeedReport {
+            workspace: workspace.to_string(),
+            status,
+            terminations: Some(plan.entries.len()),
+            set_digest: Some(plan.set_digest),
+        })
     }
 
     /// The batch signing ceremony shared by `upgrade` and `key init`:
@@ -1199,9 +1306,17 @@ impl App {
                 "--exclude {unknown}: no approved claim with this id"
             )));
         }
+        let workspaces = store
+            .workspace_names()
+            .map_err(|err| CliError::failure(err.to_string()))?;
         let mut signed = Vec::new();
+        // Every existing workspace gets a seed ceremony after the key
+        // commits, so the prompt opens before anything is written.
+        let mut prompt: Option<Box<dyn ApprovalPrompt>> = None;
+        if !batches.is_empty() || !workspaces.is_empty() {
+            self.prompt_slot(&mut prompt)?;
+        }
         if !batches.is_empty() {
-            let mut prompt = self.make_prompt()?;
             let _ = writeln!(
                 self.stderr,
                 "key init signs the approved claims below with new key {}; \
@@ -1218,8 +1333,9 @@ impl App {
                 if workspace_excludes.len() == candidates.len() {
                     continue;
                 }
+                let confirm = self.prompt_slot(&mut prompt)?;
                 let targets = self.confirm_signing_batch(
-                    &mut *prompt,
+                    confirm,
                     workspace,
                     "key-init",
                     candidates,
@@ -1240,7 +1356,20 @@ impl App {
         let report = plan
             .commit()
             .map_err(|err| CliError::failure(err.to_string()))?;
-        self.write_key_init(&report, None, signed)
+        // Seed after the commit: the head is signed with the new key, and a
+        // claim signed above counts as a signed successor.
+        let mut seeded = Vec::new();
+        for workspace in &workspaces {
+            let seed = self.seed_ceremony(&mut prompt, workspace).map_err(|err| {
+                CliError::failure(format!(
+                    "key created as {}, but seeding workspace {workspace} failed: {err}; \
+                     run `zbrain upgrade --workspace {workspace}` to seed it",
+                    report.key_id
+                ))
+            })?;
+            seeded.push(seed);
+        }
+        self.write_key_init(&report, None, signed, seeded)
     }
 
     /// Recovery after private-key loss (ADR 0002): the new key is generated
@@ -1328,7 +1457,7 @@ impl App {
                 )));
             }
         }
-        self.write_key_init(&report, Some(retired), Vec::new())
+        self.write_key_init(&report, Some(retired), Vec::new(), Vec::new())
     }
 
     fn write_key_init(
@@ -1336,6 +1465,7 @@ impl App {
         report: &crate::signing::KeyInit,
         retired: Option<Vec<String>>,
         signed: Vec<KeyInitWorkspace>,
+        seeded: Vec<SeedReport>,
     ) -> Result<(), CliError> {
         #[derive(Serialize)]
         struct KeyInitOutput {
@@ -1351,6 +1481,8 @@ impl App {
             retired_key_ids: Option<Vec<String>>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             signed_claims: Vec<KeyInitWorkspace>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            seeded: Vec<SeedReport>,
         }
         let recovered = retired.is_some();
         write_json(
@@ -1365,6 +1497,7 @@ impl App {
                 recovered: recovered.then_some(true),
                 retired_key_ids: retired,
                 signed_claims: signed,
+                seeded,
             },
         )
     }

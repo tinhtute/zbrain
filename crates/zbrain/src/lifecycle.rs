@@ -53,6 +53,23 @@ pub struct ResignTarget {
     pub verified_by: String,
 }
 
+/// What the seed ceremony shows and signs for one workspace: the entries
+/// and the `set_digest` their head will carry. The confirmed plan is the
+/// whole mandate; nothing is rescanned after the prompt.
+#[derive(Debug, Clone)]
+pub struct SeedPlan {
+    pub workspace: String,
+    pub entries: Vec<TerminationEntry>,
+    pub set_digest: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum SeedCheck {
+    /// The head already verifies: seeding is a no-op.
+    AlreadySeeded,
+    Ready(SeedPlan),
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ResignSkip {
     pub id: String,
@@ -412,6 +429,187 @@ impl ClaimStore {
         }
         names.sort();
         Ok(names)
+    }
+
+    /// Read-only apart from resolving an interrupted termination write: is
+    /// `workspace` seeded, and if not, which entries would its seed hold.
+    /// A head that does not verify is refused, never seeded over.
+    pub fn seed_check(&self, workspace: &str) -> Result<SeedCheck, ClaimError> {
+        let keys = self.termination_keys()?;
+        let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
+        {
+            let _lock = crate::coordination::acquire_workspace_lock(&self.paths, workspace, true)
+                .map_err(claim_message)?;
+            self.resolve_termination_intent_unlocked(workspace)?;
+        }
+        match crate::termination::seed_state(&keys, &self.paths.runtime_dir, workspace, &root) {
+            Ok(crate::termination::SeedState::Seeded) => return Ok(SeedCheck::AlreadySeeded),
+            Ok(crate::termination::SeedState::Unseeded) => {}
+            Err(err) => {
+                return Err(message(format!(
+                    "workspace {workspace}: refusing to seed over a termination head that does \
+                     not verify: {err}"
+                )))
+            }
+        }
+        let entries = self.seed_entries(workspace, &keys)?;
+        let set_digest = crate::termination::seed_digest(&entries, workspace)
+            .map_err(|err| termination_message(workspace, err))?;
+        Ok(SeedCheck::Ready(SeedPlan {
+            workspace: workspace.to_string(),
+            entries,
+            set_digest,
+        }))
+    }
+
+    /// Write the confirmed seed: the set, then its first head. A head that
+    /// appeared since the check makes this a no-op (or a refusal when it
+    /// does not verify).
+    pub fn commit_seed(
+        &self,
+        plan: &SeedPlan,
+    ) -> Result<crate::termination::SeedOutcome, ClaimError> {
+        let workspace = plan.workspace.as_str();
+        let keys = self.termination_keys()?;
+        let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
+        let _lock = crate::coordination::acquire_workspace_lock(&self.paths, workspace, true)
+            .map_err(claim_message)?;
+        let digest = crate::termination::seed_digest(&plan.entries, workspace)
+            .map_err(|err| termination_message(workspace, err))?;
+        if digest != plan.set_digest {
+            return Err(message(format!(
+                "seed of workspace {workspace}: entries no longer match the confirmed digest"
+            )));
+        }
+        crate::termination::seed(
+            &keys,
+            &self.paths.runtime_dir,
+            workspace,
+            &root,
+            &plan.entries,
+            self.now(),
+        )
+        .map_err(|err| termination_message(workspace, err))
+    }
+
+    /// The seed entries (R5): every revoked or superseded claim, at its last
+    /// terminal transition, plus every approved claim named in the
+    /// `supersedes` of an approved successor whose digest and owner signature
+    /// verify, at the successor's signed `verified.at`. Any `at` after now
+    /// is clamped to now; each id keeps its earliest entry. An unparseable or
+    /// duplicate claim file refuses the seed, since a terminated claim hidden
+    /// among them would drop out of the set.
+    fn seed_entries(
+        &self,
+        workspace: &str,
+        keys: &crate::signing::KeyStore,
+    ) -> Result<Vec<TerminationEntry>, ClaimError> {
+        let now = self.now();
+        let scan = self.scan_workspace_inner(workspace, false)?;
+        if !scan.invalid.is_empty() {
+            let paths: Vec<&str> = scan
+                .invalid
+                .iter()
+                .map(|claim| claim.path.as_str())
+                .collect();
+            return Err(message(format!(
+                "workspace {workspace} has invalid claim files ({}); fix them before seeding, \
+                 since a terminated claim among them would be left out of the set",
+                paths.join(", ")
+            )));
+        }
+        let mut by_id: std::collections::BTreeMap<
+            String,
+            (chrono::DateTime<chrono::Utc>, TerminationEntry),
+        > = std::collections::BTreeMap::new();
+        let mut add = |id: &str, digest: &str, kind: &str, at: &str, by: &str| {
+            let parsed = crate::clock::parse_rfc3339(at)
+                .map_err(|_| message(format!("seed entry {id}: at {at:?} is not RFC3339")))?;
+            let (parsed, at) = if parsed > now {
+                (now, rfc3339(now))
+            } else {
+                (parsed, at.to_string())
+            };
+            if by_id.get(id).is_some_and(|(kept, _)| *kept <= parsed) {
+                return Ok::<(), ClaimError>(());
+            }
+            by_id.insert(
+                id.to_string(),
+                (
+                    parsed,
+                    TerminationEntry {
+                        workspace: workspace.to_string(),
+                        id: id.to_string(),
+                        digest: digest.to_string(),
+                        kind: kind.to_string(),
+                        at,
+                        by: by.to_string(),
+                    },
+                ),
+            );
+            Ok(())
+        };
+        for claim in &scan.claims {
+            let (kind, transition_kind) = match claim.status.as_str() {
+                CLAIM_STATUS_REVOKED => (KIND_REVOKED, CLAIM_TRANSITION_REVOKE),
+                CLAIM_STATUS_SUPERSEDED => (KIND_SUPERSEDED, CLAIM_TRANSITION_SUPERSEDE),
+                _ => continue,
+            };
+            match claim
+                .transitions
+                .iter()
+                .rev()
+                .find(|transition| transition.kind == transition_kind)
+            {
+                Some(transition) => {
+                    let digest = if transition.prior_verification_digest.is_empty() {
+                        &claim.verified_digest
+                    } else {
+                        &transition.prior_verification_digest
+                    };
+                    add(&claim.id, digest, kind, &transition.at, &transition.by)?;
+                }
+                // A legacy row with no terminal transition: terminated no
+                // later than its approval.
+                None => add(
+                    &claim.id,
+                    &claim.verified_digest,
+                    kind,
+                    &claim.verified_at,
+                    &claim.verified_by,
+                )?,
+            }
+        }
+        let approved: std::collections::HashMap<&str, &Claim> = scan
+            .claims
+            .iter()
+            .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
+            .map(|claim| (claim.id.as_str(), claim))
+            .collect();
+        for successor in scan
+            .claims
+            .iter()
+            .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
+        {
+            if successor.supersedes.is_empty()
+                || verify_claim_digest(successor).is_err()
+                || crate::signing::verify_claim_signature(successor, workspace, keys).is_err()
+            {
+                continue;
+            }
+            for old_id in &successor.supersedes {
+                if let Some(old) = approved.get(old_id.as_str()) {
+                    add(
+                        &old.id,
+                        &old.verified_digest,
+                        KIND_SUPERSEDED,
+                        &successor.verified_at,
+                        &successor.verified_by,
+                    )?;
+                }
+            }
+        }
+        Ok(by_id.into_values().map(|(_, entry)| entry).collect())
     }
 
     /// Approved claims `key init` offers to sign: every approved claim, since

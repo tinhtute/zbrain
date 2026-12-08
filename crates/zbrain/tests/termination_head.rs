@@ -1457,3 +1457,339 @@ fn trust_input_intent_create_fails_closed() {
         "pending intent left ask ready: {outcome:?}"
     );
 }
+
+// ---- seed (T6, R5) ----
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use zbrain::cli::{new_app, App, PromptSource};
+
+#[derive(Clone, Default)]
+struct SharedOut(Rc<RefCell<Vec<u8>>>);
+
+impl std::io::Write for SharedOut {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl SharedOut {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.borrow().clone()).unwrap()
+    }
+}
+
+/// The seed runs after the claims were terminated and before the F1 forged
+/// `at` (one year after the real now).
+fn seed_time() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 9, 1, 9, 0, 0).unwrap()
+}
+
+struct SeedCli {
+    app: App,
+    out: SharedOut,
+    err: SharedOut,
+}
+
+impl SeedCli {
+    fn new(paths: &Paths) -> Self {
+        let out = SharedOut::default();
+        let err = SharedOut::default();
+        let mut app = new_app(paths.clone());
+        app.stdout = Box::new(out.clone());
+        app.stderr = Box::new(err.clone());
+        app.stdin = Box::new(std::io::Cursor::new(Vec::new()));
+        app.prompt = PromptSource::Scripted(Vec::new());
+        app.clock = Arc::new(FixedClock::new(seed_time()));
+        Self { app, out, err }
+    }
+
+    fn run(&mut self, argv: &[&str]) -> Result<String, String> {
+        self.out.0.borrow_mut().clear();
+        self.err.0.borrow_mut().clear();
+        let argv: Vec<String> = argv.iter().map(|arg| arg.to_string()).collect();
+        self.app
+            .run(&argv)
+            .map(|()| self.out.text())
+            .map_err(|err| format!("{err}; stderr = {}", self.err.text()))
+    }
+
+    /// `upgrade` as an owner who types the suffix of the digest just shown.
+    fn upgrade_owner(&mut self) -> Result<serde_json::Value, String> {
+        let err = self.err.clone();
+        self.app.prompt = PromptSource::Live(Box::new(move || {
+            let digest = shown_set_digest(&err.text()).expect("no set digest shown");
+            digest[digest.len() - 16..].to_string()
+        }));
+        self.run(&["upgrade"])
+            .map(|out| serde_json::from_str(&out).unwrap())
+    }
+
+    fn upgrade_answering(&mut self, answers: &[&str]) -> Result<serde_json::Value, String> {
+        self.app.prompt =
+            PromptSource::Scripted(answers.iter().map(|answer| answer.to_string()).collect());
+        self.run(&["upgrade"])
+            .map(|out| serde_json::from_str(&out).unwrap())
+    }
+}
+
+fn shown_set_digest(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("set digest: "))
+        .next_back()
+        .map(|digest| digest.trim().to_string())
+}
+
+/// Removes the head and the set: the state of a workspace whose claims were
+/// terminated before termination heads existed.
+fn unseed(paths: &Paths) {
+    std::fs::remove_file(head_file(paths, "research")).unwrap();
+    std::fs::remove_file(set_file(paths, "research")).unwrap();
+    assert!(matches!(
+        zbrain::termination::diagnose(
+            &zbrain::signing::KeyStore::open(paths).unwrap(),
+            &paths.runtime_dir,
+            "research",
+            &workspace_root(paths, "research"),
+        ),
+        Err(zbrain::termination::HeadFinding::Unseeded(_))
+    ));
+}
+
+fn set_entries(paths: &Paths) -> Vec<zbrain::termination::TerminationEntry> {
+    zbrain::termination::read_set(&workspace_root(paths, "research"), "research").unwrap()
+}
+
+fn verified_set(paths: &Paths) -> zbrain::termination::VerifiedSet {
+    zbrain::termination::verify(
+        &zbrain::signing::KeyStore::open(paths).unwrap(),
+        &paths.runtime_dir,
+        "research",
+        &workspace_root(paths, "research"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn seed_basic() {
+    let fx = fixture("seed-basic");
+    approve_then_revoke(&fx.paths);
+    unseed(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let report = cli.upgrade_owner().unwrap();
+    let shown = shown_set_digest(&cli.err.text()).unwrap();
+    assert!(
+        cli.err
+            .text()
+            .contains(&format!("terminated {OLD_ID} revoked")),
+        "the ceremony lists the entry: {}",
+        cli.err.text()
+    );
+    assert_eq!(report["seed"]["status"], "seeded", "{report}");
+    assert_eq!(report["seed"]["terminations"], 1, "{report}");
+    assert_eq!(report["seed"]["set_digest"], shown, "{report}");
+
+    let verified = verified_set(&fx.paths);
+    assert_eq!(
+        verified.head().set_digest,
+        shown,
+        "the head signs what was shown"
+    );
+    assert_eq!(verified.head().counter, 1);
+    let entries = set_entries(&fx.paths);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, OLD_ID);
+    assert_eq!(entries[0].kind, "revoked");
+    assert_eq!(entries[0].at, rfc3339(terminated_at()));
+
+    // F2 after the seed: the restored claim is in the signed set.
+    tamper_resurrect(&fx.paths);
+    assert_not_trusted("seed_basic F2", &reindex(&fx.paths), ask(&fx.paths, ""));
+}
+
+#[test]
+fn seed_clamps_future_at() {
+    let fx = fixture("seed-clamp");
+    approve_then_revoke(&fx.paths);
+    let forged = tamper_future_at(&fx.paths);
+    assert!(forged > seed_time());
+    unseed(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let report = cli.upgrade_owner().unwrap();
+    assert_eq!(report["seed"]["status"], "seeded", "{report}");
+    let entries = set_entries(&fx.paths);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, OLD_ID);
+    assert_eq!(
+        entries[0].at,
+        rfc3339(seed_time()),
+        "a future at is clamped"
+    );
+    assert_not_trusted(
+        "seed_clamps_future_at",
+        &reindex(&fx.paths),
+        ask(&fx.paths, &rfc3339(Utc::now())),
+    );
+}
+
+#[test]
+fn seed_includes_signed_supersedes() {
+    let fx = fixture("seed-supersedes");
+    approve_then_supersede(&fx.paths);
+    unseed(&fx.paths);
+    // Before the seed a writer restores the predecessor: no terminated row
+    // names it any more, only the signed successor's `supersedes`.
+    tamper_resurrect(&fx.paths);
+    assert_eq!(read_claim(&fx.paths, OLD_ID).status, CLAIM_STATUS_APPROVED);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let report = cli.upgrade_owner().unwrap();
+    assert_eq!(report["seed"]["status"], "seeded", "{report}");
+    let entries = set_entries(&fx.paths);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].id, OLD_ID);
+    assert_eq!(entries[0].kind, "superseded");
+    assert_eq!(
+        entries[0].at,
+        read_claim(&fx.paths, NEW_ID).verified_at,
+        "the successor's signed verified.at"
+    );
+    assert_not_trusted(
+        "seed_includes_signed_supersedes",
+        &reindex(&fx.paths),
+        ask(&fx.paths, ""),
+    );
+}
+
+#[test]
+fn seed_ignores_supersedes_of_an_unsigned_successor() {
+    let fx = fixture("seed-unsigned-successor");
+    approve_then_supersede(&fx.paths);
+    unseed(&fx.paths);
+    tamper_resurrect(&fx.paths);
+    // The successor's signature no longer verifies: its `supersedes` is
+    // writer-controlled and must not decide the seed.
+    let path = claim_path(&fx.paths, NEW_ID);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let forged = text.replacen("Returns policy", "Returns policy forged", 1);
+    assert_ne!(text, forged);
+    std::fs::write(&path, forged).unwrap();
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let report = cli.upgrade_owner().unwrap();
+    assert_eq!(report["seed"]["terminations"], 0, "{report}");
+}
+
+#[test]
+fn seed_refuses_reseed_on_mismatch() {
+    let fx = fixture("seed-mismatch");
+    approve_then_revoke(&fx.paths);
+    edit_set_field(&fx.paths, "research", "at", "2030-01-01T00:00:00Z");
+    let head = std::fs::read(head_file(&fx.paths, "research")).unwrap();
+    let set = std::fs::read(set_file(&fx.paths, "research")).unwrap();
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let error = cli.upgrade_answering(&[]).unwrap_err();
+    assert!(
+        error.contains("refusing to seed over a termination head that does not verify"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read(head_file(&fx.paths, "research")).unwrap(),
+        head
+    );
+    assert_eq!(std::fs::read(set_file(&fx.paths, "research")).unwrap(), set);
+}
+
+#[test]
+fn seed_skips_verified_head() {
+    let fx = fixture("seed-skip");
+    approve_then_revoke(&fx.paths);
+    let head = std::fs::read(head_file(&fx.paths, "research")).unwrap();
+    let set = std::fs::read(set_file(&fx.paths, "research")).unwrap();
+
+    // No scripted answer: any prompt would fail the run.
+    let mut cli = SeedCli::new(&fx.paths);
+    let report = cli.upgrade_answering(&[]).unwrap();
+    assert_eq!(report["seed"]["status"], "already_seeded", "{report}");
+    assert_eq!(
+        std::fs::read(head_file(&fx.paths, "research")).unwrap(),
+        head
+    );
+    assert_eq!(std::fs::read(set_file(&fx.paths, "research")).unwrap(), set);
+}
+
+#[test]
+fn seed_wrong_suffix_writes_nothing_and_reruns() {
+    let fx = fixture("seed-wrong");
+    approve_then_revoke(&fx.paths);
+    unseed(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let error = cli.upgrade_answering(&["0000000000000000"]).unwrap_err();
+    assert!(error.contains("digest suffix mismatch"), "{error}");
+    assert!(!head_file(&fx.paths, "research").exists());
+    assert!(!set_file(&fx.paths, "research").exists());
+
+    let report = cli.upgrade_owner().unwrap();
+    assert_eq!(report["seed"]["status"], "seeded", "{report}");
+}
+
+#[test]
+fn seed_refuses_an_invalid_claim_file() {
+    let fx = fixture("seed-invalid");
+    approve_then_revoke(&fx.paths);
+    unseed(&fx.paths);
+    // A duplicate id makes both files invalid: the scan would drop the
+    // revoked claim, so the seed must refuse rather than leave it out.
+    let original = claim_path(&fx.paths, OLD_ID);
+    std::fs::copy(&original, original.with_file_name("copy.md")).unwrap();
+
+    let mut cli = SeedCli::new(&fx.paths);
+    let error = cli.upgrade_answering(&[]).unwrap_err();
+    assert!(error.contains("invalid claim files"), "{error}");
+    assert!(!head_file(&fx.paths, "research").exists());
+}
+
+#[test]
+fn seed_unlocks_revoke_and_clears_doctor() {
+    let fx = fixture("seed-unlocks");
+    approve_then_revoke(&fx.paths);
+    unseed(&fx.paths);
+    store_at(&fx.paths, approved_at())
+        .write_draft("research", draft(NEW_ID, "Returns policy", NEW_BODY))
+        .unwrap();
+    store_at(&fx.paths, approved_at())
+        .approve("research", NEW_ID)
+        .unwrap();
+    let refused = store_at(&fx.paths, terminated_at())
+        .revoke("research", NEW_ID, "withdrawn")
+        .unwrap_err();
+    assert!(refused.to_string().contains("zbrain upgrade"), "{refused}");
+
+    let mut cli = SeedCli::new(&fx.paths);
+    cli.upgrade_owner().unwrap();
+    store_at(&fx.paths, terminated_at())
+        .revoke("research", NEW_ID, "withdrawn")
+        .unwrap();
+    assert_eq!(set_entries(&fx.paths).len(), 2);
+    IndexStore::new(fx.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let doctor = cli.run(&["doctor"]);
+    assert!(doctor.is_ok(), "{doctor:?}");
+    assert!(
+        !cli.out.text().contains("termination head"),
+        "{}",
+        cli.out.text()
+    );
+}

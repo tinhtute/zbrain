@@ -134,10 +134,34 @@ impl Cli {
         self.stdout()
     }
 
+    /// Runs `list` as an owner who confirms every ceremony prompt with the
+    /// digest it was just shown on stderr.
+    fn run_owner(&mut self, list: &[&str]) -> String {
+        let err = self.err.clone();
+        self.app.prompt = PromptSource::Live(Box::new(move || shown_digest_suffix(&err)));
+        self.run_ok(list)
+    }
+
     fn stdout(&self) -> String {
         String::from_utf8(self.out.0.borrow().clone()).unwrap()
     }
 }
+
+/// The last 16 hex characters of the last digest a ceremony printed.
+fn shown_digest_suffix(err: &SharedOut) -> String {
+    let text = String::from_utf8(err.0.borrow().clone()).unwrap();
+    let digest = text
+        .lines()
+        .filter_map(|line| line.split_once("digest: ").map(|(_, rest)| rest.trim()))
+        .rfind(|digest| !digest.is_empty())
+        .unwrap_or_else(|| panic!("no digest shown: {text}"))
+        .to_string();
+    digest[digest.len() - 16..].to_string()
+}
+
+/// The seed confirmation for a workspace with no terminated claim: the
+/// last 16 hex of sha256 of the empty set.
+const EMPTY_SET_SUFFIX: &str = "a495991b7852b855";
 
 fn claim_path(fx: &Fixture, id: &str) -> PathBuf {
     fx.paths
@@ -252,7 +276,7 @@ fn forged_approved_claim_is_rejected() {
 fn doctor_names_the_supersede_path_for_an_unsigned_claim() {
     let fx = fixture("doctor-unsigned");
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     // Written after the key exists: no ceremony ever saw it, so nothing may
     // sign it. The only way out is the owner supersede/revoke ceremony.
     write_forged_claim(
@@ -273,7 +297,7 @@ fn doctor_names_the_resign_command_for_a_v1_signature() {
     let fx = fixture("doctor-v1");
     let id = "clm_00000000000000000000000000000003";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     write_v1_signed_claim(&fx, id, "V1 fact", "signed before workspaces were bound\n");
     let result = cli.run(&["doctor"]);
     let output = cli.stdout();
@@ -285,7 +309,7 @@ fn doctor_names_the_resign_command_for_a_v1_signature() {
 fn claim_approve_records_a_signature() {
     let fx = fixture("approve-signs");
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     let id = draft(&mut cli, "Agent fact", "agent wrote this\n");
     approve_via_cli(&mut cli, &id);
 
@@ -329,8 +353,11 @@ fn ceremony_suffix(operation: &str, candidates: &[ResignCandidate], excludes: &[
 fn key_init_via_cli(cli: &mut Cli, excludes: &[&str]) -> Result<String, CliError> {
     let store = ClaimStore::with_clock(cli.app.paths.clone(), cli.app.clock.clone());
     let candidates = store.key_init_candidates("research").unwrap();
-    cli.app.prompt =
-        PromptSource::Scripted(vec![ceremony_suffix("key-init", &candidates, excludes)]);
+    // The batch, then the seed of research: no claim is terminated yet.
+    cli.app.prompt = PromptSource::Scripted(vec![
+        ceremony_suffix("key-init", &candidates, excludes),
+        EMPTY_SET_SUFFIX.to_string(),
+    ]);
     let mut argv = vec!["key", "init"];
     for id in excludes {
         argv.push("--exclude");
@@ -397,7 +424,7 @@ fn signed_claim_is_trusted_end_to_end() {
 fn tampered_signature_is_rejected_by_every_surface() {
     let fx = fixture("tampered-sig");
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     let id = draft(&mut cli, "Agent fact", "tamper target answer\n");
     approve_via_cli(&mut cli, &id);
 
@@ -526,11 +553,16 @@ fn key_init_with_a_wrong_suffix_commits_nothing() {
 }
 
 #[test]
-fn key_init_without_approved_claims_needs_no_prompt() {
+fn key_init_without_approved_claims_prompts_only_the_seed() {
     let fx = fixture("key-init-empty");
     let mut cli = Cli::new(fx.paths.clone());
+    cli.app.prompt = PromptSource::Scripted(vec![EMPTY_SET_SUFFIX.to_string()]);
     let out = cli.run_ok(&["key", "init"]);
     assert!(!out.contains("signed_claims"), "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["seeded"][0]["workspace"], "research", "{report}");
+    assert_eq!(report["seeded"][0]["status"], "seeded", "{report}");
+    assert_eq!(report["seeded"][0]["terminations"], 0, "{report}");
     KeyStore::open(&fx.paths).unwrap();
 }
 
@@ -539,7 +571,7 @@ fn resign_upgrades_a_v1_signature() {
     let fx = fixture("resign-v1");
     let id = "clm_0000000000000000000000000000001a";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     write_v1_signed_claim(&fx, id, "V1 claim", "v1 signed body\n");
     let summary = IndexStore::new(fx.paths.clone())
         .rebuild("research")
@@ -760,7 +792,7 @@ fn resign_refuses_a_v1_claim_whose_body_was_rewritten() {
     let fx = fixture("resign-v1-rewritten");
     let id = "clm_0000000000000000000000000000001f";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     write_v1_signed_claim(&fx, id, "V1 claim", "v1 original body\n");
     let path = claim_path(&fx, id);
     let mut claim = zbrain::claims::parse_claim_markdown(
@@ -790,7 +822,7 @@ fn resign_refuses_a_v1_claim_copied_from_another_workspace() {
     let fx = fixture("resign-v1-copy");
     let id = "clm_0000000000000000000000000000001b";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     cli.run_ok(&["workspace", "create", "other"]);
     write_v1_signed_claim(&fx, id, "V1 claim", "v1 copied body\n");
     let other = fx
@@ -816,7 +848,7 @@ fn resign_refuses_a_v1_claim_copied_from_another_workspace() {
 fn key_recover_requires_typing_the_new_key_id() {
     let fx = fixture("recover-cli");
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     let id = draft(&mut cli, "Agent fact", "recovery keeps this claim\n");
     approve_via_cli(&mut cli, &id);
     let private_key = fx.paths.key_dir.join("approval.ed25519");
@@ -972,7 +1004,7 @@ fn key_init_refuses_a_claim_whose_approval_time_or_approver_changed() {
 fn signed_claim_copied_into_another_workspace_is_rejected() {
     let fx = fixture("cross-workspace");
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     let id = draft(&mut cli, "Agent fact", "cross workspace replay answer\n");
     approve_via_cli(&mut cli, &id);
 
@@ -1009,7 +1041,7 @@ fn included_workspace_claim_verifies_against_its_own_workspace() {
     use zbrain::approval::{action_digest_suffix, compute_challenge_action_digest};
     let fx = fixture("include");
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     cli.run_ok(&["workspace", "create", "other"]);
     cli.app.stdin = Box::new(Cursor::new(b"secondary included answer\n".to_vec()));
     let out = cli.run_ok(&[

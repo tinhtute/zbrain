@@ -141,6 +141,14 @@ impl Cli {
         self.stdout()
     }
 
+    /// Runs `list` as an owner who confirms every ceremony prompt with the
+    /// digest it was just shown on stderr.
+    fn run_owner(&mut self, list: &[&str]) -> String {
+        let err = self.err.clone();
+        self.app.prompt = PromptSource::Live(Box::new(move || shown_digest_suffix(&err)));
+        self.run_ok(list)
+    }
+
     fn stdout(&self) -> String {
         String::from_utf8(self.out.0.borrow().clone()).unwrap()
     }
@@ -157,6 +165,18 @@ impl Cli {
         self.run(&["upgrade"])?;
         Ok(serde_json::from_str(&self.stdout()).unwrap())
     }
+}
+
+/// The last 16 hex characters of the last digest a ceremony printed.
+fn shown_digest_suffix(err: &SharedOut) -> String {
+    let text = String::from_utf8(err.0.borrow().clone()).unwrap();
+    let digest = text
+        .lines()
+        .filter_map(|line| line.split_once("digest: ").map(|(_, rest)| rest.trim()))
+        .rfind(|digest| !digest.is_empty())
+        .unwrap_or_else(|| panic!("no digest shown: {text}"))
+        .to_string();
+    digest[digest.len() - 16..].to_string()
 }
 
 fn claim_path(fx: &Fixture, id: &str) -> PathBuf {
@@ -320,7 +340,7 @@ fn upgrade_resigns_a_v1_claim_through_the_tty_batch() {
     let fx = fixture("v1");
     let id = "clm_0000000000000000000000000000001a";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     write_v1_signed_claim(&fx, id, "V1 claim", "v1 signed body\n");
     assert_eq!(approved_count(&fx), 0, "v1 must not verify as v2");
 
@@ -341,7 +361,7 @@ fn upgrade_with_a_wrong_suffix_signs_nothing_and_reruns() {
     let legacy = "clm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let id = "clm_0000000000000000000000000000001b";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     write_okf_legacy_draft(&fx, legacy);
     write_v1_signed_claim(&fx, id, "V1 claim", "v1 signed body\n");
     let v1_bytes = std::fs::read(claim_path(&fx, id)).unwrap();
@@ -370,7 +390,7 @@ fn upgrade_never_signs_a_garbage_signature_claim_and_lists_it() {
     let fx = fixture("garbage-sig");
     let id = "clm_00000000000000000000000000000009";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     write_unsigned_claim(
         &fx,
         id,
@@ -411,7 +431,7 @@ fn upgrade_never_signs_an_unsigned_approved_claim_and_lists_it() {
     let fx = fixture("unsigned");
     let id = "clm_00000000000000000000000000000002";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     write_unsigned_claim(&fx, id, "Unsigned fact", "written after key init\n");
     let before = std::fs::read(claim_path(&fx, id)).unwrap();
 
@@ -450,7 +470,7 @@ fn second_upgrade_run_is_a_no_op() {
     let v1 = "clm_0000000000000000000000000000001c";
     let unsigned = "clm_00000000000000000000000000000003";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     write_okf_legacy_draft(&fx, legacy);
     write_v1_signed_claim(&fx, v1, "V1 claim", "v1 body\n");
     write_unsigned_claim(&fx, unsigned, "Unsigned fact", "unsigned body\n");
@@ -585,7 +605,7 @@ fn upgrade_after_key_init_migrates_then_lists_a_legacy_approved_claim() {
     let fx = fixture("okf-after-key");
     let id = "clm_dddddddddddddddddddddddddddddddd";
     let mut cli = Cli::new(fx.paths.clone());
-    cli.run_ok(&["key", "init"]);
+    cli.run_owner(&["key", "init"]);
     let verified_at = "2026-07-30T09:00:00Z";
     let mut claim = Claim {
         claim_type: OKF_CLAIM_TYPE.into(),
