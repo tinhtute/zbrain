@@ -306,7 +306,8 @@ the intent file:
 
 A writer without access to the key dir cannot write the intent file, so
 recovery needs no TTY. After a crash and a re-run, the set entry keeps the
-first run's `at`; the set entry is the clock that `--as-of` uses.
+first run's `at` (`head_crash_after_head_rerun_completes`); the set entry is
+the clock that `--as-of` uses.
 
 ### Reading
 
@@ -417,14 +418,16 @@ Whitespace runs collapse to one space (`seed_ceremony_*`).
 - NG2 (F3): a forged revoke that suppresses a claim is accepted. It is
   equivalent to deleting the claim file.
 - NG3: seeding blocks the resurrection of legacy terminated rows but does
-  not re-sign them, so `ask --as-of` still answers `gap` for them.
+  not re-sign them, so `ask --as-of` still answers `gap` for them: the
+  as-of path requires a valid approval signature (`verify_claim_trust_at`).
 - NG4: the head is not synced across devices.
 - NG5: the transition body is not signed.
 - NG6: in a workspace that has not been seeded yet, reads cannot block an F2
   resurrection (trust on first use). `doctor` names the workspace.
 - NG7: during development, phases 1–2 locked terminating commits in legacy
-  workspaces until the seed landed. The combined attacks are closed only on
-  the phase-2 read paths.
+  workspaces until the seed landed. The combined attacks (claim, set and
+  index edited together; on paths that skip the index, a restored claim with
+  the set emptied or deleted) are closed only from phase 2 on.
 - NG8: re-creating a workspace whose head is non-empty fails closed, and so
   does a head signed by a revoked key; no CLI command marks a key revoked.
   Recovery from either is manual.
@@ -432,8 +435,9 @@ Whitespace runs collapse to one space (`seed_ceremony_*`).
   hidden before seeding, or a chain link whose signature block was stripped
   entirely (an unsigned successor names nothing). Seed from a clean checkout
   verified against git, and review the listed entries before you confirm.
-- A pending intent with a lost key dir deadlocks the workspace: recovery
-  refuses while the intent is pending. To recover, restore the key dir from
+- A pending intent with a lost private key deadlocks the workspace:
+  `key init --recover` refuses while an intent is pending
+  (`check_heads_for_rotation`). To recover, restore the private key from
   backup. An owner-signed termination reset command is a backlog follow-up
   outside this plan.
 - A set file with no head is replaced by the seed, not folded in
@@ -451,9 +455,9 @@ Whitespace runs collapse to one space (`seed_ceremony_*`).
 - Loss: `zbrain key init --recover` generates a new key and prints its key
   id. It writes the key only when the owner types that id. Previous keys are
   marked retired, so claims they signed before retirement keep verifying,
-  and new approvals use the new key. It verifies and re-signs every
-  termination head first (see "Rotation" in the termination head
-  amendment). This is trust on first use again, so the ceremony makes the
+  and new approvals use the new key. It verifies every termination head
+  before the new key commits and re-signs them after (see "Rotation" in the
+  termination head amendment). This is trust on first use again, so the ceremony makes the
   owner type the new key id.
 
 ## Open questions
