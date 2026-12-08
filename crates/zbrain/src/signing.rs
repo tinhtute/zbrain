@@ -163,8 +163,8 @@ impl KeyStore {
     }
 
     /// Create the owner key, or converge a half-written one. Refuses when the
-    /// anchor is committed: rotation is a separate ceremony, and a lost
-    /// private key needs the explicit `recover` ceremony.
+    /// anchor is committed: no rotation command ships, and a lost private key
+    /// needs the explicit `recover` ceremony.
     pub fn init(paths: &Paths, now: DateTime<Utc>) -> Result<KeyInit, KeyError> {
         init_key_dir(&paths.key_dir, &paths.runtime_dir, now)
     }
@@ -390,7 +390,8 @@ fn check_init_allowed(dir: &Path, runtime_dir: &Path) -> Result<PathBuf, KeyErro
             let key_id = key_id_for(&signing_key_from_file(&private_path)?.verifying_key());
             if keys.iter().any(|key| key.key_id == key_id) {
                 return Err(KeyError::new(format!(
-                    "approval key already exists at {}; rotation is a separate ceremony",
+                    "approval key already exists at {}; no rotation command ships, and \
+                     `zbrain key init --recover` replaces only a lost private key",
                     private_path.display()
                 )));
             }
