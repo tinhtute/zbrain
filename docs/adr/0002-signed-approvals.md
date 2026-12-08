@@ -57,8 +57,11 @@ Owner decision, 2026-11-12:
    prints the exact command. No in-file legacy marker, and no grandfather
    baseline. See "Migration of already-approved claims".
 3. **Revoke and supersede signing is a follow-up item, not part of this
-   change.** Until it lands, those transitions stay forgeable (repro 04). The
-   `alg` / `key_id` / `sig` fields below are reusable for them.
+   change.** Until it landed, those transitions stayed forgeable (repro 04).
+   The follow-up is "Amendment (2026-12-08): Termination head": an
+   owner-signed termination head now stops a writer without the key from
+   resurrecting a revoked or superseded claim. The transition body itself
+   stays unsigned (NG5).
 
 ### Limit of this decision
 
@@ -161,7 +164,9 @@ verified:
   `sig` is `unsigned` and untrusted after the migration cutover.
 - Anchor: `approval.pub` plus `approval.keys.yaml` in the key directory, mode
   `0600`.
-- Revoke and supersede are not signed in this change (Decision 3).
+- Revoke and supersede are not signed in this change (Decision 3). The
+  termination head amendment protects them without signing the transition
+  body.
 
 ## Migration of already-approved claims
 
@@ -213,18 +218,243 @@ still got an owner signature. All three are fixed in the same release.
    - Residual risk: `migrate okf` run after key init produces unsigned
      approved claims that can only be superseded. Run it before key init.
 
+## Amendment (2026-12-08): Termination head
+
+Plan: `.monows/plans/active/termination-head.md`. This amendment carries out
+Decision 3's follow-up for revoke and supersede. It does not sign the
+transition body (NG5). Instead, every termination goes into a set, and a
+termination head signed with the owner key covers that set.
+
+### Problem
+
+Transitions carry no signature, so a writer of files (T2) could bring a
+terminated claim back into trusted results:
+
+- F1: move the terminal transition's `at` into the future, so `ask --as-of`
+  served the claim as `ready`.
+- F2: delete the terminal transition and set `status: approved`, so `ask`
+  served the claim again.
+
+Tests `f1_*` and `f2_*` in `crates/zbrain/tests/termination_head.rs` cover
+both, including the combined attacks where the set and the index are edited
+too.
+
+### Files
+
+- **Termination set:** `{workspace}/lifecycle/terminations.jsonl` (file
+  `0600`, dir `0700`), append-only. Each line is one canonical JSON object
+  `{workspace, id, digest, kind, at, by}` ending in `\n`; `kind` is `revoked`
+  or `superseded`. The set is a trust input: the manifest kind
+  `terminations`, its `index_state.rs` validator arm and `is_trust_input_path`
+  cover it, so editing, creating or deleting it makes `ask` fail closed.
+- **Termination head:** `{key_dir}/heads/{runtime_hash}/{workspace}.yaml`
+  (file `0600`, dirs `0700`), in the key directory and so outside
+  `ZBRAIN_HOME`. Fields: `schema: zbrain.termination-head/v1`, `workspace`,
+  `counter` (the set's line count), `set_digest` (sha256 of the set bytes),
+  `signed_at`, `key_id`, `sig`. The signed message is
+  `"zbrain.termination/v1\n" + workspace + "\n" + counter + "\n" +
+  set_digest + "\n" + signed_at + "\n" + key_id`. `runtime_hash` is the
+  sha256 of the realpath of `runtime_dir`, so a symlinked `ZBRAIN_HOME` finds
+  the same head and another runtime never shares it.
+- **Intent file:** `{workspace}.pending` beside the head. It holds the sha256
+  of the one line about to be appended, then that line.
+
+The index (schema 6) records the counter and digest of the live termination
+head. The head is not a manifest entry, so editing, deleting or creating it
+also makes `ask` fail closed (`trust_input_head_*`), and so does creating an
+intent file (`trust_input_intent_create_fails_closed`).
+
+### Recording a termination
+
+`claim revoke` and the approval of a draft that supersedes (CLI `claim
+approve` and MCP `claim_lifecycle apply`) record the termination inside
+their commit. The write order is intent → set line (fsynced) → head → remove
+the intent → canonical claim and journal.
+
+- The owner key is required. A missing or loose key fails closed with every
+  file unchanged (`lifecycle_revoke_without_key_fails_closed`).
+- Each terminated claim gets its own intent → line → head cycle, including
+  each entry of a multi-supersede (`intent_multi_supersede_crash`).
+- Terminations are keyed by claim id. An id already in the set, at any
+  digest, leaves the set and head unchanged, and the canonical write still
+  completes (`lifecycle_duplicate_is_noop`,
+  `lifecycle_duplicate_id_other_digest_is_noop`,
+  `head_crash_after_head_rerun_completes`). The entry's `digest` is
+  informational.
+- A workspace with no termination head refuses a terminating commit until it
+  is seeded. A plain approve with no supersede is still allowed
+  (`lifecycle_terminating_commit_refuses_unseeded`,
+  `lifecycle_plain_approve_allowed_unseeded`).
+- Batch apply cannot terminate a claim: preparing a batch refuses a draft
+  that supersedes (`lifecycle_batch_apply_appends`).
+
+### Crash recovery
+
+While an intent file exists, trusted reads fail closed. Only the next
+lifecycle command, under the workspace lock, resolves it, and it reads only
+the intent file:
+
+- the set is exactly what the head signs: drop the intent
+  (`intent_without_line_discarded`);
+- the set is the signed bytes plus a torn tail that is a byte prefix of the
+  intended line: truncate the tail, then drop the intent
+  (`intent_torn_line_truncated`);
+- the set is the signed bytes plus exactly the intended line: sign a head
+  over it, then drop the intent (`intent_matching_line_accepted`);
+- anything else fails closed, leaves every file untouched, and `doctor`
+  names it.
+
+A writer without access to the key dir cannot write the intent file, so
+recovery needs no TTY. After a crash and a re-run, the set entry keeps the
+first run's `at`; the set entry is the clock that `--as-of` uses.
+
+### Reading
+
+`reindex` and every read path check the set against the live
+termination head: `ask`, `ask --as-of`, `status`, the viewer, MCP, each
+`--include` workspace against its own head, and support and conflict
+closure.
+
+- An `approved` claim whose id is in the set is never trusted, at any digest.
+  `reindex` rejects it without rewriting canonical files.
+- A set or head that does not match fails closed, and `doctor` names it.
+- Under `--as-of`, a terminated claim's window ends at the earliest set entry
+  for its id, never at the canonical transition's `at`. A terminated claim
+  with no set entry is not trusted, so the answer is `gap`.
+- A workspace with no head, no set and no intent is unseeded. Its reads keep
+  the legacy behaviour (NG6), and `doctor` names it. A set with no head fails
+  closed.
+
+Tests: `reindex_*`, `read_*`, `head_live_*` and `trust_input_*` in
+`termination_head.rs`.
+
+`doctor` names each head finding and exits `2`: not seeded, a set without
+a head, a head without a set, a set digest mismatch, a bad signature, a key
+that refuses the head's `signed_at`, a pending intent, and invalid files or
+modes (`HeadFinding` in
+`termination.rs`; `doctor_names_*`). For an approved claim that the
+verified set already terminates, `doctor` prints the revoke command that
+finishes it (`doctor_prints_revoke_for_terminated_approved`).
+
+### New workspaces
+
+`workspace create` makes the directory first and signs an empty head last
+when the owner key exists. A re-run that finds a verified empty head accepts
+it, and a non-empty head for that name is refused (`head_create_*`). Without
+a key there is no head, and the workspace stays unseeded until the seed
+ceremony runs.
+
+### Seed ceremony
+
+Existing workspaces are seeded through a TTY ceremony:
+
+- `zbrain upgrade` seeds the resolved workspace, after the v1 → v2 re-sign,
+  once the owner key exists.
+- `zbrain key init` seeds every workspace after the key commits. It opens
+  the prompt before writing anything, so it needs a TTY whenever a workspace
+  exists, even with no approved claims
+  (`key_init_without_approved_claims_prompts_only_the_seed`). If a seed
+  fails, the key stays committed and the error names `zbrain upgrade
+  --workspace <name>`.
+
+The seed holds:
+
+- every revoked or superseded claim, at its last terminal transition's
+  `at` (a legacy row with no terminal transition uses its `verified.at`);
+- every claim named in the `supersedes` of a successor that verifies as it
+  stood when approved (approved, or terminated with a terminal transition
+  that binds its approved digest), at the successor's `verified.at`
+  (`seed_includes_signed_supersedes`, `seed_follows_a_supersede_chain_*`,
+  `seed_bounds_*`).
+
+Each id keeps its earliest `at`. An `at` later than the seed time is clamped
+to the seed time (`seed_clamps_future_at`).
+
+The ceremony prints to stderr one line per entry, `terminated <id> <kind> at
+<at> by "<by>"` (with `(clamped from <at>)` for a clamped entry), then the
+entry count and the set digest. The owner types the last 16 hex characters
+of the set digest, even when the set is empty. Writer-controlled text is
+escaped: control, bidi and invisible characters, backslashes and quotes.
+Whitespace runs collapse to one space (`seed_ceremony_*`).
+
+- A head that verifies is skipped with no prompt, so a second `upgrade` is
+  a no-op (`seed_skips_verified_head`). A head that does not verify is
+  refused, never seeded over (`seed_refuses_reseed_on_mismatch`).
+- A wrong suffix writes nothing, and the rerun starts over
+  (`seed_wrong_suffix_writes_nothing_and_reruns`).
+- The seed refuses:
+  - invalid claim files (`seed_refuses_an_invalid_claim_file`);
+  - a signed successor that names a missing or draft predecessor
+    (`seed_refuses_a_missing_superseded_predecessor`,
+    `seed_refuses_a_superseded_predecessor_hidden_as_draft`). The way out
+    is to restore the predecessor from git history;
+  - a successor that carries signature fields that verify neither as v2 nor
+    as v1 (`seed_refuses_a_successor_whose_signature_no_longer_verifies`,
+    `seed_refuses_a_tampered_signed_chain_link`).
+- A seed marks the index dirty, so run `zbrain reindex` after it. Seeding
+  unlocks revoke and supersede and clears the `doctor` finding
+  (`seed_unlocks_revoke_and_clears_doctor`).
+
+### Rotation
+
+`zbrain key init --recover` handles the termination head:
+
+1. Before anything is written, it verifies every head of this runtime and
+   its set under the previous anchor, so a head signed with the retired key
+   still checks. Any failure refuses the whole recovery with nothing written
+   (`rotate_verifies_before_resign`, `rotate_refuses_revoked_key_head`).
+2. After the new key commits, it re-signs each head under the new key and
+   keeps the counter and set digest.
+3. If a re-sign fails after the commit, the head stays signed by the retired
+   key and still verifies. The next revoke or supersede signs a new head with
+   the new key (`recover_resign_failure_leaves_a_valid_head`,
+   `rotate_then_revoke_appends`).
+
+### Accepted limits
+
+- NG1: rolling back the key dir itself is not detected. The key dir is the
+  trust root.
+- NG2 (F3): a forged revoke that suppresses a claim is accepted. It is
+  equivalent to deleting the claim file.
+- NG3: seeding blocks the resurrection of legacy terminated rows but does
+  not re-sign them, so `ask --as-of` still answers `gap` for them.
+- NG4: the head is not synced across devices.
+- NG5: the transition body is not signed.
+- NG6: in a workspace that has not been seeded yet, reads cannot block an F2
+  resurrection (trust on first use). `doctor` names the workspace.
+- NG7: during development, phases 1–2 locked terminating commits in legacy
+  workspaces until the seed landed. The combined attacks are closed only on
+  the phase-2 read paths.
+- NG8: re-creating a workspace whose head is non-empty fails closed, and so
+  does a head signed by a revoked key; no CLI command marks a key revoked.
+  Recovery from either is manual.
+- The seed trusts what is on disk when it runs. It cannot see a successor
+  hidden before seeding, or a chain link whose signature block was stripped
+  entirely (an unsigned successor names nothing). Seed from a clean checkout
+  verified against git, and review the listed entries before you confirm.
+- A pending intent with a lost key dir deadlocks the workspace: recovery
+  refuses while the intent is pending. To recover, restore the key dir from
+  backup. An owner-signed termination reset command is a backlog follow-up
+  outside this plan.
+- A set file with no head is replaced by the seed, not folded in
+  (`termination::seed`).
+
 ## Key rotation and loss
 
-- Rotation: `key rotate` creates a new key, signs a key-state record with the
-  old key, and marks the old key retired at a date. Claims signed by a retired
-  key still verify if `verified.at` is before retirement. New approvals use the
-  new key. Optional batch re-sign.
-- Compromise: mark the key revoked; every claim signed by it becomes unsigned
-  until re-signed under a new key after owner review.
-- Loss: the public key (and key-state) remain, so existing claims still verify.
-  New approvals need a new key, introduced by a recovery ceremony with no old
-  key to sign it. That is trust on first use again and must be loud, logged, and
-  require typing the new key id.
+- Rotation of a working key: no command ships. `key init` refuses when a key
+  already exists, and `key init --recover` refuses while the anchor still
+  records the private key on disk. The original design, a `key rotate`
+  command that signs a key-state record with the old key, was not built.
+- Compromise: the key state can mark a key `revoked`, but no CLI command
+  sets it (NG8). A claim or termination head signed by a revoked key does not
+  verify.
+- Loss: `zbrain key init --recover` generates a new key and prints its key
+  id. It writes the key only when the owner types that id. Previous keys are
+  marked retired, so claims they signed before retirement keep verifying,
+  and new approvals use the new key. It verifies and re-signs every
+  termination head first (see "Rotation" in the termination head
+  amendment). This is trust on first use again, so the ceremony makes the
+  owner type the new key id.
 
 ## Open questions
 

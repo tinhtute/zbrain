@@ -2027,7 +2027,7 @@ impl App {
     fn print_key_init_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain key init [--exclude <id>]... | zbrain key init --recover\n\nCreate the owner approval key at $XDG_CONFIG_HOME/zbrain-keys\n(fallback ~/.config/zbrain-keys): directory 0700, files 0600. Refuses a\nsymlinked key path, a path inside ZBRAIN_HOME, looser modes, and an existing\nkey (rotation is a separate ceremony).\n\nWhen approved claims exist, each workspace's claims are listed (id, title,\napproval time, digest) and the owner confirms the batch digest suffix in a\nTTY. Confirmed claims are signed with the new key; claims named with\n--exclude stay unsigned and untrusted. The key is committed last, so a\nrefused or interrupted run writes no key. Run `zbrain upgrade` first.\n\n--recover  After private-key loss: generate a new key, print its key id, and\n           write it only when the owner types that id. Previous keys are\n           retired, so existing claims keep verifying.\n"
+            "Usage: zbrain key init [--exclude <id>]... | zbrain key init --recover\n\nCreate the owner approval key at $XDG_CONFIG_HOME/zbrain-keys\n(fallback ~/.config/zbrain-keys): directory 0700, files 0600. Refuses a\nsymlinked key path, a path inside ZBRAIN_HOME, looser modes, and an existing\nkey (no rotation command ships; --recover replaces a lost key).\n\nWhen approved claims exist, each workspace's claims are listed (id, title,\napproval time, digest) and the owner confirms the batch digest suffix in a\nTTY. Confirmed claims are signed with the new key; claims named with\n--exclude stay unsigned and untrusted. The key is committed last, so a\nrefused or interrupted run writes no key. Run `zbrain upgrade` first.\n\nAfter the key is committed, key init seeds the termination head of every\nworkspace that has none, in the same TTY ceremony as `zbrain upgrade` step\n4, so it needs a TTY whenever a workspace exists. If a seed fails, the key\nstays and `zbrain upgrade --workspace <name>` seeds that workspace.\n\n--recover  After private-key loss: generate a new key, print its key id, and\n           write it only when the owner types that id. Previous keys are\n           retired, so existing claims keep verifying. Every termination\n           head of this runtime must first verify, with its set, under the\n           previous key, or nothing is written; each is then re-signed\n           under the new key.\n"
         );
     }
 
@@ -2048,7 +2048,7 @@ impl App {
     fn print_upgrade_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain upgrade [--workspace <name>]\n\nBring a workspace to the current trust format. Steps run in order and each\nis re-detected on the next run, so re-running after an interrupted run is\nsafe and a run with nothing to do writes nothing:\n\n  1. Convert legacy zbrain claim files to OKF concepts.\n  2. With an owner key: upgrade approved claims that carry a valid\n     pre-release v1 owner signature to the workspace-bound v2 signature, in\n     one TTY ceremony (id, title, approval time, digest, then the last 16\n     hex characters of the batch action digest).\n  3. List every approved claim that still has no valid owner signature,\n     with the supersede and revoke commands that retire it. Supersede reads\n     the replacement body from stdin and writes a draft; the old claim is\n     retired when the owner approves that draft.\n\nIt never signs a claim without a valid signature: legacy claims are signed\nonly by `zbrain key init`. Run `zbrain upgrade` before `zbrain key init`.\n"
+            "Usage: zbrain upgrade [--workspace <name>]\n\nBring a workspace to the current trust format. Steps run in order and each\nis re-detected on the next run, so re-running after an interrupted run is\nsafe and a run with nothing to do writes nothing:\n\n  1. Convert legacy zbrain claim files to OKF concepts.\n  2. With an owner key: upgrade approved claims that carry a valid\n     pre-release v1 owner signature to the workspace-bound v2 signature, in\n     one TTY ceremony (id, title, approval time, digest, then the last 16\n     hex characters of the batch action digest).\n  3. List every approved claim that still has no valid owner signature,\n     with the supersede and revoke commands that retire it. Supersede reads\n     the replacement body from stdin and writes a draft; the old claim is\n     retired when the owner approves that draft.\n  4. With an owner key: seed the workspace termination head in a TTY\n     ceremony. It lists each revoked or superseded claim (id, kind, time,\n     by), the entry count and the set digest, then asks for the last 16\n     hex characters of the set digest, even when the set is empty. A head\n     that verifies is skipped; a head that does not verify is refused.\n     Revoke and supersede refuse until the workspace is seeded.\n\nIt never signs a claim without a valid signature: legacy claims are signed\nonly by `zbrain key init`. Run `zbrain upgrade` before `zbrain key init`.\n"
         );
     }
 
@@ -2250,6 +2250,33 @@ mod tests {
             "Use `zbrain <command> --help` for command-specific help.",
         ] {
             assert!(out.contains(want), "help missing {want:?}:\n{out}");
+        }
+    }
+
+    #[test]
+    fn upgrade_and_key_init_help_name_the_termination_head_seed() {
+        let (mut app, fix) = fixture();
+        let upgrade = run_ok(&mut app, &fix, &["upgrade", "--help"]);
+        for want in [
+            "4. With an owner key: seed the workspace termination head",
+            "hex characters of the set digest, even when the set is empty",
+            "that verifies is skipped; a head that does not verify is refused",
+        ] {
+            assert!(
+                upgrade.contains(want),
+                "upgrade help missing {want:?}:\n{upgrade}"
+            );
+        }
+        let key_init = run_ok(&mut app, &fix, &["key", "init", "--help"]);
+        for want in [
+            "key init seeds the termination head of every",
+            "so it needs a TTY whenever a workspace exists",
+            "each is then re-signed\n           under the new key",
+        ] {
+            assert!(
+                key_init.contains(want),
+                "key init help missing {want:?}:\n{key_init}"
+            );
         }
     }
 
