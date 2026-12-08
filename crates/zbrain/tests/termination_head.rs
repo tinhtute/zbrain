@@ -1671,13 +1671,13 @@ fn seed_includes_signed_supersedes() {
 }
 
 #[test]
-fn seed_ignores_supersedes_of_an_unsigned_successor() {
+fn seed_refuses_a_successor_whose_signature_no_longer_verifies() {
     let fx = fixture("seed-unsigned-successor");
     approve_then_supersede(&fx.paths);
     unseed(&fx.paths);
     tamper_resurrect(&fx.paths);
-    // The successor's signature no longer verifies: its `supersedes` is
-    // writer-controlled and must not decide the seed.
+    // The successor still carries a signature that no longer verifies: its
+    // supersedes is writer-controlled, and skipping it would drop OLD.
     let path = claim_path(&fx.paths, NEW_ID);
     let text = std::fs::read_to_string(&path).unwrap();
     let forged = text.replacen("Returns policy", "Returns policy forged", 1);
@@ -1685,8 +1685,12 @@ fn seed_ignores_supersedes_of_an_unsigned_successor() {
     std::fs::write(&path, forged).unwrap();
 
     let mut cli = SeedCli::new(&fx.paths);
-    let report = cli.upgrade_owner().unwrap();
-    assert_eq!(report["seed"]["terminations"], 0, "{report}");
+    let error = cli.upgrade_answering(&[]).unwrap_err();
+    assert!(
+        error.contains(&format!("claim {NEW_ID} names predecessors")),
+        "{error}"
+    );
+    assert!(!head_file(&fx.paths, "research").exists());
 }
 
 #[test]
@@ -1989,20 +1993,42 @@ fn seed_bounds_a_chain_predecessor_at_by_its_signed_successor() {
 }
 
 #[test]
-fn seed_ignores_supersedes_of_a_tampered_terminated_successor() {
+fn seed_refuses_a_tampered_signed_chain_link() {
     let fx = fixture("seed-chain-tampered");
     approve_chain(&fx.paths);
     unseed(&fx.paths);
-    // NEW's approved view no longer matches its digest: its supersedes is
-    // writer-controlled and must not decide the seed.
+    tamper_resurrect(&fx.paths);
+    // NEW's approved view no longer matches its digest: the only signed
+    // record naming OLD is gone, so the seed must refuse, not drop OLD.
     let mut claim = read_claim(&fx.paths, NEW_ID);
     claim.title = "Returns policy forged".into();
     write_tampered(&fx.paths, &claim);
 
     let mut cli = SeedCli::new(&fx.paths);
+    let error = cli.upgrade_answering(&[]).unwrap_err();
+    assert!(
+        error.contains(&format!("claim {NEW_ID} names predecessors")),
+        "{error}"
+    );
+    assert!(!head_file(&fx.paths, "research").exists());
+}
+
+#[test]
+fn seed_ceremony_collapses_whitespace_in_free_text() {
+    let fx = fixture("seed-whitespace");
+    approve_then_revoke(&fx.paths);
+    let mut claim = read_claim(&fx.paths, OLD_ID);
+    claim.transitions.last_mut().unwrap().by =
+        format!("owner{}terminated {NEW_ID} superseded", " ".repeat(300));
+    write_tampered(&fx.paths, &claim);
+    unseed(&fx.paths);
+
+    let mut cli = SeedCli::new(&fx.paths);
     cli.upgrade_owner().unwrap();
-    let entries = set_entries(&fx.paths);
-    let old = entries.iter().find(|entry| entry.id == OLD_ID).unwrap();
-    // OLD's own supersede transition still terminates it at its own at.
-    assert_eq!(old.at, rfc3339(terminated_at()));
+    let shown = cli.err.text();
+    assert!(!shown.contains("  "), "{shown:?}");
+    assert!(
+        shown.contains(&format!("by \"owner terminated {NEW_ID} superseded\"")),
+        "{shown:?}"
+    );
 }

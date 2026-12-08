@@ -120,31 +120,47 @@ pub struct App {
 struct ArcClock(std::sync::Arc<dyn Clock>);
 
 /// Writer-controlled text as a ceremony shows it: control, bidi and other
-/// invisible format characters (and `\`, so an escape cannot be faked) are
-/// escaped so a claim file cannot draw, reorder or erase lines the owner
-/// reviews.
+/// invisible characters (and `\` and `"`, so an escape or a closing quote
+/// cannot be faked) are escaped and whitespace runs collapse to one space, so
+/// a claim file cannot draw, reorder, wrap or erase lines the owner reviews.
 fn shown(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            let invisible = matches!(
-                c,
-                '\\'
-                    | '\u{00ad}'
+    let mut out = String::with_capacity(text.len());
+    let mut after_space = false;
+    for c in text.chars() {
+        let invisible = matches!(
+            c,
+            '\\'
+                | '"'
+                | '\u{00ad}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{3164}'
+                | '\u{ffa0}'
+                | '\u{206a}'..='\u{206f}'
+                | '\u{e0000}'..='\u{e007f}'
                     | '\u{061c}'
                     | '\u{180e}'
                     | '\u{200b}'..='\u{200f}'
                     | '\u{2028}'..='\u{202e}'
                     | '\u{2060}'..='\u{2069}'
                     | '\u{feff}'
-                    | '\u{fff9}'..='\u{fffb}'
-            );
-            if c.is_control() || invisible {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
+                | '\u{fff9}'..='\u{fffb}'
+        );
+        if c.is_control() || invisible {
+            out.extend(c.escape_default());
+            after_space = false;
+        } else if c.is_whitespace() {
+            // A run of spaces could push text onto a line of its own.
+            if !after_space {
+                out.push(' ');
             }
-        })
-        .collect()
+            after_space = true;
+        } else {
+            out.push(c);
+            after_space = false;
+        }
+    }
+    out
 }
 
 /// One workspace's seed ceremony outcome (`upgrade`, `key init`).
@@ -1151,7 +1167,7 @@ impl App {
                 .unwrap_or_default();
             let _ = writeln!(
                 self.stderr,
-                "terminated {} {} at {}{clamped} by {}",
+                "terminated {} {} at {}{clamped} by \"{}\"",
                 shown(&entry.id),
                 shown(&entry.kind),
                 shown(&entry.at),
@@ -1225,7 +1241,7 @@ impl App {
             };
             let _ = writeln!(
                 self.stderr,
-                "{marker} {} {} approved {} {}",
+                "{marker} {} \"{}\" approved {} {}",
                 shown(&candidate.id),
                 shown(&candidate.title),
                 shown(&candidate.verified_at),

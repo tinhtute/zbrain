@@ -134,6 +134,12 @@ fn termination_digest<'a>(claim: &'a Claim, transition_kind: &str) -> &'a str {
 /// Whether `claim`, as it stood when approved, carries a valid digest and
 /// owner signature: a terminated claim is checked without its terminal
 /// transition, which must bind the approved digest (as `ask --as-of` does).
+fn carries_signature(claim: &Claim) -> bool {
+    !claim.verified_alg.is_empty()
+        || !claim.verified_key_id.is_empty()
+        || !claim.verified_sig.is_empty()
+}
+
 fn signed_when_approved(claim: &Claim, workspace: &str, keys: &crate::signing::KeyStore) -> bool {
     let mut approved = claim.clone();
     match claim.status.as_str() {
@@ -544,12 +550,13 @@ impl ClaimStore {
     }
 
     /// The seed entries (R5): every revoked or superseded claim, at its last
-    /// terminal transition, plus every approved claim named in the
-    /// `supersedes` of an approved successor whose digest and owner signature
-    /// verify, at the successor's signed `verified.at`. Any `at` after now
-    /// is clamped to now; each id keeps its earliest entry. An unparseable or
-    /// duplicate claim file refuses the seed, since a terminated claim hidden
-    /// among them would drop out of the set.
+    /// terminal transition, plus every claim named in the `supersedes` of a
+    /// successor (approved or terminated) that verifies as it stood when
+    /// approved, at the successor's signed `verified.at`. Any `at` after now
+    /// is clamped to now; each id keeps its earliest entry. The seed refuses
+    /// when a claim file is unparseable or duplicate, when a signed successor
+    /// names a missing or draft predecessor, or when a successor's signature
+    /// no longer verifies, since each would let a terminated claim drop out.
     fn seed_entries(
         &self,
         workspace: &str,
@@ -641,8 +648,23 @@ impl ClaimStore {
         // Every signed successor counts, terminated ones included (checked
         // as they stood when approved), so a chain A -> B -> C still names A.
         for successor in &scan.claims {
-            if successor.supersedes.is_empty() || !signed_when_approved(successor, workspace, keys)
-            {
+            if successor.supersedes.is_empty() {
+                continue;
+            }
+            if !signed_when_approved(successor, workspace, keys) {
+                // A legacy unsigned row (or a pre-release v1 one) names
+                // nothing; a signature that no longer verifies means the
+                // only signed record of its predecessors was altered.
+                if carries_signature(successor)
+                    && crate::signing::verify_claim_signature_v1(successor, keys).is_err()
+                {
+                    return Err(message(format!(
+                        "workspace {workspace}: claim {} names predecessors in supersedes, but \
+                         its owner signature no longer verifies; restore it from history \
+                         before seeding, since the set could leave a predecessor out",
+                        successor.id
+                    )));
+                }
                 continue;
             }
             // The signed successor bounds the predecessor's termination: its
