@@ -22,9 +22,10 @@ v: revoke-tracer 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 970fc4
 v: trust-input 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 62091b388c68b1360dbb17d9c08cff714405bf72 c4084f4d289e
 v: seed 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 994cf434181d4bfd4179314ae1e3e668451544c7 c4084f4d289e
 v: docs-gate 1 APPROVE_WITH_REQUESTS full independent claude-opus-5-5 62e86b834f08485cef69f33a13b2e8c3db6a75d3 7f4a3f916b84
+close: b12a62591ea0a42eed5f845104e1440b71139102
 ---
 ---
-status: active
+status: completed
 lane: high-risk
 ---
 # Signed termination head for revoke and supersede
