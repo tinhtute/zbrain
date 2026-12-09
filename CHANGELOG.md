@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.7.0 (2026-12-09) — signed termination head
+
+Revoke and supersede are now recorded in an owner-signed termination head, so
+editing a claim file can no longer bring a revoked or superseded claim back.
+Each workspace needs a one-time seed in a TTY before revoke and supersede work.
+
 ### Upgrade (do this first)
 1. Seed each workspace's termination head in a TTY. With an owner key, run
    `zbrain upgrade --workspace <name>` for each workspace. Without one, run
