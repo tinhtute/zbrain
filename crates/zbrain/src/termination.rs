@@ -782,6 +782,7 @@ fn truncate_set(set: &Path, len: usize) -> Result<(), TerminationError> {
     check_mode(set, false)?;
     let file = std::fs::OpenOptions::new()
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(set)
         .map_err(|err| invalid(format!("open {}: {err}", set.display())))?;
     file.set_len(len as u64)
@@ -1050,18 +1051,40 @@ pub fn seed_digest(
     Ok(sha256_hex(&seed_set(entries, workspace)?.0))
 }
 
+/// Write `bytes` to a fresh temporary file beside `set`, then rename it
+/// over `set`. The temporary is created `O_EXCL | O_NOFOLLOW` and its mode
+/// is set on the open descriptor, so a path planted in the (writable)
+/// lifecycle directory is never followed.
 fn write_set_atomic(set: &Path, bytes: &[u8]) -> Result<(), TerminationError> {
     let dir = set.parent().unwrap_or(set);
-    let temporary = dir.join(format!(".{SET_FILE}.tmp"));
-    {
-        let mut file = std::fs::OpenOptions::new()
+    let mut created = None;
+    for attempt in 0..64 {
+        let candidate = dir.join(format!(".{SET_FILE}.{}.{attempt}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(FILE_MODE)
-            .open(&temporary)
-            .map_err(|err| invalid(format!("create {}: {err}", temporary.display())))?;
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(FILE_MODE))
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(invalid(format!("create {}: {err}", candidate.display())));
+            }
+        }
+    }
+    let (temporary, mut file) = created.ok_or_else(|| {
+        invalid(format!(
+            "create a temporary set file in {}: exhausted attempts",
+            dir.display()
+        ))
+    })?;
+    {
+        file.set_permissions(std::fs::Permissions::from_mode(FILE_MODE))
             .map_err(|err| invalid(format!("set mode on {}: {err}", temporary.display())))?;
         file.write_all(bytes)
             .map_err(|err| invalid(format!("write {}: {err}", temporary.display())))?;
@@ -1351,6 +1374,45 @@ mod tests {
         assert_eq!(set_path(root), root.join(SET_RELATIVE_PATH));
         let missing = std::env::temp_dir().join(format!("zbrain-no-set-{}", std::process::id()));
         assert_eq!(read_set_file(&missing).unwrap(), None);
+    }
+
+    /// A planted symlink at a temporary set path must not redirect the
+    /// seed write: the victim stays intact and the set holds the bytes.
+    #[test]
+    fn write_set_atomic_does_not_follow_a_planted_temp_symlink() {
+        let root =
+            std::env::temp_dir().join(format!("zbrain-set-temp-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("lifecycle");
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = root.join("victim");
+        std::fs::write(&victim, b"owner secret\n").unwrap();
+        let victim_mode = std::fs::metadata(&victim).unwrap().permissions().mode();
+        for name in [
+            format!(".{SET_FILE}.tmp"),
+            format!(".{SET_FILE}.{}.0.tmp", std::process::id()),
+        ] {
+            std::os::unix::fs::symlink(&victim, dir.join(name)).unwrap();
+        }
+        let set = dir.join(SET_FILE);
+
+        write_set_atomic(&set, b"line\n").unwrap();
+
+        assert_eq!(std::fs::read(&victim).unwrap(), b"owner secret\n");
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode(),
+            victim_mode
+        );
+        assert!(!std::fs::symlink_metadata(&set)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&set).unwrap(), b"line\n");
+        assert_eq!(
+            std::fs::metadata(&set).unwrap().permissions().mode() & 0o777,
+            FILE_MODE
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A fresh key dir and runtime dir per test; never the shared test key.
