@@ -16,7 +16,7 @@ use crate::paths::Paths;
 pub const SUBJECTS_PATH: &str = "ontology/subjects.yaml";
 pub const REGISTRY_VERSION: i64 = 1;
 pub const SUBJECT_KINDS: [&str; 6] = ["system", "component", "concept", "tool", "team", "project"];
-const MAX_REGISTRY_BYTES: u64 = 1 << 20;
+pub(crate) const MAX_REGISTRY_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Subject {

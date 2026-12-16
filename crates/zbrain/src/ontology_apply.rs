@@ -21,7 +21,7 @@ use crate::ontology_proposal::{
 };
 use crate::paths::Paths;
 use crate::transition::{
-    check_pending_transition, new_pending_transition_id,
+    check_pending_transition_unlocked, new_pending_transition_id,
     recover_pending_transition_for_mutation_unlocked, recover_pending_transition_unlocked,
     transition_sha256, write_pending_transition_unlocked, PendingTransition,
     PendingTransitionTarget, TRANSITION_PREIMAGE_MISSING,
@@ -59,19 +59,21 @@ impl OntologyApplyStore {
         confirmation_digest: &str,
         by: &str,
     ) -> Result<Proposal, ClaimError> {
-        check_pending_transition(&self.paths, workspace).map_err(|err| {
+        let _lock = acquire_workspace_lock(&self.paths, workspace, true)
+            .map_err(|err| message(format!("acquire ontology review lock: {err}")))?;
+        check_pending_transition_unlocked(&self.paths, workspace).map_err(|err| {
             message(format!(
                 "cannot review ontology proposal during pending transition: {err}"
             ))
         })?;
         let proposals = ProposalStore::new(self.paths.clone());
-        let proposal = proposals.read_proposal(workspace, proposal_id)?;
+        let proposal = proposals.read_proposal_unlocked(workspace, proposal_id)?;
         if confirmation_digest != proposal.digest() {
             return Err(message(format!(
                 "owner confirmation digest does not match proposal {proposal_id}; review the current digest again"
             )));
         }
-        proposals.transition_proposal(workspace, proposal_id, PROPOSAL_STATUS_APPROVED, by)
+        proposals.transition_proposal_unlocked(workspace, proposal_id, PROPOSAL_STATUS_APPROVED, by)
     }
 
     pub fn reject_proposal(
@@ -80,12 +82,14 @@ impl OntologyApplyStore {
         proposal_id: &str,
         by: &str,
     ) -> Result<Proposal, ClaimError> {
-        check_pending_transition(&self.paths, workspace).map_err(|err| {
+        let _lock = acquire_workspace_lock(&self.paths, workspace, true)
+            .map_err(|err| message(format!("acquire ontology rejection lock: {err}")))?;
+        check_pending_transition_unlocked(&self.paths, workspace).map_err(|err| {
             message(format!(
                 "cannot reject ontology proposal during pending transition: {err}"
             ))
         })?;
-        ProposalStore::new(self.paths.clone()).transition_proposal(
+        ProposalStore::new(self.paths.clone()).transition_proposal_unlocked(
             workspace,
             proposal_id,
             crate::ontology_proposal::PROPOSAL_STATUS_REJECTED,
@@ -200,8 +204,43 @@ impl OntologyApplyStore {
                     "ontology proposal {proposal_id} has no recoverable revision record"
                 ))
             })?;
-            validate_revision_completeness(&proposal, &revision)?;
             let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
+            let claim_store = ClaimStore::new(self.paths.clone());
+            let mut expected_claim_paths = BTreeMap::new();
+            for change in proposal
+                .preview
+                .changes
+                .iter()
+                .filter(|change| change.operation == "link_claim")
+            {
+                if expected_claim_paths.contains_key(&change.claim_id) {
+                    continue;
+                }
+                let scan = claim_store.scan_workspace(workspace)?;
+                let claim = scan
+                    .claims
+                    .iter()
+                    .find(|claim| claim.id == change.claim_id)
+                    .ok_or_else(|| {
+                        message(format!(
+                            "ontology proposal {} rollback validation could not resolve canonical claim {}",
+                            proposal.id, change.claim_id
+                        ))
+                    })?;
+                let path = claim_store.claim_file_path(workspace, claim)?;
+                let relative = path
+                    .strip_prefix(&root)
+                    .map_err(|_| {
+                        message(format!(
+                            "claim {} resolves outside workspace during rollback validation",
+                            change.claim_id
+                        ))
+                    })?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                expected_claim_paths.insert(change.claim_id.clone(), relative);
+            }
+            validate_revision_completeness(&proposal, &revision, &expected_claim_paths)?;
             let mut targets = Vec::new();
             for target in &revision.targets {
                 let path = root.join(&target.path);
@@ -293,6 +332,7 @@ impl OntologyApplyStore {
 fn validate_revision_completeness(
     proposal: &Proposal,
     revision: &OntologyRevision,
+    expected_claim_paths: &BTreeMap<String, String>,
 ) -> Result<(), ClaimError> {
     let registry_required = proposal
         .preview
@@ -320,14 +360,19 @@ fn validate_revision_completeness(
         required_claims.insert(change.claim_id.clone());
     }
     for claim_id in &required_claims {
-        let suffix = format!("{claim_id}.md");
+        let expected_path = expected_claim_paths.get(claim_id).ok_or_else(|| {
+            message(format!(
+                "ontology proposal {} revision validation could not resolve canonical claim target {claim_id}",
+                proposal.id
+            ))
+        })?;
         if !revision
             .targets
             .iter()
-            .any(|target| target.path.ends_with(&suffix))
+            .any(|target| target.path == *expected_path)
         {
             return Err(message(format!(
-                "ontology proposal {} revision is incomplete: missing claim target {claim_id}",
+                "ontology proposal {} revision is incomplete: missing exact claim target {expected_path}",
                 proposal.id
             )));
         }
@@ -351,6 +396,34 @@ fn validate_revision_completeness(
         if !seen_paths.insert(target.path.clone()) {
             return Err(message(format!(
                 "ontology proposal {} revision contains duplicate target path {:?}",
+                proposal.id, target.path
+            )));
+        }
+        let missing_preimage = target.before_sha256 == TRANSITION_PREIMAGE_MISSING;
+        if missing_preimage && !target.before_bytes_base64.is_empty() {
+            return Err(message(format!(
+                "ontology proposal {} revision target {} carries bytes for a missing preimage",
+                proposal.id, target.path
+            )));
+        }
+        let is_claim_target = expected_claim_paths
+            .values()
+            .any(|path| path == &target.path);
+        if missing_preimage && is_claim_target {
+            return Err(message(format!(
+                "ontology proposal {} revision target {} is an existing signed claim and cannot have a missing preimage",
+                proposal.id, target.path
+            )));
+        }
+        let before_bytes = BASE64.decode(&target.before_bytes_base64).map_err(|err| {
+            message(format!(
+                "ontology proposal {} revision target {} has invalid preimage bytes: {err}",
+                proposal.id, target.path
+            ))
+        })?;
+        if !missing_preimage && transition_sha256(&before_bytes) != target.before_sha256 {
+            return Err(message(format!(
+                "ontology proposal {} revision target {} preimage bytes do not match their recorded digest",
                 proposal.id, target.path
             )));
         }
@@ -405,6 +478,21 @@ fn build_application_plan(
             apply_registry_change(&mut registry, change);
         }
         let registry_after = render_registry(&registry).into_bytes();
+        if registry_after.len() as u64 > crate::ontology::MAX_REGISTRY_BYTES {
+            return Err(message(format!(
+                "ontology proposal {} renders a registry over the {} byte limit; refusing publication",
+                proposal.id,
+                crate::ontology::MAX_REGISTRY_BYTES
+            )));
+        }
+        let roundtrip = Registry::parse(&registry_after);
+        if !roundtrip.problems.is_empty() || roundtrip.subjects != registry.subjects {
+            return Err(message(format!(
+                "ontology proposal {} renders an invalid ontology registry: {}",
+                proposal.id,
+                roundtrip.problems.join("; ")
+            )));
+        }
         if registry != original_registry || !registry_before_exists {
             targets.push(if registry_before_exists {
                 target_for_bytes(registry_relative, &registry_before, &registry_after)

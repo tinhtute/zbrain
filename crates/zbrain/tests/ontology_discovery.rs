@@ -753,3 +753,121 @@ fn oversized_flag_is_exact_at_the_byte_limit_threshold() {
         assert_eq!(batch.oversized, expected_batch, "{name}");
     }
 }
+
+#[test]
+fn replay_rejects_byte_metadata_that_disagrees_with_reserialized_records() {
+    let fixture = fixture("replay-byte-metadata");
+    let first = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000381",
+        "x".repeat(770),
+    );
+    let second = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000382",
+        "y".repeat(770),
+    );
+    let store = discovery(&fixture);
+    let run = store.begin_discovery("research", 1024).unwrap();
+    let first_batch = store
+        .next_batch("research", &run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    assert_eq!(next_ids(&first_batch), vec![first.id.clone()]);
+    let path = fixture
+        .paths
+        .workspaces_dir
+        .join("research/ontology/discovery")
+        .join(format!("{}.json", run.run_id));
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["next_index"] = serde_json::json!(2);
+    value["batches"][0]["claim_ids"] = serde_json::json!([first.id, second.id]);
+    value["batches"][0]["claim_byte_lengths"] = serde_json::json!([1, 1]);
+    value["batches"][0]["claim_oversized"] = serde_json::json!([false, false]);
+    value["batches"][0]["byte_length"] = serde_json::json!(5);
+    value["batches"][0]["oversized"] = serde_json::json!(false);
+    std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let err = store.next_batch("research", &run.run_id).unwrap_err();
+    assert!(err.to_string().contains("reserialized"), "{err}");
+}
+
+#[test]
+fn pending_transition_closes_discovery_and_proposal_staging() {
+    let fixture = fixture("pending-transition-closure");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000383",
+        "pending closure token\n".into(),
+    );
+    let store = discovery(&fixture);
+    let run = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let batch = store
+        .next_batch("research", &run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+
+    let registry_path = fixture
+        .paths
+        .workspaces_dir
+        .join("research/ontology/subjects.yaml");
+    let before = std::fs::read(&registry_path).unwrap();
+    let after = br#"version: 1
+subjects:
+  alpha:
+    kind: system
+    aliases: [Alpha, Beta]
+"#
+    .to_vec();
+    zbrain::transition::write_pending_transition(
+        &fixture.paths,
+        "research",
+        zbrain::transition::PendingTransition {
+            operation_id: "txn_discovery_closure".into(),
+            kind: "ontology-apply".into(),
+            workspace: "research".into(),
+            targets: vec![zbrain::transition::PendingTransitionTarget {
+                path: "ontology/subjects.yaml".into(),
+                preimage_sha256: zbrain::transition::transition_sha256(&before),
+                target_sha256: zbrain::transition::transition_sha256(&after),
+                target_bytes: after,
+            }],
+        },
+    )
+    .unwrap();
+
+    let err = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap_err();
+    assert!(err.to_string().contains("pending transition"), "{err}");
+    let err = store.next_batch("research", &run.run_id).unwrap_err();
+    assert!(err.to_string().contains("pending transition"), "{err}");
+    let err = store
+        .acknowledge_batch("research", &run.run_id, &batch.batch_id, "")
+        .unwrap_err();
+    assert!(err.to_string().contains("pending transition"), "{err}");
+
+    let input = ProposalSubmission {
+        schema: PROPOSAL_SCHEMA_VERSION.into(),
+        submission_key: "manual-pending-closure".into(),
+        base_digest: proposal_base_digest(&fixture.paths, "research").unwrap(),
+        source: ProposalSource {
+            agent: "extractor".into(),
+            claim_ids: vec![claim.id],
+            ..ProposalSource::default()
+        },
+        operations: vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "Beta".into(),
+        }],
+    };
+    let err = ProposalStore::new(fixture.paths.clone())
+        .stage_proposal("research", &input)
+        .unwrap_err();
+    assert!(err.to_string().contains("pending transition"), "{err}");
+}

@@ -976,3 +976,151 @@ subjects:
         .unwrap_err();
     assert!(err.to_string().contains("pending transition"), "{err}");
 }
+
+#[test]
+fn rollback_rejects_missing_preimage_for_existing_signed_claim() {
+    let fixture = fixture("rollback-missing-claim-preimage");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000518",
+        "missing-preimage-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "missing-preimage",
+        &claim.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let claim_path = workspace_file(&fixture, &format!("wiki/{}", claim.path));
+    let applied_bytes = std::fs::read(&claim_path).unwrap();
+    let proposal_path = workspace_file(
+        &fixture,
+        &format!("ontology/proposals/{}.json", proposal.id),
+    );
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&proposal_path).unwrap()).unwrap();
+    stored["revision"]["targets"][0]["before_sha256"] =
+        serde_json::json!(zbrain::transition::TRANSITION_PREIMAGE_MISSING);
+    std::fs::write(&proposal_path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+    let err = apply
+        .rollback_proposal("research", &proposal.id)
+        .unwrap_err();
+    assert!(err.to_string().contains("missing preimage"), "{err}");
+    assert_eq!(std::fs::read(&claim_path).unwrap(), applied_bytes);
+}
+
+#[test]
+fn rollback_matches_the_exact_canonical_claim_path() {
+    let fixture = fixture("rollback-exact-claim-path");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000519",
+        "exact-path-token",
+    );
+    let original_path = workspace_file(&fixture, &format!("wiki/{}", claim.path));
+    let renamed_path = original_path.with_file_name("architecture.md");
+    std::fs::rename(&original_path, &renamed_path).unwrap();
+    let scan = ClaimStore::new(fixture.paths.clone())
+        .scan_workspace("research")
+        .unwrap();
+    let claim = scan
+        .claims
+        .iter()
+        .find(|claim| claim.id == "clm_a0000000000000000000000000000519")
+        .unwrap()
+        .clone();
+    assert!(claim.path.ends_with("architecture.md"));
+    let proposal = stage(
+        &fixture,
+        "exact-path",
+        &claim.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+
+    let proposal_path = workspace_file(
+        &fixture,
+        &format!("ontology/proposals/{}.json", proposal.id),
+    );
+    let original_proposal_bytes = std::fs::read(&proposal_path).unwrap();
+    let copy_path = workspace_file(&fixture, "ontology/copy-target.md");
+    std::fs::copy(&renamed_path, &copy_path).unwrap();
+    let mut stored: serde_json::Value = serde_json::from_slice(&original_proposal_bytes).unwrap();
+    stored["revision"]["targets"][0]["path"] = serde_json::json!("ontology/copy-target.md");
+    std::fs::write(&proposal_path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+    let err = apply
+        .rollback_proposal("research", &proposal.id)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("missing exact claim target"),
+        "{err}"
+    );
+
+    std::fs::write(&proposal_path, original_proposal_bytes).unwrap();
+    apply.rollback_proposal("research", &proposal.id).unwrap();
+    let scan = ClaimStore::new(fixture.paths.clone())
+        .scan_workspace("research")
+        .unwrap();
+    let restored = scan
+        .claims
+        .iter()
+        .find(|candidate| candidate.id == claim.id)
+        .unwrap();
+    assert!(restored.about.is_empty(), "{:?}", restored.about);
+}
+
+#[test]
+fn oversized_rendered_registry_is_rejected_before_publication() {
+    let fixture = fixture("oversized-rendered-registry");
+    let ontology = fixture.paths.workspaces_dir.join("research/ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    let registry_path = ontology.join("subjects.yaml");
+    let large_alias = "x".repeat(1_048_430);
+    std::fs::write(
+        &registry_path,
+        format!(
+            "version: 1\nsubjects:\n  alpha:\n    kind: system\n    aliases:\n      - \"carnelian\"\n      - \"{large_alias}\"\n"
+        ),
+    )
+    .unwrap();
+    let before = std::fs::read(&registry_path).unwrap();
+    assert!(before.len() < (1usize << 20));
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000520",
+        "oversized-registry-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "oversized-registry",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "w".repeat(150),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    let err = apply.apply_proposal("research", &proposal.id).unwrap_err();
+    assert!(err.to_string().contains("byte limit"), "{err}");
+    assert_eq!(std::fs::read(&registry_path).unwrap(), before);
+}

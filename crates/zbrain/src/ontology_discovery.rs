@@ -17,6 +17,7 @@ use crate::coordination::acquire_workspace_lock;
 use crate::ontology::SUBJECT_KINDS;
 use crate::ontology_proposal::{is_proposal_id, proposal_base_digest, ProposalStore};
 use crate::paths::{ensure_directory_mode, Paths, RUNTIME_DIRECTORY_MODE};
+use crate::transition::check_pending_transition_unlocked;
 
 pub const DISCOVERY_SCHEMA_VERSION: &str = "zbrain.ontology-discovery/v1";
 pub const DISCOVERY_STATUS_ACTIVE: &str = "active";
@@ -205,6 +206,14 @@ impl DiscoveryStore {
         }
     }
 
+    fn fail_if_transition_pending(&self, workspace: &str) -> Result<(), ClaimError> {
+        check_pending_transition_unlocked(&self.paths, workspace).map_err(|err| {
+            message(format!(
+                "ontology discovery is closed during pending transition: {err}"
+            ))
+        })
+    }
+
     /// Starts a resumable discovery run over the verified approved claims in
     /// exactly one workspace. The exclusive workspace lock makes the scan and
     /// source digest one consistent snapshot.
@@ -221,6 +230,7 @@ impl DiscoveryStore {
         }
         let _lock =
             acquire_workspace_lock(&self.paths, workspace, true).map_err(discovery_message)?;
+        self.fail_if_transition_pending(workspace)?;
         let scan = ClaimStore::new(self.paths.clone()).scan_workspace_trusted(workspace)?;
         if !scan.invalid.is_empty() {
             return Err(message(format!(
@@ -262,6 +272,7 @@ impl DiscoveryStore {
     pub fn next_batch(&self, workspace: &str, run_id: &str) -> Result<DiscoveryNext, ClaimError> {
         let _lock =
             acquire_workspace_lock(&self.paths, workspace, true).map_err(discovery_message)?;
+        self.fail_if_transition_pending(workspace)?;
         let mut run = self.read_run_unlocked(workspace, run_id)?;
         if run.status == DISCOVERY_STATUS_INVALIDATED {
             return Ok(DiscoveryNext {
@@ -396,6 +407,7 @@ impl DiscoveryStore {
         }
         let _lock =
             acquire_workspace_lock(&self.paths, workspace, true).map_err(discovery_message)?;
+        self.fail_if_transition_pending(workspace)?;
         let mut run = self.read_run_unlocked(workspace, run_id)?;
         if run.status == DISCOVERY_STATUS_INVALIDATED {
             return Err(message(format!(
@@ -535,6 +547,42 @@ impl DiscoveryStore {
                 run.batch_byte_limit,
                 &run.created_at,
             )?);
+        }
+        if records.len() != state.claim_byte_lengths.len()
+            || records.len() != state.claim_oversized.len()
+        {
+            return Err(message(format!(
+                "discovery batch {} byte metadata does not match its materialized records",
+                state.batch_id
+            )));
+        }
+        for (index, record) in records.iter().enumerate() {
+            if record.byte_length != state.claim_byte_lengths[index]
+                || record.oversized != state.claim_oversized[index]
+            {
+                return Err(message(format!(
+                    "discovery batch {} checkpoint byte metadata disagrees with reserialized claim records",
+                    state.batch_id
+                )));
+            }
+        }
+        let actual_byte_length = 2usize
+            + records
+                .iter()
+                .map(|record| record.byte_length)
+                .sum::<usize>()
+            + records.len().saturating_sub(1);
+        if actual_byte_length != state.byte_length {
+            return Err(message(format!(
+                "discovery batch {} checkpoint byte length disagrees with reserialized claim records",
+                state.batch_id
+            )));
+        }
+        if records.len() > 1 && actual_byte_length > run.batch_byte_limit {
+            return Err(message(format!(
+                "discovery batch {} exceeds the byte limit with more than one claim",
+                state.batch_id
+            )));
         }
         Ok(materialize_batch_from_records(
             run, state, records, replayed,

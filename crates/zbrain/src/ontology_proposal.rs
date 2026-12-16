@@ -1038,6 +1038,13 @@ impl ProposalStore {
 
         let _lock =
             acquire_workspace_lock(&self.paths, workspace, true).map_err(proposal_message)?;
+        crate::transition::check_pending_transition_unlocked(&self.paths, workspace).map_err(
+            |err| {
+                message(format!(
+                    "cannot stage ontology proposal during pending transition: {err}"
+                ))
+            },
+        )?;
         let submission_digest = proposal_digest(
             workspace,
             &submission.submission_key,
@@ -1151,6 +1158,16 @@ impl ProposalStore {
     ) -> Result<Proposal, ClaimError> {
         let _lock =
             acquire_workspace_lock(&self.paths, workspace, true).map_err(proposal_message)?;
+        self.transition_proposal_unlocked(workspace, proposal_id, to, by)
+    }
+
+    pub(crate) fn transition_proposal_unlocked(
+        &self,
+        workspace: &str,
+        proposal_id: &str,
+        to: &str,
+        by: &str,
+    ) -> Result<Proposal, ClaimError> {
         let mut proposal = self.read_proposal_unlocked(workspace, proposal_id)?;
         let allowed = is_legal_transition(proposal.status.as_str(), to);
         if !allowed {
