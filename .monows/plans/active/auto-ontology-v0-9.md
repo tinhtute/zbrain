@@ -22,6 +22,8 @@ p: wave4-mcp 1 output,integration	test -f crates/zbrain/tests/ontology_mcp.rs &&
 p: wave5-apply 1 output,integration	test -f crates/zbrain/tests/ontology_apply.rs && cargo test -p zbrain --test ontology_apply
 p: wave6-index 1 output,integration	test -f crates/zbrain/tests/ontology_index_recovery.rs && cargo test -p zbrain --test ontology_index_recovery
 p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_acceptance.rs && cargo test -p zbrain --test ontology_acceptance
+v: wave1-foundation 1 APPROVED gate independent GPT-6.3-Astra 1f6126614e73907cb1218cf575898f5e5ef24397 5970ca1ec583
+v: wave1-foundation 2 APPROVED full independent GPT-6.3-Astra 1f6126614e73907cb1218cf575898f5e5ef24397 5970ca1ec583
 ---
 # Auto Ontology v0.9
 
@@ -110,6 +112,7 @@ p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_ac
 - 2026-12-16T16:07:03Z — wave1-foundation — decision — correction: wave1 implementation commit is 810ddfbcdfeb6be204f6de95cdd3a2d51da8b2a3; previous done entry named an incorrect placeholder SHA, while its test evidence was run on 810ddfb
 - 2026-12-16T16:15:17Z — wave1-foundation — decision — independent verifier at 0959b88 found 5 reproducible defects; fixed in 2c4b997 with regression coverage: blocked query cannot pass competency, strict query-compatible as_of validation, unknown fields invalidate entries, atomic init publication, non-regular ontology paths fail closed; focused ontology_cli 8/8 pass and clippy -D warnings pass
 - 2026-12-16T16:15:17Z — plan — decision — process deviation: zhrn release installer failed attestation verification, so this session uses locally built zhrn dev binary 0.0.0-dev only for plan bookkeeping; it is not a zbrain runtime dependency
+- 2026-12-16T16:34:17Z — wave2-proposals — start — start wave2 proposal engine: versioned format, deterministic diff, validation, durable storage
 
 ## Current State and Next Action
 - lifecycle_status: in-progress
