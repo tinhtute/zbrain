@@ -106,9 +106,11 @@ p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_ac
 ## Log
 - 2026-12-16T15:58:12Z — wave1-foundation — start — start wave1 foundation: ontology compatibility, profile, competency questions, CLI inspection
 - 2026-12-16T15:58:12Z — plan — decision — baseline: 9a7cf62c94e1423f04ddedc7675a9aad1b5df4e9 test -f crates/zbrain/tests/ontology_cli.rs && cargo test -p zbrain --test ontology_cli rc=1
+- 2026-12-16T16:06:58Z — wave1-foundation — done — wave1 foundation implemented at 6f409d0 placeholder; ontology_cli integration proof 5/5 pass; unit ontology 8/8 pass; clippy -D warnings pass; changed cli/ontology/eval/query/docs/tests
+- 2026-12-16T16:07:03Z — wave1-foundation — decision — correction: wave1 implementation commit is 810ddfbcdfeb6be204f6de95cdd3a2d51da8b2a3; previous done entry named an incorrect placeholder SHA, while its test evidence was run on 810ddfb
 
 ## Current State and Next Action
-- lifecycle_status: planned
-- blockers: none
-- open_items: create zhrn plan block and baseline; implement wave1-foundation.
-- exact_next_action: work full phase wave1-foundation
+- lifecycle_status: in-progress
+- blockers: independent Wave 1 review and phase gate remain open
+- open_items: integrate any Wave 1 verifier findings; implement wave2-proposals.
+- exact_next_action: work full phase wave2-proposals
