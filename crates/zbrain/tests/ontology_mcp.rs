@@ -343,3 +343,97 @@ fn empty_discovery_submission_acknowledges_no_suggestion_batch() {
     );
     assert_eq!(finished["status"], "finished");
 }
+
+#[test]
+fn malformed_empty_discovery_submissions_are_rejected_before_acknowledgement() {
+    let fixture = fixture("malformed-empty-submission");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000404",
+        "malformed empty token\n",
+    );
+    let registry = registry(&fixture);
+    let run = call_json(
+        &registry,
+        "ontology_begin",
+        serde_json::json!({"workspace":"research"}),
+    );
+    let next = call_json(
+        &registry,
+        "ontology_next",
+        serde_json::json!({"workspace":"research","run_id":run["run_id"]}),
+    );
+    let batch = &next["batch"];
+    let valid = serde_json::json!({
+        "schema": "zbrain.ontology-proposal/v1",
+        "submission_key": discovery_submission_key(
+            run["run_id"].as_str().unwrap(),
+            batch["batch_id"].as_str().unwrap()
+        ),
+        "base_digest": proposal_base_digest(&fixture.paths, "research").unwrap(),
+        "source": {
+            "campaign_id": run["run_id"],
+            "batch_id": batch["batch_id"],
+            "agent": "mcp-test",
+            "claim_ids": [claim.id],
+        },
+        "operations": []
+    });
+
+    for (name, mutate) in [
+        (
+            "missing operations",
+            Box::new(|proposal: &mut serde_json::Value| {
+                proposal.as_object_mut().unwrap().remove("operations");
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+        ),
+        (
+            "wrong schema",
+            Box::new(|proposal: &mut serde_json::Value| {
+                proposal["schema"] = serde_json::json!("wrong");
+            }),
+        ),
+        (
+            "empty source claims",
+            Box::new(|proposal: &mut serde_json::Value| {
+                proposal["source"]["claim_ids"] = serde_json::json!([]);
+            }),
+        ),
+        (
+            "invalid source claim id",
+            Box::new(|proposal: &mut serde_json::Value| {
+                proposal["source"]["claim_ids"] = serde_json::json!(["not-a-claim"]);
+            }),
+        ),
+        (
+            "source claim outside batch",
+            Box::new(|proposal: &mut serde_json::Value| {
+                proposal["source"]["claim_ids"] =
+                    serde_json::json!(["clm_a0000000000000000000000000000999"]);
+            }),
+        ),
+    ] {
+        let mut proposal = valid.clone();
+        mutate(&mut proposal);
+        let error = call_error(
+            &registry,
+            "ontology_submit",
+            serde_json::json!({"workspace":"research","proposal":proposal}),
+        );
+        assert!(!error.is_empty(), "{name}");
+        let replay = call_json(
+            &registry,
+            "ontology_next",
+            serde_json::json!({"workspace":"research","run_id":run["run_id"]}),
+        );
+        assert_eq!(replay["batch"]["batch_id"], batch["batch_id"], "{name}");
+    }
+
+    let acknowledged = call_json(
+        &registry,
+        "ontology_submit",
+        serde_json::json!({"workspace":"research","proposal":valid}),
+    );
+    assert_eq!(acknowledged["status"], "acknowledged");
+}

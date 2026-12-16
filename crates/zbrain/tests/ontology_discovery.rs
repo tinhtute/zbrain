@@ -605,3 +605,151 @@ fn claims_after_the_historical_scope_are_not_exported() {
     let err = store.next_batch("research", &run.run_id).unwrap_err();
     assert!(err.to_string().contains("historical scope"), "{err}");
 }
+
+#[test]
+fn checkpoint_metadata_tampering_and_finished_pending_batches_fail_closed() {
+    let fixture = fixture("checkpoint-metadata-tamper");
+    approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000371",
+        "checkpoint metadata token\n".into(),
+    );
+    let store = discovery(&fixture);
+    let run = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let first = store.next_batch("research", &run.run_id).unwrap();
+    let batch = first.batch.unwrap();
+    let path = fixture
+        .paths
+        .workspaces_dir
+        .join("research/ontology/discovery")
+        .join(format!("{}.json", run.run_id));
+
+    let original: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut wrong_length = original.clone();
+    wrong_length["batches"][0]["byte_length"] =
+        serde_json::json!(batch.byte_length.saturating_sub(1));
+    std::fs::write(&path, serde_json::to_vec_pretty(&wrong_length).unwrap()).unwrap();
+    let err = store.next_batch("research", &run.run_id).unwrap_err();
+    assert!(err.to_string().contains("byte_length"), "{err}");
+
+    let mut wrong_claim_length = original.clone();
+    wrong_claim_length["batches"][0]["claim_byte_lengths"] = serde_json::json!([0]);
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&wrong_claim_length).unwrap(),
+    )
+    .unwrap();
+    let err = store.next_batch("research", &run.run_id).unwrap_err();
+    assert!(err.to_string().contains("byte_length"), "{err}");
+
+    let mut wrong_oversized = original.clone();
+    wrong_oversized["batches"][0]["oversized"] = serde_json::json!(true);
+    std::fs::write(&path, serde_json::to_vec_pretty(&wrong_oversized).unwrap()).unwrap();
+    let err = store.next_batch("research", &run.run_id).unwrap_err();
+    assert!(err.to_string().contains("oversized"), "{err}");
+
+    let mut finished_pending = original.clone();
+    finished_pending["status"] = serde_json::json!("finished");
+    std::fs::write(&path, serde_json::to_vec_pretty(&finished_pending).unwrap()).unwrap();
+    let err = store.next_batch("research", &run.run_id).unwrap_err();
+    assert!(err.to_string().contains("finished"), "{err}");
+}
+
+#[test]
+fn source_mutation_closes_pending_blank_acknowledgement_as_stale() {
+    let fixture = fixture("stale-blank-acknowledgement");
+    approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000372",
+        "stale acknowledgement token\n".into(),
+    );
+    let store = discovery(&fixture);
+    let run = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let batch = store
+        .next_batch("research", &run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000373",
+        "post snapshot mutation\n".into(),
+    );
+    let err = store
+        .acknowledge_batch("research", &run.run_id, &batch.batch_id, "")
+        .unwrap_err();
+    assert!(err.to_string().contains("stale"), "{err}");
+    let invalidated = store.next_batch("research", &run.run_id).unwrap();
+    assert_eq!(invalidated.status, DISCOVERY_NEXT_INVALIDATED);
+}
+
+#[test]
+fn oversized_flag_is_exact_at_the_byte_limit_threshold() {
+    let calibration = fixture("oversized-calibration");
+    approved_claim(
+        &calibration,
+        "clm_a0000000000000000000000000000374",
+        "x".into(),
+    );
+    let calibration_store = discovery(&calibration);
+    let calibration_run = calibration_store.begin_discovery("research", 1024).unwrap();
+    let calibration_batch = calibration_store
+        .next_batch("research", &calibration_run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    let fixed_overhead =
+        calibration_batch.claims[0].byte_length - calibration_batch.claims[0].body.len();
+    let rough_body_len = 1024usize.saturating_sub(2 + fixed_overhead);
+
+    // Canonical Markdown framing can differ by a boundary newline. Measure one
+    // probe record, then use the linear byte-length adjustment for the exact
+    // threshold instead of hard-coding that framing detail.
+    let probe = fixture("oversized-probe");
+    approved_claim(
+        &probe,
+        "clm_a0000000000000000000000000000374",
+        "x".repeat(rough_body_len),
+    );
+    let probe_store = discovery(&probe);
+    let probe_run = probe_store.begin_discovery("research", 1024).unwrap();
+    let probe_batch = probe_store
+        .next_batch("research", &probe_run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    let exact_body_len = rough_body_len + 1024usize - probe_batch.byte_length;
+
+    for (name, extra, expected_record, expected_batch) in [
+        ("oversized-exact", 0usize, false, false),
+        // JSON array delimiters make the batch oversized one byte before the
+        // record payload itself exceeds the same byte budget.
+        ("oversized-plus-one", 1usize, false, true),
+        ("oversized-record", 3usize, true, true),
+    ] {
+        let fixture = fixture(name);
+        approved_claim(
+            &fixture,
+            "clm_a0000000000000000000000000000374",
+            "x".repeat(exact_body_len + extra),
+        );
+        let store = discovery(&fixture);
+        let run = store.begin_discovery("research", 1024).unwrap();
+        let batch = store
+            .next_batch("research", &run.run_id)
+            .unwrap()
+            .batch
+            .unwrap();
+        assert_eq!(batch.byte_length, 2 + batch.claims[0].byte_length, "{name}");
+        if extra <= 1 {
+            assert_eq!(batch.byte_length, 1024 + extra, "{name}");
+        }
+        assert_eq!(batch.claims[0].oversized, expected_record, "{name}");
+        assert_eq!(batch.oversized, expected_batch, "{name}");
+    }
+}

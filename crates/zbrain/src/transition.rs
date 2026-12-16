@@ -331,13 +331,13 @@ pub fn recover_pending_transition_unlocked(
                         )));
                     }
                     true
+                } else if current == target.target_sha256 {
+                    false
                 } else if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING {
                     return Err(message(format!(
                         "pending transition target {:?} exists but its preimage was missing",
                         target.path
                     )));
-                } else if current == target.target_sha256 {
-                    false
                 } else if current == target.preimage_sha256 {
                     true
                 } else {

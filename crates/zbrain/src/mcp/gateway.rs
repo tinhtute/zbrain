@@ -979,9 +979,16 @@ impl ZbrainRegistry {
                 Ok(workspace) => workspace,
                 Err(message) => return Ok(is_error_result(&message)),
             };
-            let proposal: ProposalSubmission = match serde_json::from_value(
-                arguments.get("proposal").cloned().unwrap_or(Value::Null),
-            ) {
+            let proposal_value = arguments.get("proposal").cloned().unwrap_or(Value::Null);
+            if !proposal_value
+                .get("operations")
+                .is_some_and(Value::is_array)
+            {
+                return Ok(is_error_result(
+                    "proposal operations must be present as an array, even when empty",
+                ));
+            }
+            let proposal: ProposalSubmission = match serde_json::from_value(proposal_value) {
                 Ok(proposal) => proposal,
                 Err(error) => {
                     return Ok(is_error_result(&format!(
@@ -990,6 +997,22 @@ impl ZbrainRegistry {
                 }
             };
             if proposal.operations.is_empty() {
+                if proposal.schema != crate::ontology_proposal::PROPOSAL_SCHEMA_VERSION {
+                    return Ok(is_error_result(
+                        "empty discovery submission schema must be zbrain.ontology-proposal/v1",
+                    ));
+                }
+                if proposal.source.claim_ids.is_empty()
+                    || proposal
+                        .source
+                        .claim_ids
+                        .iter()
+                        .any(|claim_id| !crate::claims::is_claim_id(claim_id))
+                {
+                    return Ok(is_error_result(
+                        "empty discovery submission must echo valid source claim_ids",
+                    ));
+                }
                 if proposal.source.campaign_id.is_empty() || proposal.source.batch_id.is_empty() {
                     return Ok(is_error_result(
                         "an empty ontology submission requires discovery source campaign_id and batch_id",
@@ -1015,6 +1038,31 @@ impl ZbrainRegistry {
                 if current_base != proposal.base_digest {
                     return Ok(is_error_result(
                         "empty discovery submission base digest is stale",
+                    ));
+                }
+                let run = match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
+                    .read_run_unlocked(&workspace, &proposal.source.campaign_id)
+                {
+                    Ok(run) => run,
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                };
+                let Some(batch) = run
+                    .batches
+                    .iter()
+                    .find(|batch| batch.batch_id == proposal.source.batch_id)
+                else {
+                    return Ok(is_error_result(
+                        "empty discovery submission references an unknown batch",
+                    ));
+                };
+                if proposal
+                    .source
+                    .claim_ids
+                    .iter()
+                    .any(|claim_id| !batch.claim_ids.contains(claim_id))
+                {
+                    return Ok(is_error_result(
+                        "empty discovery submission source claims are outside the referenced batch",
                     ));
                 }
                 match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())

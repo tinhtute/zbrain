@@ -37,6 +37,8 @@ pub struct DiscoveryBatchState {
     pub batch_index: usize,
     pub status: String,
     pub claim_ids: Vec<String>,
+    pub claim_byte_lengths: Vec<usize>,
+    pub claim_oversized: Vec<bool>,
     pub byte_length: usize,
     pub oversized: bool,
     pub created_at: String,
@@ -353,6 +355,14 @@ impl DiscoveryStore {
             batch_index,
             status: DISCOVERY_BATCH_PENDING.into(),
             claim_ids: selected_ids,
+            claim_byte_lengths: selected_records
+                .iter()
+                .map(|record| record.byte_length)
+                .collect(),
+            claim_oversized: selected_records
+                .iter()
+                .map(|record| record.oversized)
+                .collect(),
             byte_length,
             oversized,
             created_at: rfc3339(self.now()),
@@ -390,6 +400,12 @@ impl DiscoveryStore {
         if run.status == DISCOVERY_STATUS_INVALIDATED {
             return Err(message(format!(
                 "ontology discovery run {run_id} is invalidated; acknowledgements are closed"
+            )));
+        }
+        let current_source_digest = proposal_base_digest(&self.paths, workspace)?;
+        if current_source_digest != run.source_digest {
+            return Err(message(format!(
+                "ontology discovery run {run_id} source digest is stale; acknowledgements are closed"
             )));
         }
         let Some(batch_snapshot) = run
@@ -679,17 +695,27 @@ fn discovery_claim_record(
     record.byte_length = serde_json::to_vec(&record)
         .map_err(|err| message(format!("marshal discovery claim {}: {err}", claim.id)))?
         .len();
+    // Per-record oversized is a payload-fit flag: the serialized record itself
+    // exceeds the caller's byte budget. Batch oversized additionally accounts
+    // for JSON array delimiters and separators.
     record.oversized = record.byte_length > byte_limit;
-    for _ in 0..4 {
+    for _ in 0..8 {
         let measured = serde_json::to_vec(&record)
             .map_err(|err| message(format!("marshal discovery claim {}: {err}", claim.id)))?
             .len();
-        if measured == record.byte_length {
-            break;
+        if measured != record.byte_length {
+            record.byte_length = measured;
+            continue;
         }
-        record.byte_length = measured;
+        // Re-evaluate after the self-describing byte_length digits stabilize.
+        // Once a record crosses the budget it remains conservatively marked;
+        // flipping the boolean itself changes the final encoded length by one.
+        if !record.oversized && record.byte_length > byte_limit {
+            record.oversized = true;
+            continue;
+        }
+        break;
     }
-    record.oversized = record.byte_length > byte_limit;
     Ok(record)
 }
 
@@ -805,6 +831,16 @@ fn validate_run_file(
     if run.next_index > run.claim_ids.len() {
         return Err(message("next_index is beyond the snapshotted claim list"));
     }
+    if run.status == DISCOVERY_STATUS_FINISHED
+        && run
+            .batches
+            .iter()
+            .any(|batch| batch.status == DISCOVERY_BATCH_PENDING)
+    {
+        return Err(message(
+            "finished discovery run must not contain a pending batch",
+        ));
+    }
     let mut seen_claims = std::collections::BTreeSet::new();
     for claim_id in &run.claim_ids {
         if !is_claim_id(claim_id) {
@@ -840,6 +876,37 @@ fn validate_run_file(
             return Err(message(
                 "a pending discovery batch must be the final checkpointed batch",
             ));
+        }
+        if batch.byte_length < 2 {
+            return Err(message(format!(
+                "batch {} byte_length is impossible for a serialized claim array",
+                batch.batch_id
+            )));
+        }
+        if batch.claim_byte_lengths.len() != batch.claim_ids.len()
+            || batch.claim_oversized.len() != batch.claim_ids.len()
+        {
+            return Err(message(format!(
+                "batch {} claim byte metadata does not match its claim IDs",
+                batch.batch_id
+            )));
+        }
+        let expected_byte_length = 2usize
+            + batch.claim_byte_lengths.iter().sum::<usize>()
+            + batch.claim_byte_lengths.len().saturating_sub(1);
+        if batch.byte_length != expected_byte_length {
+            return Err(message(format!(
+                "batch {} byte_length does not match its checkpointed claim records",
+                batch.batch_id
+            )));
+        }
+        let expected_oversized = batch.claim_oversized.iter().any(|oversized| *oversized)
+            || batch.byte_length > run.batch_byte_limit;
+        if batch.oversized != expected_oversized {
+            return Err(message(format!(
+                "batch {} oversized flag does not match its checkpointed claim records",
+                batch.batch_id
+            )));
         }
         parse_rfc3339(&batch.created_at)
             .map_err(|err| message(format!("batch created_at must be RFC3339: {err}")))?;

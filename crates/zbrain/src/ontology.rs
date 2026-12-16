@@ -88,7 +88,7 @@ pub fn render_registry(registry: &Registry) -> String {
     out.push_str("subjects:\n");
     for subject in registry.subjects.values() {
         out.push_str("  ");
-        out.push_str(&subject.slug);
+        out.push_str(&yaml_double_quoted(&subject.slug));
         out.push_str(":\n");
         out.push_str("    kind: ");
         out.push_str(&subject.kind);

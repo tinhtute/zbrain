@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 
-use crate::boundary::validate_workspace;
+use crate::boundary::{safe_relative_path, validate_workspace};
 use crate::claims::{
     message, render_claim_markdown, Claim, ClaimError, ClaimStore, CLAIM_STATUS_APPROVED,
 };
@@ -16,15 +16,15 @@ use crate::index::IndexStore;
 use crate::ontology::{render_registry, Registry, Subject};
 use crate::ontology_proposal::{
     encode_proposal_json, preview_proposal_operations_for_apply, proposal_base_digest,
-    OntologyRevision, OntologyRevisionTarget, Proposal, ProposalOperation, ProposalStore,
-    ProposalTransition, PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_APPROVED,
-    PROPOSAL_STATUS_ROLLED_BACK,
+    OntologyRevision, OntologyRevisionTarget, Proposal, ProposalStore, ProposalTransition,
+    PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_APPROVED, PROPOSAL_STATUS_ROLLED_BACK,
 };
 use crate::paths::Paths;
 use crate::transition::{
-    new_pending_transition_id, recover_pending_transition_for_mutation_unlocked,
-    recover_pending_transition_unlocked, transition_sha256, write_pending_transition_unlocked,
-    PendingTransition, PendingTransitionTarget, TRANSITION_PREIMAGE_MISSING,
+    check_pending_transition, new_pending_transition_id,
+    recover_pending_transition_for_mutation_unlocked, recover_pending_transition_unlocked,
+    transition_sha256, write_pending_transition_unlocked, PendingTransition,
+    PendingTransitionTarget, TRANSITION_PREIMAGE_MISSING,
 };
 
 const BASE64: base64::engine::general_purpose::GeneralPurpose =
@@ -59,6 +59,11 @@ impl OntologyApplyStore {
         confirmation_digest: &str,
         by: &str,
     ) -> Result<Proposal, ClaimError> {
+        check_pending_transition(&self.paths, workspace).map_err(|err| {
+            message(format!(
+                "cannot review ontology proposal during pending transition: {err}"
+            ))
+        })?;
         let proposals = ProposalStore::new(self.paths.clone());
         let proposal = proposals.read_proposal(workspace, proposal_id)?;
         if confirmation_digest != proposal.digest() {
@@ -75,6 +80,11 @@ impl OntologyApplyStore {
         proposal_id: &str,
         by: &str,
     ) -> Result<Proposal, ClaimError> {
+        check_pending_transition(&self.paths, workspace).map_err(|err| {
+            message(format!(
+                "cannot reject ontology proposal during pending transition: {err}"
+            ))
+        })?;
         ProposalStore::new(self.paths.clone()).transition_proposal(
             workspace,
             proposal_id,
@@ -190,11 +200,7 @@ impl OntologyApplyStore {
                     "ontology proposal {proposal_id} has no recoverable revision record"
                 ))
             })?;
-            if revision.targets.is_empty() {
-                return Err(message(format!(
-                    "ontology proposal {proposal_id} revision has no rollback targets"
-                )));
-            }
+            validate_revision_completeness(&proposal, &revision)?;
             let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
             let mut targets = Vec::new();
             for target in &revision.targets {
@@ -284,6 +290,74 @@ impl OntologyApplyStore {
     }
 }
 
+fn validate_revision_completeness(
+    proposal: &Proposal,
+    revision: &OntologyRevision,
+) -> Result<(), ClaimError> {
+    let registry_required = proposal
+        .preview
+        .changes
+        .iter()
+        .any(|change| change.operation != "link_claim");
+    if registry_required
+        && !revision
+            .targets
+            .iter()
+            .any(|target| target.path == crate::ontology::SUBJECTS_PATH)
+    {
+        return Err(message(format!(
+            "ontology proposal {} revision is incomplete: missing registry target",
+            proposal.id
+        )));
+    }
+    let mut required_claims = std::collections::BTreeSet::new();
+    for change in proposal
+        .preview
+        .changes
+        .iter()
+        .filter(|change| change.operation == "link_claim")
+    {
+        required_claims.insert(change.claim_id.clone());
+    }
+    for claim_id in &required_claims {
+        let suffix = format!("{claim_id}.md");
+        if !revision
+            .targets
+            .iter()
+            .any(|target| target.path.ends_with(&suffix))
+        {
+            return Err(message(format!(
+                "ontology proposal {} revision is incomplete: missing claim target {claim_id}",
+                proposal.id
+            )));
+        }
+    }
+    let expected_target_count = usize::from(registry_required) + required_claims.len();
+    if revision.targets.len() != expected_target_count {
+        return Err(message(format!(
+            "ontology proposal {} revision is incomplete: expected {expected_target_count} canonical targets, found {}",
+            proposal.id,
+            revision.targets.len()
+        )));
+    }
+    let mut seen_paths = std::collections::BTreeSet::new();
+    for target in &revision.targets {
+        if safe_relative_path(&target.path).is_err() || target.path.starts_with('/') {
+            return Err(message(format!(
+                "ontology proposal {} revision contains unsafe target path {:?}",
+                proposal.id, target.path
+            )));
+        }
+        if !seen_paths.insert(target.path.clone()) {
+            return Err(message(format!(
+                "ontology proposal {} revision contains duplicate target path {:?}",
+                proposal.id, target.path
+            )));
+        }
+    }
+    Ok(())
+}
+
 struct ApplicationPlan {
     targets: Vec<PendingTransitionTarget>,
     revision: OntologyRevision,
@@ -307,15 +381,28 @@ fn build_application_plan(
     let mut registry = Registry::load(paths, workspace)?;
     let original_registry = registry.clone();
     let registry_needed = proposal
-        .operations
+        .preview
+        .changes
         .iter()
-        .any(|operation| !matches!(operation, ProposalOperation::LinkClaim { .. }));
+        .any(|change| change.operation != "link_claim");
 
     let mut targets = Vec::new();
     let mut revision_targets = Vec::new();
     if registry_needed {
-        for operation in &proposal.operations {
-            apply_registry_operation(&mut registry, operation);
+        let mut registry_changes = proposal
+            .preview
+            .changes
+            .iter()
+            .filter(|change| change.operation != "link_claim")
+            .collect::<Vec<_>>();
+        registry_changes.sort_by_key(|change| match change.operation.as_str() {
+            "add_subject" => 0,
+            "add_alias" => 1,
+            "add_relation" => 2,
+            _ => 3,
+        });
+        for change in registry_changes {
+            apply_registry_change(&mut registry, change);
         }
         let registry_after = render_registry(&registry).into_bytes();
         if registry != original_registry || !registry_before_exists {
@@ -351,10 +438,14 @@ fn build_application_plan(
         }
     }
     let mut edited_claims = BTreeMap::<String, (Claim, Vec<u8>, Vec<u8>)>::new();
-    for operation in &proposal.operations {
-        let ProposalOperation::LinkClaim { claim_id, subject } = operation else {
-            continue;
-        };
+    for change in proposal
+        .preview
+        .changes
+        .iter()
+        .filter(|change| change.operation == "link_claim")
+    {
+        let claim_id = &change.claim_id;
+        let subject = &change.subject;
         let original = claims.get(claim_id).ok_or_else(|| {
             message(format!(
                 "link operation claim {claim_id} is not approved and readable"
@@ -397,12 +488,6 @@ fn build_application_plan(
         });
     }
 
-    if targets.is_empty() {
-        return Err(message(format!(
-            "ontology proposal {} contains no canonical changes to apply",
-            proposal.id
-        )));
-    }
     targets.sort_by(|left, right| left.path.cmp(&right.path));
     revision_targets.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(ApplicationPlan {
@@ -414,59 +499,48 @@ fn build_application_plan(
     })
 }
 
-fn apply_registry_operation(registry: &mut Registry, operation: &ProposalOperation) {
-    match operation {
-        ProposalOperation::AddSubject {
-            slug,
-            kind,
-            aliases,
-        } => {
-            let subject = registry
+fn apply_registry_change(
+    registry: &mut Registry,
+    change: &crate::ontology_proposal::ProposalChange,
+) {
+    match change.operation.as_str() {
+        "add_subject" => {
+            registry
                 .subjects
-                .entry(slug.clone())
+                .entry(change.subject.clone())
                 .or_insert_with(|| Subject {
-                    slug: slug.clone(),
-                    kind: kind.clone(),
+                    slug: change.subject.clone(),
+                    kind: change.value.clone(),
                     aliases: Vec::new(),
                     part_of: Vec::new(),
                     depends_on: Vec::new(),
-                });
-            subject.kind = kind.clone();
-            for alias in aliases {
-                if !subject.aliases.iter().any(|existing| existing == alias) {
-                    subject.aliases.push(alias.clone());
-                }
-            }
-            subject.aliases.sort();
+                })
+                .kind = change.value.clone();
         }
-        ProposalOperation::AddAlias { subject, alias } => {
-            if let Some(existing) = registry.subjects.get_mut(subject) {
-                if !existing.aliases.iter().any(|existing| existing == alias) {
-                    existing.aliases.push(alias.clone());
-                    existing.aliases.sort();
+        "add_alias" => {
+            if let Some(subject) = registry.subjects.get_mut(&change.subject) {
+                if !subject.aliases.iter().any(|alias| alias == &change.value) {
+                    subject.aliases.push(change.value.clone());
+                    subject.aliases.sort();
                 }
             }
         }
-        ProposalOperation::AddRelation {
-            subject,
-            relation,
-            target,
-        } => {
-            if let Some(existing) = registry.subjects.get_mut(subject) {
-                let values = match relation.as_str() {
-                    "part_of" => Some(&mut existing.part_of),
-                    "depends_on" => Some(&mut existing.depends_on),
+        "add_relation" => {
+            if let Some(subject) = registry.subjects.get_mut(&change.subject) {
+                let values = match change.field.as_str() {
+                    "part_of" => Some(&mut subject.part_of),
+                    "depends_on" => Some(&mut subject.depends_on),
                     _ => None,
                 };
                 if let Some(values) = values {
-                    if !values.iter().any(|existing| existing == target) {
-                        values.push(target.clone());
+                    if !values.iter().any(|target| target == &change.value) {
+                        values.push(change.value.clone());
                         values.sort();
                     }
                 }
             }
         }
-        ProposalOperation::LinkClaim { .. } => {}
+        _ => {}
     }
 }
 

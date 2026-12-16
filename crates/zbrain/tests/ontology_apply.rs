@@ -167,7 +167,7 @@ fn digest_bound_review_apply_preserves_signatures_and_alias_query_then_rollback_
     assert!(applied.revision.is_some());
     let registry_text =
         std::fs::read_to_string(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
-    assert!(registry_text.contains("Scarlet"), "{registry_text}");
+    assert!(registry_text.contains("scarlet"), "{registry_text}");
     let after_claim = std::fs::read(&claim_path).unwrap();
     assert_ne!(after_claim, before_claim);
 
@@ -686,6 +686,293 @@ fn two_approved_proposals_on_same_base_cannot_both_apply_divergent_edits() {
     assert!(err.to_string().contains("stale"), "{err}");
     let registry =
         std::fs::read_to_string(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
-    assert!(registry.contains("FirstWriter"));
-    assert!(!registry.contains("SecondWriter"));
+    assert!(registry.contains("firstwriter"));
+    assert!(!registry.contains("secondwriter"));
+}
+
+#[test]
+fn apply_uses_reviewed_canonical_changes_independent_of_operation_order() {
+    let fixture = fixture("canonical-operation-order");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000512",
+        "operation-order-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "operation-order",
+        &claim.id,
+        vec![
+            ProposalOperation::AddAlias {
+                subject: "gamma".into(),
+                alias: "Carnelian".into(),
+            },
+            ProposalOperation::AddSubject {
+                slug: "gamma".into(),
+                kind: "system".into(),
+                aliases: Vec::new(),
+            },
+        ],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(registry.problems.is_empty(), "{:?}", registry.problems);
+    assert_eq!(
+        registry.subjects["gamma"].aliases,
+        vec!["carnelian".to_string()]
+    );
+}
+
+#[test]
+fn apply_resolves_aliases_to_slugs_and_noop_links_stay_byte_identical() {
+    let fixture = fixture("canonical-alias-resolution");
+    let ontology = fixture.paths.workspaces_dir.join("research/ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    std::fs::write(
+        ontology.join("subjects.yaml"),
+        "version: 1\nsubjects:\n  alpha:\n    kind: system\n    aliases: [red]\n  beta:\n    kind: component\n    aliases: [blue]\n",
+    )
+    .unwrap();
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000513",
+        "alias-resolution-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "canonical-relation",
+        &claim.id,
+        vec![ProposalOperation::AddRelation {
+            subject: "alpha".into(),
+            relation: "depends_on".into(),
+            target: "blue".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(registry.problems.is_empty(), "{:?}", registry.problems);
+    assert_eq!(
+        registry.subjects["alpha"].depends_on,
+        vec!["beta".to_string()]
+    );
+
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let draft2 = store
+        .write_draft(
+            "research",
+            Claim {
+                claim_type: OKF_CLAIM_TYPE.into(),
+                id: "clm_a0000000000000000000000000000514".into(),
+                tier: "projects".into(),
+                status: CLAIM_STATUS_DRAFT.into(),
+                title: "Apply source clm_a0000000000000000000000000000514".into(),
+                basis: CLAIM_BASIS_OWNER.into(),
+                created_at: "2026-09-03T09:00:00Z".into(),
+                created_by: "owner".into(),
+                body: "noop-link-token\n".into(),
+                about: vec!["alpha".into()],
+                ..Claim::default()
+            },
+        )
+        .unwrap();
+    let claim2 = store.approve("research", &draft2.id).unwrap();
+    let claim2_path = workspace_file(&fixture, &format!("wiki/{}", claim2.path));
+    let before = std::fs::read(&claim2_path).unwrap();
+    let link = stage(
+        &fixture,
+        "noop-link",
+        &claim2.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim2.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    apply
+        .approve_proposal("research", &link.id, &link.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &link.id).unwrap();
+    assert_eq!(std::fs::read(&claim2_path).unwrap(), before);
+}
+
+#[test]
+fn scalar_like_subject_slugs_round_trip_as_yaml_strings() {
+    let fixture = fixture("scalar-slugs");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000515",
+        "scalar-slug-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "scalar-slugs",
+        &claim.id,
+        vec![
+            ProposalOperation::AddSubject {
+                slug: "true".into(),
+                kind: "system".into(),
+                aliases: Vec::new(),
+            },
+            ProposalOperation::AddSubject {
+                slug: "null".into(),
+                kind: "system".into(),
+                aliases: Vec::new(),
+            },
+            ProposalOperation::AddSubject {
+                slug: "123".into(),
+                kind: "system".into(),
+                aliases: Vec::new(),
+            },
+        ],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let text = std::fs::read_to_string(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
+    assert!(text.contains("\"true\":"), "{text}");
+    assert!(text.contains("\"null\":"), "{text}");
+    assert!(text.contains("\"123\":"), "{text}");
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(registry.problems.is_empty(), "{:?}", registry.problems);
+    for slug in ["true", "null", "123"] {
+        assert!(registry.subjects.contains_key(slug));
+    }
+}
+
+#[test]
+fn incomplete_revision_fails_before_any_rollback_write() {
+    let fixture = fixture("incomplete-revision");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000516",
+        "incomplete-revision-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "incomplete-revision",
+        &claim.id,
+        vec![
+            ProposalOperation::AddAlias {
+                subject: "alpha".into(),
+                alias: "Carnelian".into(),
+            },
+            ProposalOperation::LinkClaim {
+                claim_id: claim.id.clone(),
+                subject: "alpha".into(),
+            },
+        ],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let registry_path = workspace_file(&fixture, "ontology/subjects.yaml");
+    let applied_registry = std::fs::read(&registry_path).unwrap();
+    let proposal_path = workspace_file(
+        &fixture,
+        &format!("ontology/proposals/{}.json", proposal.id),
+    );
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&proposal_path).unwrap()).unwrap();
+    stored["revision"]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|target| target["path"] == "ontology/subjects.yaml");
+    std::fs::write(&proposal_path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+    let err = apply
+        .rollback_proposal("research", &proposal.id)
+        .unwrap_err();
+    assert!(err.to_string().contains("revision is incomplete"), "{err}");
+    assert_eq!(std::fs::read(&registry_path).unwrap(), applied_registry);
+}
+
+#[test]
+fn recovery_accepts_exactly_published_new_registry_and_reject_is_blocked_by_journal() {
+    let fixture = fixture("journal-edge-cases");
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000517",
+        "journal-edge-token",
+    );
+    let registry_relative = "ontology/subjects.yaml";
+    let registry_path = workspace_file(&fixture, registry_relative);
+    std::fs::create_dir_all(registry_path.parent().unwrap()).unwrap();
+    let registry_after = br#"version: 1
+subjects:
+  "gamma":
+    kind: system
+"#
+    .to_vec();
+    let target = zbrain::transition::PendingTransitionTarget {
+        path: registry_relative.into(),
+        preimage_sha256: zbrain::transition::TRANSITION_PREIMAGE_MISSING.into(),
+        target_sha256: zbrain::transition::transition_sha256(&registry_after),
+        target_bytes: registry_after.clone(),
+    };
+    zbrain::transition::write_pending_transition(
+        &fixture.paths,
+        "research",
+        zbrain::transition::PendingTransition {
+            operation_id: "txn_missing_registry_exact".into(),
+            kind: "ontology-apply".into(),
+            workspace: "research".into(),
+            targets: vec![target],
+        },
+    )
+    .unwrap();
+    std::fs::write(&registry_path, &registry_after).unwrap();
+    zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap();
+    assert_eq!(std::fs::read(&registry_path).unwrap(), registry_after);
+
+    let proposal = stage(
+        &fixture,
+        "reject-during-journal",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "gamma".into(),
+            alias: "Journal".into(),
+        }],
+    );
+    let before = std::fs::read(&registry_path).unwrap();
+    let after = br#"version: 1
+subjects:
+  "gamma":
+    kind: system
+    aliases:
+      - "journal"
+"#
+    .to_vec();
+    zbrain::transition::write_pending_transition(
+        &fixture.paths,
+        "research",
+        zbrain::transition::PendingTransition {
+            operation_id: "txn_reject_block".into(),
+            kind: "ontology-apply".into(),
+            workspace: "research".into(),
+            targets: vec![zbrain::transition::PendingTransitionTarget {
+                path: registry_relative.into(),
+                preimage_sha256: zbrain::transition::transition_sha256(&before),
+                target_sha256: zbrain::transition::transition_sha256(&after),
+                target_bytes: after,
+            }],
+        },
+    )
+    .unwrap();
+    let err = OntologyApplyStore::new(fixture.paths.clone())
+        .reject_proposal("research", &proposal.id, "owner")
+        .unwrap_err();
+    assert!(err.to_string().contains("pending transition"), "{err}");
 }
