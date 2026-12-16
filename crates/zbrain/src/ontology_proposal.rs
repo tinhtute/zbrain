@@ -17,6 +17,7 @@ use crate::ontology::{
     is_subject_slug, part_of_cycle_members, Registry, Subject, WorkspaceProfile, PROFILE_PATH,
     SUBJECT_KINDS,
 };
+use crate::ontology_discovery::{is_discovery_run_id, DiscoveryStore};
 use crate::paths::{ensure_directory_mode, Paths, RUNTIME_DIRECTORY_MODE};
 
 pub const PROPOSAL_SCHEMA_VERSION: &str = "zbrain.ontology-proposal/v1";
@@ -249,16 +250,14 @@ fn validate_source_shape(source: &ProposalSource) -> Result<(), ClaimError> {
     validate_metadata_id(&source.campaign_id, "campaign_id")?;
     validate_metadata_id(&source.batch_id, "batch_id")?;
     validate_metadata_id(&source.agent, "agent")?;
-    if !source.campaign_id.is_empty()
-        && !source.campaign_id.strip_prefix("cmp_").is_some_and(|rest| {
-            rest.len() == 32
-                && rest
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-    {
+    if !source.campaign_id.is_empty() && !is_discovery_run_id(&source.campaign_id) {
         return Err(message(
-            "proposal source campaign_id must match cmp_<32 lowercase hex chars>",
+            "proposal source campaign_id must match ond_<32 lowercase hex chars>",
+        ));
+    }
+    if source.campaign_id.is_empty() && !source.batch_id.is_empty() {
+        return Err(message(
+            "proposal source batch_id requires an ontology discovery campaign_id",
         ));
     }
     for claim_id in &source.claim_ids {
@@ -385,6 +384,45 @@ pub fn preview_proposal_operations(
     let registry = Registry::load(paths, workspace)?;
     let profile = WorkspaceProfile::load(paths, workspace)?;
     let scan = ClaimStore::new(paths.clone()).scan_workspace_trusted(workspace)?;
+    if !scan.invalid.is_empty() {
+        return Err(message(format!(
+            "workspace has {} invalid canonical claim(s); repair them before staging ontology proposals",
+            scan.invalid.len()
+        )));
+    }
+    if !source.campaign_id.is_empty() {
+        let run = DiscoveryStore::new(paths.clone())
+            .read_run_unlocked(workspace, &source.campaign_id)
+            .map_err(|err| message(format!("unknown proposal source campaign: {err}")))?;
+        if source.batch_id.is_empty() {
+            return Err(message(
+                "ontology discovery proposal source requires batch_id",
+            ));
+        }
+        let Some(batch) = run
+            .batches
+            .iter()
+            .find(|batch| batch.batch_id == source.batch_id)
+        else {
+            return Err(message(format!(
+                "proposal source batch {:?} is not part of discovery run {}",
+                source.batch_id, source.campaign_id
+            )));
+        };
+        if source.claim_ids.is_empty() {
+            return Err(message(
+                "ontology discovery proposal source requires at least one source claim reference",
+            ));
+        }
+        for claim_id in &source.claim_ids {
+            if !batch.claim_ids.contains(claim_id) {
+                return Err(message(format!(
+                    "proposal source claim {claim_id} is outside discovery batch {}",
+                    source.batch_id
+                )));
+            }
+        }
+    }
     Ok(preview_from_state(
         &registry,
         &profile,
@@ -1035,7 +1073,7 @@ impl ProposalStore {
         Ok(path)
     }
 
-    fn read_proposal_unlocked(
+    pub(crate) fn read_proposal_unlocked(
         &self,
         workspace: &str,
         proposal_id: &str,

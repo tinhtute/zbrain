@@ -119,10 +119,9 @@ fn approved_claim(fixture: &Fixture, id: &str, about: &[&str]) -> Claim {
 
 fn source(claim_id: &str) -> ProposalSource {
     ProposalSource {
-        campaign_id: "cmp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
-        batch_id: "batch-1".into(),
         agent: "test-agent".into(),
         claim_ids: vec![claim_id.into()],
+        ..ProposalSource::default()
     }
 }
 
