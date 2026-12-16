@@ -430,6 +430,7 @@ impl DiscoveryStore {
                 "discovery batch {batch_id:?} not found in run {run_id}"
             )));
         };
+        self.materialize_batch(workspace, &run, &batch_snapshot, true)?;
         if !proposal_id.is_empty() {
             let proposal = ProposalStore::new(self.paths.clone())
                 .read_proposal_unlocked(workspace, proposal_id)
@@ -528,7 +529,7 @@ impl DiscoveryStore {
             .collect())
     }
 
-    fn materialize_batch(
+    pub(crate) fn materialize_batch(
         &self,
         workspace: &str,
         run: &DiscoveryRun,

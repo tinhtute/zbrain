@@ -119,6 +119,7 @@ p: wave6-index 2 output,integration	test -f crates/zbrain/tests/ontology_apply.r
 - 2026-12-16T17:31:40Z — wave4-mcp — done — wave4 MCP implemented at 36c3dd2 and hardened at 2b6792d; ontology_mcp integration proof 5/5 pass; compact one-line successful tool frames and empty discovery submissions covered; no approve/apply MCP tools exist
 - 2026-12-16T17:31:40Z — wave5-apply — done — wave5 owner review/apply/rollback implemented at fe4d688; ontology_apply integration proof 10/10 pass including digest-bound review, same-base stale rejection, interrupted recovery, rollback conflict and missing-registry rollback; clippy -D warnings pass
 - 2026-12-16T17:31:40Z — wave6-index — done — wave6 index publication/recovery integrated at fe4d688; ontology_apply proof covers post-apply alias retrieval, failed rebuild fail-closed behavior and explicit rebuild recovery; apply/rollback rebuild after canonical journal publication
+- 2026-12-16T18:07:02Z — wave7-acceptance — decision — verifier remediation continued at f6536f3: rollback exact claim paths/preimage integrity, locked owner review, rendered registry validation, reserialized checkpoint validation and pending-transition closure; full workspace tests pass
 
 ## Current State and Next Action
 - lifecycle_status: in-progress

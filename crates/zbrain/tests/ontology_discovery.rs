@@ -757,6 +757,7 @@ fn oversized_flag_is_exact_at_the_byte_limit_threshold() {
 #[test]
 fn replay_rejects_byte_metadata_that_disagrees_with_reserialized_records() {
     let fixture = fixture("replay-byte-metadata");
+    write_registry(&fixture);
     let first = approved_claim(
         &fixture,
         "clm_a0000000000000000000000000000381",
@@ -791,6 +792,30 @@ fn replay_rejects_byte_metadata_that_disagrees_with_reserialized_records() {
     std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
     let err = store.next_batch("research", &run.run_id).unwrap_err();
     assert!(err.to_string().contains("reserialized"), "{err}");
+    let err = store
+        .acknowledge_batch("research", &run.run_id, &first_batch.batch_id, "")
+        .unwrap_err();
+    assert!(err.to_string().contains("reserialized"), "{err}");
+
+    let input = ProposalSubmission {
+        schema: PROPOSAL_SCHEMA_VERSION.into(),
+        submission_key: discovery_submission_key(&run.run_id, &first_batch.batch_id),
+        base_digest: proposal_base_digest(&fixture.paths, "research").unwrap(),
+        source: ProposalSource {
+            campaign_id: run.run_id.clone(),
+            batch_id: first_batch.batch_id.clone(),
+            agent: "extractor".into(),
+            claim_ids: vec![first.id.clone()],
+        },
+        operations: vec![ProposalOperation::LinkClaim {
+            claim_id: first.id.clone(),
+            subject: "alpha".into(),
+        }],
+    };
+    let err = ProposalStore::new(fixture.paths.clone())
+        .stage_proposal("research", &input)
+        .unwrap_err();
+    assert!(err.to_string().contains("checkpoint is invalid"), "{err}");
 }
 
 #[test]

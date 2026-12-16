@@ -426,6 +426,14 @@ fn validate_discovery_source_reference(
             source.batch_id, source.campaign_id
         )));
     };
+    DiscoveryStore::new(paths.clone())
+        .materialize_batch(workspace, &run, batch, true)
+        .map_err(|err| {
+            message(format!(
+                "ontology discovery batch {} checkpoint is invalid: {err}",
+                source.batch_id
+            ))
+        })?;
     if reject_acknowledged
         && batch.status == crate::ontology_discovery::DISCOVERY_BATCH_ACKNOWLEDGED
     {
