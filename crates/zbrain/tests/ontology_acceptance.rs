@@ -1,0 +1,287 @@
+//! Wave 7 end-to-end Auto Ontology acceptance and synthetic regression fixtures.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use chrono::{TimeZone, Utc};
+use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
+use zbrain::clock::FixedClock;
+use zbrain::config::ensure_config;
+use zbrain::mcp::gateway::ZbrainRegistry;
+use zbrain::mcp::server::ToolRegistry;
+use zbrain::ontology::Registry;
+use zbrain::ontology_apply::OntologyApplyStore;
+use zbrain::ontology_discovery::discovery_submission_key;
+use zbrain::ontology_proposal::{
+    proposal_base_digest, ProposalStore, PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_ROLLED_BACK,
+};
+use zbrain::paths::{Options, Paths};
+use zbrain::query::{trusted_query, TrustedQueryOptions};
+use zbrain::workspace::create_workspace;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn at() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 9, 4, 9, 0, 0).unwrap()
+}
+
+struct Fixture {
+    dir: PathBuf,
+    paths: Paths,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn fixture(name: &str) -> Fixture {
+    let dir = std::env::temp_dir().join(format!(
+        "zbrain-ontology-acceptance-{}-{}-{name}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Paths::resolve(Options {
+        cwd: Some(dir.join("project")),
+        home_dir: Some(dir.clone()),
+        runtime_dir: Some(dir.join("runtime")),
+    })
+    .unwrap();
+    paths.key_dir = dir.join("xdg/zbrain-keys");
+    ensure_config(&paths.config_file).unwrap();
+    zbrain::assets::extract_bundled_assets(&paths).unwrap();
+    zbrain::signing::KeyStore::init(&paths, at()).unwrap();
+    create_workspace(&paths, "research", &FixedClock::new(at())).unwrap();
+    Fixture { dir, paths }
+}
+
+fn registry(fixture: &Fixture) -> ZbrainRegistry {
+    ZbrainRegistry::new(fixture.paths.clone(), Box::new(FixedClock::new(at())))
+}
+
+fn write_registry(fixture: &Fixture) -> PathBuf {
+    let ontology = fixture.paths.workspaces_dir.join("research/ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    let path = ontology.join("subjects.yaml");
+    std::fs::write(
+        &path,
+        "version: 1\nsubjects:\n  alpha:\n    kind: system\n    aliases: [Red]\n",
+    )
+    .unwrap();
+    path
+}
+
+fn approved_claim(fixture: &Fixture, id: &str, body: &str) -> Claim {
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let draft = store
+        .write_draft(
+            "research",
+            Claim {
+                claim_type: OKF_CLAIM_TYPE.into(),
+                id: id.into(),
+                tier: "projects".into(),
+                status: CLAIM_STATUS_DRAFT.into(),
+                title: format!("Acceptance source {id}"),
+                basis: CLAIM_BASIS_OWNER.into(),
+                created_at: "2026-09-04T09:00:00Z".into(),
+                created_by: "owner".into(),
+                body: body.into(),
+                ..Claim::default()
+            },
+        )
+        .unwrap();
+    store.approve("research", &draft.id).unwrap()
+}
+
+fn call_json(
+    registry: &ZbrainRegistry,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
+    let result = registry.call_tool(tool, Some(&arguments)).unwrap();
+    assert!(!result.is_error, "{}: {:?}", tool, result.content);
+    serde_json::from_str(&result.content[0].text).unwrap()
+}
+
+fn ask(paths: &Paths, query: &str) -> zbrain::query::TrustedQueryResponse {
+    trusted_query(
+        paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            query: query.into(),
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn auto_ontology_product_flow_end_to_end() {
+    let fixture = fixture("product-flow");
+    let registry_path = write_registry(&fixture);
+    let registry_before = std::fs::read(&registry_path).unwrap();
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000601",
+        "end-to-end ontology discovery token\n",
+    );
+    let mcp = registry(&fixture);
+
+    let status = call_json(
+        &mcp,
+        "ontology_status",
+        serde_json::json!({"workspace":"research"}),
+    );
+    assert_eq!(status["subject_count"], 1);
+    assert_eq!(status["registry_problems"], serde_json::json!([]));
+
+    let run = call_json(
+        &mcp,
+        "ontology_begin",
+        serde_json::json!({"workspace":"research","batch_byte_limit":65536}),
+    );
+    let next = call_json(
+        &mcp,
+        "ontology_next",
+        serde_json::json!({"workspace":"research","run_id":run["run_id"]}),
+    );
+    assert_eq!(next["status"], "batch");
+    let batch = &next["batch"];
+    assert_eq!(batch["claims"][0]["id"], claim.id);
+    assert_eq!(batch["claims"][0]["status"], "approved");
+    assert_eq!(
+        batch["extraction_contract"]["schema"],
+        "zbrain.ontology-extraction/v1"
+    );
+
+    let proposal = serde_json::json!({
+        "schema": "zbrain.ontology-proposal/v1",
+        "submission_key": discovery_submission_key(
+            run["run_id"].as_str().unwrap(),
+            batch["batch_id"].as_str().unwrap()
+        ),
+        "base_digest": proposal_base_digest(&fixture.paths, "research").unwrap(),
+        "source": {
+            "campaign_id": run["run_id"],
+            "batch_id": batch["batch_id"],
+            "agent": "external-extractor",
+            "claim_ids": [claim.id],
+        },
+        "operations": [
+            {"op":"add_subject","slug":"beta","kind":"component","aliases":["Blue"]},
+            {"op":"add_relation","subject":"beta","relation":"part_of","target":"alpha"},
+            {"op":"link_claim","claim_id":claim.id,"subject":"beta"}
+        ]
+    });
+    let submitted = call_json(
+        &mcp,
+        "ontology_submit",
+        serde_json::json!({"workspace":"research","proposal":proposal}),
+    );
+    assert_eq!(submitted["status"], "staged");
+    assert_eq!(submitted["batch_acknowledged"], true);
+    let proposal_id = submitted["proposal_id"].as_str().unwrap();
+    let diff = call_json(
+        &mcp,
+        "ontology_diff",
+        serde_json::json!({"workspace":"research","proposal_id":proposal_id}),
+    );
+    assert_eq!(diff["preview"]["valid"], true);
+    assert_eq!(diff["preview"]["changes"].as_array().unwrap().len(), 4);
+
+    let proposals = ProposalStore::new(fixture.paths.clone());
+    let staged = proposals.read_proposal("research", proposal_id).unwrap();
+    let owner = OntologyApplyStore::new(fixture.paths.clone());
+    owner
+        .approve_proposal("research", proposal_id, &staged.digest(), "owner")
+        .unwrap();
+    let applied = owner.apply_proposal("research", proposal_id).unwrap();
+    assert_eq!(applied.status, PROPOSAL_STATUS_APPLIED);
+
+    let answer = ask(&fixture.paths, "Blue");
+    assert_eq!(answer.status, "ready", "{answer:?}");
+    assert!(answer
+        .claims
+        .as_ref()
+        .unwrap()
+        .iter()
+        .any(|found| found.id == claim.id));
+    let scan = ClaimStore::new(fixture.paths.clone())
+        .scan_workspace_trusted("research")
+        .unwrap();
+    assert!(
+        scan.invalid.is_empty(),
+        "invalid claims: {:?}",
+        scan.invalid
+    );
+    assert_eq!(scan.claims[0].about, vec!["beta".to_string()]);
+
+    let rolled_back = owner.rollback_proposal("research", proposal_id).unwrap();
+    assert_eq!(rolled_back.status, PROPOSAL_STATUS_ROLLED_BACK);
+    assert_eq!(std::fs::read(&registry_path).unwrap(), registry_before);
+    let scan = ClaimStore::new(fixture.paths.clone())
+        .scan_workspace_trusted("research")
+        .unwrap();
+    assert!(
+        scan.invalid.is_empty(),
+        "invalid after rollback: {:?}",
+        scan.invalid
+    );
+    assert!(scan.claims[0].about.is_empty());
+    let gone = ask(&fixture.paths, "Blue");
+    assert_eq!(gone.status, "gap", "{gone:?}");
+}
+
+#[test]
+fn empty_workspace_discovery_finishes_without_batches() {
+    let fixture = fixture("empty-workspace");
+    write_registry(&fixture);
+    let mcp = registry(&fixture);
+    let run = call_json(
+        &mcp,
+        "ontology_begin",
+        serde_json::json!({"workspace":"research"}),
+    );
+    assert_eq!(run["claim_ids"], serde_json::json!([]));
+    let next = call_json(
+        &mcp,
+        "ontology_next",
+        serde_json::json!({"workspace":"research","run_id":run["run_id"]}),
+    );
+    assert_eq!(next["status"], "finished");
+}
+
+#[test]
+fn committed_registry_fixtures_cover_v1_duplicates_malformed_and_cycles() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ontology");
+    let v1 = Registry::parse(&std::fs::read(root.join("registry-v1.yaml")).unwrap());
+    assert!(v1.problems.is_empty(), "{:?}", v1.problems);
+    assert_eq!(v1.subjects.len(), 2);
+
+    let duplicate = Registry::parse(&std::fs::read(root.join("duplicate-aliases.yaml")).unwrap());
+    assert!(
+        duplicate
+            .problems
+            .iter()
+            .any(|problem| problem.contains("alias")),
+        "{:?}",
+        duplicate.problems
+    );
+
+    let malformed = Registry::parse(&std::fs::read(root.join("malformed.yaml")).unwrap());
+    assert!(!malformed.problems.is_empty());
+
+    let circular = Registry::parse(&std::fs::read(root.join("circular-part-of.yaml")).unwrap());
+    assert!(
+        circular
+            .problems
+            .iter()
+            .any(|problem| problem.contains("cycle")),
+        "{:?}",
+        circular.problems
+    );
+}

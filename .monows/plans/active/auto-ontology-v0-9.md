@@ -24,6 +24,7 @@ p: wave6-index 1 output,integration	test -f crates/zbrain/tests/ontology_index_r
 p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_acceptance.rs && cargo test -p zbrain --test ontology_acceptance
 v: wave1-foundation 1 APPROVED gate independent GPT-6.3-Astra 1f6126614e73907cb1218cf575898f5e5ef24397 5970ca1ec583
 v: wave1-foundation 2 APPROVED full independent GPT-6.3-Astra 1f6126614e73907cb1218cf575898f5e5ef24397 5970ca1ec583
+p: wave6-index 2 output,integration	test -f crates/zbrain/tests/ontology_apply.rs && cargo test -p zbrain --test ontology_apply
 ---
 # Auto Ontology v0.9
 
@@ -113,6 +114,11 @@ v: wave1-foundation 2 APPROVED full independent GPT-6.3-Astra 1f6126614e73907cb1
 - 2026-12-16T16:15:17Z — wave1-foundation — decision — independent verifier at 0959b88 found 5 reproducible defects; fixed in 2c4b997 with regression coverage: blocked query cannot pass competency, strict query-compatible as_of validation, unknown fields invalidate entries, atomic init publication, non-regular ontology paths fail closed; focused ontology_cli 8/8 pass and clippy -D warnings pass
 - 2026-12-16T16:15:17Z — plan — decision — process deviation: zhrn release installer failed attestation verification, so this session uses locally built zhrn dev binary 0.0.0-dev only for plan bookkeeping; it is not a zbrain runtime dependency
 - 2026-12-16T16:34:17Z — wave2-proposals — start — start wave2 proposal engine: versioned format, deterministic diff, validation, durable storage
+- 2026-12-16T17:31:40Z — wave2-proposals — done — wave2 proposals implemented through 5f919b4 and hardened through 2b6792d; ontology_proposals integration proof 17/17 pass; clippy -D warnings pass; changed ontology_proposal storage/preview/validation and focused tests
+- 2026-12-16T17:31:40Z — wave3-discovery — done — wave3 discovery implemented at d490ec6 and hardened through 2b6792d; ontology_discovery integration proof 12/12 pass; snapshot digest, exact prefix, canonical acknowledgement and stale invalidation covered
+- 2026-12-16T17:31:40Z — wave4-mcp — done — wave4 MCP implemented at 36c3dd2 and hardened at 2b6792d; ontology_mcp integration proof 5/5 pass; compact one-line successful tool frames and empty discovery submissions covered; no approve/apply MCP tools exist
+- 2026-12-16T17:31:40Z — wave5-apply — done — wave5 owner review/apply/rollback implemented at fe4d688; ontology_apply integration proof 10/10 pass including digest-bound review, same-base stale rejection, interrupted recovery, rollback conflict and missing-registry rollback; clippy -D warnings pass
+- 2026-12-16T17:31:40Z — wave6-index — done — wave6 index publication/recovery integrated at fe4d688; ontology_apply proof covers post-apply alias retrieval, failed rebuild fail-closed behavior and explicit rebuild recovery; apply/rollback rebuild after canonical journal publication
 
 ## Current State and Next Action
 - lifecycle_status: in-progress

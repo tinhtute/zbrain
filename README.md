@@ -289,6 +289,19 @@ absent means all six v1 kinds. Competency questions separate evaluation entries
 `discovery_inputs`. `zbrain ontology status` and `zbrain ontology validate`
 inspect this configuration as read-only JSON.
 
+Auto Ontology discovery is agent-assisted but owner-gated. MCP exposes exactly
+five ontology tools — `ontology_status`, `ontology_begin`, `ontology_next`,
+`ontology_submit` and `ontology_diff` — for bounded verified-claim batches,
+structured proposal submission and deterministic preview. Staging a proposal
+never edits `ontology/subjects.yaml`, canonical claims or the index. The owner
+reviews the exact digest and diff locally with `zbrain ontology proposal diff`,
+then runs `approve --confirm-digest`, `apply` or `rollback` locally; MCP has no
+approval or apply tool. Application uses the workspace lock and durable
+transition journal, records before/after bytes for rollback, and rebuilds the
+derived index before new aliases are expected to resolve. A stale base,
+intervening rollback conflict, malformed proposal/run file, foreign workspace
+cursor or failed rebuild fails closed rather than serving stale trusted state.
+
 Every `ask` or `memory_ask` that returns `gap` appends `{query, at,
 workspace}` to `<workspace>/.zbrain/gap-ledger.jsonl` (mode `0600`; no answers
 or session content). `zbrain status` and MCP `memory_status` report

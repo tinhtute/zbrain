@@ -1,0 +1,8 @@
+version: 1
+subjects:
+  alpha:
+    kind: system
+    aliases: [Alpha]
+  beta:
+    kind: component
+    part_of: [alpha]
