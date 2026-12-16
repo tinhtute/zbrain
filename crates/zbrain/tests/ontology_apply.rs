@@ -316,6 +316,51 @@ fn intervening_change_blocks_blind_rollback() {
 }
 
 #[test]
+fn apply_preserves_existing_subjects_that_omit_kind() {
+    let fixture = fixture("missing-kind-roundtrip");
+    std::fs::create_dir_all(workspace_file(&fixture, "ontology")).unwrap();
+    std::fs::write(
+        workspace_file(&fixture, "ontology/subjects.yaml"),
+        b"version: 1
+subjects:
+  alpha:
+",
+    )
+    .unwrap();
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000518",
+        "missing-kind-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "missing-kind-roundtrip",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "AlphaAlias".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let rendered =
+        std::fs::read_to_string(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
+    assert!(rendered.contains("alpha"), "{rendered}");
+    assert!(
+        !rendered.contains(
+            "kind: 
+"
+        ),
+        "{rendered}"
+    );
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(registry.problems.is_empty(), "{:?}", registry.problems);
+}
+
+#[test]
 fn application_to_missing_registry_creates_and_rollback_removes_it() {
     let fixture = fixture("missing-registry");
     let claim = approved_claim(
