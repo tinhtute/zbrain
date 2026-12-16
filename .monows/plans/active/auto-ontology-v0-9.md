@@ -108,6 +108,8 @@ p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_ac
 - 2026-12-16T15:58:12Z — plan — decision — baseline: 9a7cf62c94e1423f04ddedc7675a9aad1b5df4e9 test -f crates/zbrain/tests/ontology_cli.rs && cargo test -p zbrain --test ontology_cli rc=1
 - 2026-12-16T16:06:58Z — wave1-foundation — done — wave1 foundation implemented at 6f409d0 placeholder; ontology_cli integration proof 5/5 pass; unit ontology 8/8 pass; clippy -D warnings pass; changed cli/ontology/eval/query/docs/tests
 - 2026-12-16T16:07:03Z — wave1-foundation — decision — correction: wave1 implementation commit is 810ddfbcdfeb6be204f6de95cdd3a2d51da8b2a3; previous done entry named an incorrect placeholder SHA, while its test evidence was run on 810ddfb
+- 2026-12-16T16:15:17Z — wave1-foundation — decision — independent verifier at 0959b88 found 5 reproducible defects; fixed in 2c4b997 with regression coverage: blocked query cannot pass competency, strict query-compatible as_of validation, unknown fields invalidate entries, atomic init publication, non-regular ontology paths fail closed; focused ontology_cli 8/8 pass and clippy -D warnings pass
+- 2026-12-16T16:15:17Z — plan — decision — process deviation: zhrn release installer failed attestation verification, so this session uses locally built zhrn dev binary 0.0.0-dev only for plan bookkeeping; it is not a zbrain runtime dependency
 
 ## Current State and Next Action
 - lifecycle_status: in-progress
