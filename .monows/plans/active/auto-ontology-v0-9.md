@@ -31,6 +31,22 @@ v: wave4-mcp 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e
 v: wave5-apply 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a 5469af3eb172
 v: wave6-index 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a 5469af3eb172
 v: wave7-acceptance 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a 89dacf37d90f
+v: wave7-acceptance 2 APPROVED gate independent GPT-6.3-Astra 7a38e13ce99fe4e59b47a1d3d80381f14c3aa059 89dacf37d90f
+v: wave1-foundation 3 APPROVED gate independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 5970ca1ec583
+v: wave2-proposals 2 APPROVED gate independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 31cd308aa75e
+v: wave3-discovery 2 APPROVED gate independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 0483d58cc3c7
+v: wave4-mcp 2 APPROVED gate independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 f5b7f6d1f438
+v: wave5-apply 2 APPROVED gate independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 5469af3eb172
+v: wave6-index 2 APPROVED gate independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 5469af3eb172
+v: wave7-acceptance 3 APPROVED gate independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 89dacf37d90f
+v: wave1-foundation 4 APPROVED full independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 5970ca1ec583
+v: wave2-proposals 3 APPROVED full independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 31cd308aa75e
+v: wave3-discovery 3 APPROVED full independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 0483d58cc3c7
+v: wave4-mcp 3 APPROVED full independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 f5b7f6d1f438
+v: wave5-apply 3 APPROVED full independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 5469af3eb172
+v: wave6-index 3 APPROVED full independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 5469af3eb172
+v: wave7-acceptance 4 APPROVED full independent GPT-6.3-Astra 0572c25279553f5d870065d2685f69e15d6daa31 89dacf37d90f
+close: 0572c25279553f5d870065d2685f69e15d6daa31
 ---
 # Auto Ontology v0.9
 
