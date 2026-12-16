@@ -141,6 +141,31 @@ or `localhost:<port>` for its bound port (missing `Host` is `400`; any other or
 repeated `Host` is `421`). It uses
 the same runtime services as CLI/MCP and exposes no mutation endpoint.
 
+The graph page (`/w/<name>/graph`) is the one exception to `script-src 'none'`.
+Its policy is `script-src 'sha256-<hash>'`, where the hash is that of the single
+embedded script `/graph.js`, and its `<script>` tag carries the same value in
+`integrity`. No inline script, event handler, `eval`, remote script or
+workspace-provided script can run. Without the script the page is a plain list
+of the same claims, sources and relations.
+
+The viewer trusts no more than `ask` does:
+
+- The workspaces are fixed at launch: the default one, or exactly those named
+  with `--workspace`. Every other name, existing or not, gets the same `404`.
+- Claim pages, lists, the graph and the API hold only approved claims that pass
+  digest, signature, evidence, support and termination checks and have not
+  expired. Files that fail, or that cannot be parsed, are counted on the pages
+  and in the `X-Zbrain-Failed-Files` header of `/api/claims`, never shown.
+- Drafts are only on `/w/<name>/drafts`, marked as not approved. The API has no
+  drafts.
+- Evidence is served only when a claim shown to the reader cites it and its
+  snapshot matches its digest.
+- Search needs a fresh index. With a missing, stale or broken one it is off and
+  the page names the `reindex` command; browsing reads the verified files and
+  still works. A search without a match is not recorded in the gap ledger.
+- A workspace that cannot be read is a `500` that points to `zbrain doctor`,
+  not an empty list.
+
 ## Delivered implementation order
 
 The shipped implementation landed in this order:

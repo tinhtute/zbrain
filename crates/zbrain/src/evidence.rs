@@ -516,6 +516,15 @@ impl EvidenceValidator {
     }
 
     fn verify_uncached(&mut self, id: &str) -> Result<(), EvidenceVerification> {
+        let verified = self.read_verified(id)?;
+        self.snapshot_digests
+            .insert(id.to_string(), verified.snapshot_digest);
+        Ok(())
+    }
+
+    /// Reads a snapshot once and checks those exact bytes against their
+    /// metadata, so a caller can show what was verified without a second read.
+    pub(crate) fn read_verified(&self, id: &str) -> Result<VerifiedEvidence, EvidenceVerification> {
         let failure = |path: &str, reason: String| EvidenceVerification {
             id: id.to_string(),
             path: path.to_string(),
@@ -592,12 +601,20 @@ impl EvidenceValidator {
                 format!("sha256 = {actual}, want {}", evidence.sha256),
             ));
         }
-        self.snapshot_digests.insert(
-            id.to_string(),
-            evidence_snapshot_digest(&contents, &evidence),
-        );
-        Ok(())
+        Ok(VerifiedEvidence {
+            snapshot_digest: evidence_snapshot_digest(&contents, &evidence),
+            evidence,
+            raw,
+        })
     }
+}
+
+/// Snapshot bytes together with the metadata and digest they were checked
+/// against. The caller still compares `snapshot_digest` with the citation.
+pub(crate) struct VerifiedEvidence {
+    pub evidence: Evidence,
+    pub raw: Vec<u8>,
+    pub snapshot_digest: String,
 }
 
 fn claim_message(err: impl std::fmt::Display) -> ClaimError {
@@ -618,7 +635,7 @@ pub fn evidence_span_digest(
     format!("sha256:span-v1:{}", hex_lower(&hash.finalize()))
 }
 
-fn split_evidence_lines(raw: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn split_evidence_lines(raw: &[u8]) -> Vec<&[u8]> {
     if raw.is_empty() {
         return vec![&[]];
     }

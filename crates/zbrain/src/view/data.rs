@@ -1,0 +1,354 @@
+//! What the viewer is allowed to show. Every route reads claims through
+//! [`Library::load`] and evidence through [`read_source`], so a page, the
+//! JSON API, search and the graph can never disagree about what is trusted.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::claims::{Claim, ClaimSource, ClaimStore, CLAIM_STATUS_APPROVED, CLAIM_STATUS_DRAFT};
+use crate::clock::Clock;
+use crate::coordination::coordination_lock_path;
+use crate::evidence::{EvidenceValidator, VerifiedEvidence};
+use crate::index::{fts5_query, IndexStore, SearchOptions};
+use crate::paths::Paths;
+use crate::workspace::{resolve_current_workspace, WorkspaceError, WIKI_TIERS};
+
+/// The viewer's scope, fixed when it starts: later changes to
+/// `default_workspace` do not widen or move it.
+#[derive(Clone)]
+pub(super) struct Viewer {
+    pub paths: Paths,
+    pub clock: Arc<dyn Clock>,
+    pub scope: Scope,
+}
+
+#[derive(Clone)]
+pub(super) enum Scope {
+    /// Allowed workspaces; the first one answers `/` and `/api/*`.
+    Workspaces(Vec<String>),
+    /// No default workspace is configured yet.
+    Unset,
+    /// The configuration or the default workspace could not be read.
+    Unreadable,
+}
+
+impl Viewer {
+    pub fn with_default(paths: Paths, clock: Arc<dyn Clock>) -> Self {
+        let scope = match resolve_current_workspace(&paths) {
+            Ok(current) => Scope::Workspaces(vec![current.workspace]),
+            Err(WorkspaceError::NoDefaultWorkspace) => Scope::Unset,
+            Err(_) => Scope::Unreadable,
+        };
+        Self {
+            paths,
+            clock,
+            scope,
+        }
+    }
+
+    pub fn allowed(&self) -> &[String] {
+        match &self.scope {
+            Scope::Workspaces(names) => names,
+            _ => &[],
+        }
+    }
+
+    /// The allowed spelling of `name`, or `None`. A workspace outside the
+    /// scope and one that does not exist are the same answer.
+    pub fn find(&self, name: &str) -> Option<&str> {
+        self.allowed()
+            .iter()
+            .find(|allowed| *allowed == name)
+            .map(String::as_str)
+    }
+}
+
+/// A workspace that could not be read. It carries no detail on purpose: the
+/// underlying errors name files, and `zbrain doctor` reports them locally.
+#[derive(Debug)]
+pub(super) struct ReadFailure;
+
+/// One workspace as the viewer may show it, read in full for each request.
+pub(super) struct Library {
+    pub workspace: String,
+    /// Approved claims that pass every trust check and have not expired.
+    pub claims: Vec<Claim>,
+    /// Unreviewed drafts. Never mixed into `claims`.
+    pub drafts: Vec<Claim>,
+    pub expired: usize,
+    /// Files in the wiki that failed a trust check, could not be parsed or are
+    /// not claims. `reindex` counts the same files as invalid.
+    pub rejected: usize,
+}
+
+impl Library {
+    pub fn load(viewer: &Viewer, workspace: &str) -> Result<Self, ReadFailure> {
+        let scan = ClaimStore::new(viewer.paths.clone())
+            .scan_workspace_trusted(workspace)
+            .map_err(|_| ReadFailure)?;
+        let now = viewer.clock.now();
+        let mut library = Self {
+            workspace: workspace.to_string(),
+            claims: Vec::new(),
+            drafts: Vec::new(),
+            expired: 0,
+            rejected: scan.invalid.len() + scan.legacy_unindexed.len(),
+        };
+        for claim in scan.claims {
+            match claim.status.as_str() {
+                CLAIM_STATUS_APPROVED if crate::query::claim_stale_at(&claim, now) => {
+                    library.expired += 1;
+                }
+                CLAIM_STATUS_APPROVED => library.claims.push(claim),
+                CLAIM_STATUS_DRAFT => library.drafts.push(claim),
+                _ => {}
+            }
+        }
+        let order = |claim: &Claim| {
+            let tier = WIKI_TIERS.iter().position(|tier| *tier == claim.tier);
+            (
+                tier.unwrap_or(WIKI_TIERS.len()),
+                claim.title.to_lowercase(),
+                claim.id.clone(),
+            )
+        };
+        library.claims.sort_by_cached_key(order);
+        library.drafts.sort_by_cached_key(order);
+        Ok(library)
+    }
+
+    pub fn claim(&self, id: &str) -> Option<&Claim> {
+        self.claims.iter().find(|claim| claim.id == id)
+    }
+
+    pub fn draft(&self, id: &str) -> Option<&Claim> {
+        self.drafts.iter().find(|claim| claim.id == id)
+    }
+
+    /// Verified claims that cite `evidence`, with their citation.
+    pub fn citations<'a>(&'a self, evidence: &str) -> Vec<(&'a Claim, &'a ClaimSource)> {
+        self.claims
+            .iter()
+            .filter_map(|claim| {
+                let source = claim.sources.iter().find(|source| source.id == evidence)?;
+                Some((claim, source))
+            })
+            .collect()
+    }
+
+    /// Verified claims in a declared conflict with this one, from either
+    /// side: the pairs `ask` blocks on. `contradicts` is left out because it
+    /// is a heuristic hint, and a claim outside the verified set blocks nothing.
+    pub fn conflicts<'a>(&'a self, claim: &Claim) -> Vec<&'a Claim> {
+        self.claims
+            .iter()
+            .filter(|other| {
+                other.id != claim.id
+                    && (claim.conflicts_with.contains(&other.id)
+                        || other.conflicts_with.contains(&claim.id))
+            })
+            .collect()
+    }
+
+    pub fn supported_by_this<'a>(&'a self, claim: &Claim) -> Vec<&'a Claim> {
+        self.claims
+            .iter()
+            .filter(|other| other.supporting_claim_ids.contains(&claim.id))
+            .collect()
+    }
+}
+
+/// Reads a cited snapshot and checks the returned bytes against the digest
+/// the owner signed in `source`.
+pub(super) fn read_source(
+    viewer: &Viewer,
+    workspace: &str,
+    source: &ClaimSource,
+) -> Result<VerifiedEvidence, ReadFailure> {
+    let verified = EvidenceValidator::new(viewer.paths.clone(), workspace)
+        .map_err(|_| ReadFailure)?
+        .read_verified(&source.id)
+        .map_err(|_| ReadFailure)?;
+    if verified.snapshot_digest != source.digest {
+        return Err(ReadFailure);
+    }
+    Ok(verified)
+}
+
+pub(super) enum Search {
+    /// No query was given.
+    Idle,
+    /// Verified claim ids in rank order.
+    Hits(Vec<String>),
+    /// The query has no term the index can look up.
+    NoTerms,
+    /// The index is missing, dirty, stale or rejected; browsing still works.
+    Unavailable,
+}
+
+/// Searches the index and keeps only hits in the verified set. It reads the
+/// index directly rather than through `ask`, so a miss is never recorded.
+pub(super) fn search(viewer: &Viewer, library: &Library, query: &str) -> Search {
+    // Taking the workspace lock creates its file. `reindex` always leaves one
+    // behind, so without it there is no usable index and nothing to create.
+    let locked = coordination_lock_path(&viewer.paths, &library.workspace)
+        .is_ok_and(|path| path.symlink_metadata().is_ok());
+    if !locked {
+        return Search::Unavailable;
+    }
+    let index = IndexStore::new(viewer.paths.clone());
+    if index.check_fresh(&library.workspace).is_err() {
+        return Search::Unavailable;
+    }
+    if query.trim().is_empty() {
+        return Search::Idle;
+    }
+    if fts5_query(query).is_empty() {
+        return Search::NoTerms;
+    }
+    let options = SearchOptions {
+        query: query.to_string(),
+        statuses: vec![CLAIM_STATUS_APPROVED.to_string()],
+        limit: (library.claims.len() + library.expired).max(1) as i64,
+    };
+    match index.search(&library.workspace, options) {
+        Ok(hits) => Search::Hits(
+            hits.into_iter()
+                .filter(|hit| library.claim(&hit.id).is_some())
+                .map(|hit| hit.id)
+                .collect(),
+        ),
+        Err(_) => Search::Unavailable,
+    }
+}
+
+/// A node or edge exists only if the verified claims say so: supporting
+/// claims, cited snapshots and declared conflicts. `about` is left out
+/// because it is not covered by the approval signature.
+pub(super) struct Graph<'a> {
+    pub nodes: Vec<Node<'a>>,
+    pub edges: Vec<Edge>,
+    /// Claims left out because the workspace is larger than the node limit.
+    pub omitted: usize,
+}
+
+pub(super) enum Node<'a> {
+    Claim(&'a Claim),
+    Evidence(&'a ClaimSource),
+}
+
+impl Node<'_> {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Claim(claim) => &claim.id,
+            Self::Evidence(source) => &source.id,
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Claim(claim) => &claim.title,
+            Self::Evidence(source) => source_name(&source.title),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Relation {
+    Supports,
+    Cites,
+    Conflicts,
+}
+
+/// `from` and `to` are node positions. `Supports` runs from the supporting
+/// claim, `Cites` from the claim; `Conflicts` has no direction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Edge {
+    pub from: usize,
+    pub to: usize,
+    pub relation: Relation,
+}
+
+/// The layout compares every pair of nodes, so the page stays responsive only
+/// up to a few hundred of them.
+pub(super) const GRAPH_CLAIM_LIMIT: usize = 300;
+
+pub(super) fn graph(library: &Library) -> Graph<'_> {
+    let claims = &library.claims[..library.claims.len().min(GRAPH_CLAIM_LIMIT)];
+    let mut nodes: Vec<Node> = claims.iter().map(Node::Claim).collect();
+    let mut sources: Vec<&ClaimSource> = claims.iter().flat_map(|claim| &claim.sources).collect();
+    sources.sort_by(|a, b| (source_name(&a.title), &a.id).cmp(&(source_name(&b.title), &b.id)));
+    sources.dedup_by(|a, b| a.id == b.id);
+    nodes.extend(sources.into_iter().map(Node::Evidence));
+    let position: HashMap<String, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(at, node)| (node.id().to_string(), at))
+        .collect();
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut add = |from: usize, other: &str, relation: Relation| {
+        let Some(&to) = position.get(other) else {
+            return;
+        };
+        let edge = match relation {
+            Relation::Supports => Edge {
+                from: to,
+                to: from,
+                relation,
+            },
+            Relation::Cites => Edge { from, to, relation },
+            Relation::Conflicts => Edge {
+                from: from.min(to),
+                to: from.max(to),
+                relation,
+            },
+        };
+        if edge.from != edge.to && !edges.contains(&edge) {
+            edges.push(edge);
+        }
+    };
+    for (at, claim) in claims.iter().enumerate() {
+        for id in &claim.supporting_claim_ids {
+            add(at, id, Relation::Supports);
+        }
+        for source in &claim.sources {
+            add(at, &source.id, Relation::Cites);
+        }
+        for id in &claim.conflicts_with {
+            add(at, id, Relation::Conflicts);
+        }
+    }
+    Graph {
+        nodes,
+        edges,
+        omitted: library.claims.len() - claims.len(),
+    }
+}
+
+/// The last path segment of an origin, or the whole origin when it has none.
+pub(super) fn source_name(origin: &str) -> &str {
+    origin
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(origin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_name_is_the_last_segment() {
+        for (origin, want) in [
+            ("https://docs.example.test/a/deploy.md", "deploy.md"),
+            ("file://notes/", "notes"),
+            ("plain", "plain"),
+            ("///", "///"),
+            ("", ""),
+        ] {
+            assert_eq!(source_name(origin), want, "{origin}");
+        }
+    }
+}

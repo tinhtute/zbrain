@@ -3,28 +3,52 @@
 //! std-only HTTP/1.1 over [`std::net::TcpListener`] (one thread per
 //! connection): 127.0.0.1 bind with an ephemeral port, GET/HEAD only, strict
 //! CSP + nosniff on every response, no CORS headers, 405 for anything else.
-//! Page rendering mirrors assets/view/index.html with strict HTML text
-//! escaping; the /api endpoints serve JSON (see [`ApiClaim`]).
+//! The workspaces it may read are fixed at launch. [`data`] decides what is
+//! trusted, [`page`] renders it, and the /api endpoints serve the same set as
+//! JSON (see [`ApiClaim`]).
+
+mod data;
+mod graph;
+mod page;
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
+use base64::Engine as _;
 use include_dir::{include_dir, Dir};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
-use crate::claims::ClaimStore;
-use crate::evidence::EvidenceStore;
+use crate::clock::{Clock, SystemClock};
 use crate::paths::Paths;
-use crate::workspace::resolve_current_workspace;
+use data::{Library, ReadFailure, Scope, Viewer};
 
 pub static VIEW_ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../assets/view");
 
 pub const SECURITY_POLICY: &str = "default-src 'self'; script-src 'none'; object-src 'none'";
 
+/// Every JSON body for a workspace that could not be read. The cause names
+/// files, so it stays in `zbrain doctor`.
+const READ_FAILURE: &str = "the workspace could not be read; run zbrain doctor";
+
+const GRAPH_SCRIPT: &str = "graph.js";
+
+/// `sha256-…` of the embedded graph script: the one script the viewer ships,
+/// allowed by hash on the graph page and nowhere else.
+static GRAPH_SCRIPT_HASH: LazyLock<String> = LazyLock::new(|| {
+    let script = VIEW_ASSETS
+        .get_file(GRAPH_SCRIPT)
+        .expect("the graph script is embedded");
+    let digest =
+        base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script.contents()));
+    format!("sha256-{digest}")
+});
+
 pub struct Server {
-    paths: Paths,
+    viewer: Viewer,
     listener: Option<TcpListener>,
     port: u16,
     url: String,
@@ -32,9 +56,40 @@ pub struct Server {
 }
 
 impl Server {
+    /// Serves the default workspace as configured now. A later change of
+    /// `default_workspace` does not move a running viewer.
     pub fn new(paths: Paths) -> Self {
-        Self {
+        Self::build(Viewer::with_default(paths, Arc::new(SystemClock)))
+    }
+
+    /// Serves exactly `workspaces`, in order; the first one answers `/` and
+    /// `/api/*`. An empty list means the default workspace. Fails when a
+    /// name is unsafe or does not exist.
+    pub fn with_workspaces(
+        paths: Paths,
+        workspaces: &[String],
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, crate::boundary::BoundaryError> {
+        if workspaces.is_empty() {
+            return Ok(Self::build(Viewer::with_default(paths, clock)));
+        }
+        let mut names: Vec<String> = Vec::new();
+        for name in workspaces {
+            crate::boundary::validate_workspace(&paths, name)?;
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        Ok(Self::build(Viewer {
             paths,
+            clock,
+            scope: Scope::Workspaces(names),
+        }))
+    }
+
+    fn build(viewer: Viewer) -> Self {
+        Self {
+            viewer,
             listener: None,
             port: 0,
             url: String::new(),
@@ -79,14 +134,14 @@ impl Server {
             }
             match listener.accept() {
                 Ok((stream, _)) => {
-                    let paths = self.paths.clone();
+                    let viewer = self.viewer.clone();
                     let port = self.port;
                     std::thread::spawn(move || {
-                        let _ = handle_connection(stream, &paths, port);
+                        let _ = handle_connection(stream, &viewer, port);
                     });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(err) => return Err(err),
             }
@@ -99,12 +154,15 @@ impl Server {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, paths: &Paths, port: u16) -> std::io::Result<()> {
+fn handle_connection(mut stream: TcpStream, viewer: &Viewer, port: u16) -> std::io::Result<()> {
     // Accepted streams inherit the listener's non-blocking mode; the handler
     // below is written as blocking I/O, so restore blocking mode first.
     // Without this, a read racing the client's write returns WouldBlock and
     // drops the connection unread — a load-dependent flake.
     stream.set_nonblocking(false)?;
+    // A client that connects and never sends a request must not hold its
+    // thread for ever.
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -120,7 +178,7 @@ fn handle_connection(mut stream: TcpStream, paths: &Paths, port: u16) -> std::io
             break;
         }
     }
-    let response = route_request(&buf, paths, port);
+    let response = respond(&buf, viewer, port);
     stream.write_all(&response)?;
     stream.flush()?;
     Ok(())
@@ -136,7 +194,83 @@ fn host_allowed(value: &str, port: u16) -> bool {
         && host_port == port.to_string()
 }
 
-fn route_request(raw: &[u8], paths: &Paths, port: u16) -> Vec<u8> {
+struct Response {
+    status: u16,
+    content_type: &'static str,
+    body: Vec<u8>,
+    /// Set only by the graph page, which runs one pinned script.
+    runs_graph_script: bool,
+    /// Set only by the API claim list: the files it leaves out because they
+    /// failed verification, so `[]` is not mistaken for an empty workspace.
+    failed_files: Option<usize>,
+}
+
+impl Response {
+    fn new(status: u16, content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            content_type,
+            body: body.into(),
+            runs_graph_script: false,
+            failed_files: None,
+        }
+    }
+
+    fn text(status: u16, body: &str) -> Self {
+        Self::new(status, "text/plain; charset=utf-8", body)
+    }
+
+    fn html(status: u16, body: String) -> Self {
+        Self::new(status, "text/html; charset=utf-8", body)
+    }
+
+    fn json<T: Serialize + ?Sized>(value: &T) -> Self {
+        Self::new(200, "application/json; charset=utf-8", api_json(value))
+    }
+
+    fn json_error(status: u16, message: &str) -> Self {
+        Self {
+            status,
+            ..Self::json(&serde_json::json!({ "error": message }))
+        }
+    }
+
+    fn encode(self, head_only: bool) -> Vec<u8> {
+        let reason = match self.status {
+            200 => "OK",
+            400 => "Bad Request",
+            404 => "Not Found",
+            405 => "Method Not Allowed",
+            421 => "Misdirected Request",
+            _ => "Internal Server Error",
+        };
+        let policy = if self.runs_graph_script {
+            format!(
+                "default-src 'self'; script-src '{}'; object-src 'none'",
+                *GRAPH_SCRIPT_HASH
+            )
+        } else {
+            SECURITY_POLICY.to_string()
+        };
+        let failed_files = self
+            .failed_files
+            .map(|count| format!("X-Zbrain-Failed-Files: {count}\r\n"))
+            .unwrap_or_default();
+        let mut out = format!(
+            "HTTP/1.1 {} {reason}\r\nContent-Security-Policy: {policy}\r\nContent-Type: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n{failed_files}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            self.status,
+            self.content_type,
+            self.body.len()
+        )
+        .into_bytes();
+        if !head_only {
+            out.extend_from_slice(&self.body);
+        }
+        out
+    }
+}
+
+fn respond(raw: &[u8], viewer: &Viewer, port: u16) -> Vec<u8> {
     let text = String::from_utf8_lossy(raw);
     let mut lines = text.split("\r\n");
     let request_line = lines.next().unwrap_or("");
@@ -148,213 +282,178 @@ fn route_request(raw: &[u8], paths: &Paths, port: u16) -> Vec<u8> {
         .map(|(_, value)| value)
         .collect();
     match hosts.as_slice() {
-        [] => return http_response(400, "Bad Request", "text/plain; charset=utf-8", b"", "GET"),
+        [] => return Response::text(400, "").encode(false),
         [one] if host_allowed(one, port) => {}
-        _ => {
-            return http_response(
-                421,
-                "Misdirected Request",
-                "text/plain; charset=utf-8",
-                b"",
-                "GET",
-            )
-        }
+        _ => return Response::text(421, "").encode(false),
     }
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
     if method != "GET" && method != "HEAD" {
-        return http_response(
-            405,
-            "Method Not Allowed",
-            "text/plain; charset=utf-8",
-            b"",
-            method,
-        );
+        return Response::text(405, "").encode(false);
     }
-    let head_only = method == "HEAD";
-    let path = target.split('?').next().unwrap_or("/");
-    let path = percent_decode(path);
-    match path.as_str() {
-        "/" => {
-            let body = render_page(paths).unwrap_or_else(|_| b"viewer: page unavailable".to_vec());
-            http_response(
-                200,
-                "OK",
-                "text/html; charset=utf-8",
-                &body,
-                head_flag(head_only),
-            )
-        }
-        "/style.css" => {
-            static_response("style.css", "text/css; charset=utf-8", head_flag(head_only))
-        }
-        "/app.js" => static_response(
-            "app.js",
-            "text/javascript; charset=utf-8",
-            head_flag(head_only),
-        ),
-        "/api/workspace" => {
-            let (status, body) = match resolve_current_workspace(paths) {
-                Err(err) => (500, json_error(&err.to_string())),
-                Ok(current) => (
-                    200,
-                    api_json(&serde_json::json!({ "workspace": current.workspace })),
-                ),
-            };
-            let reason = if status == 200 {
-                "OK"
-            } else {
-                "Internal Server Error"
-            };
-            http_response(
-                status,
-                reason,
-                "application/json; charset=utf-8",
-                &body,
-                head_flag(head_only),
-            )
-        }
-        "/api/claims" => {
-            let (status, body) = match approved_claims_json(paths) {
-                Err(err) => (500, json_error(&err.to_string())),
-                Ok(body) => (200, body),
-            };
-            let reason = if status == 200 {
-                "OK"
-            } else {
-                "Internal Server Error"
-            };
-            http_response(
-                status,
-                reason,
-                "application/json; charset=utf-8",
-                &body,
-                head_flag(head_only),
-            )
-        }
-        _ => {
-            if let Some(id) = path.strip_prefix("/api/claim/") {
-                if id.is_empty() || id.contains('/') {
-                    return http_response(
-                        404,
-                        "Not Found",
-                        "application/json; charset=utf-8",
-                        &json_error("claim not found"),
-                        head_flag(head_only),
-                    );
-                }
-                let (status, body) = match claim_json(paths, id) {
-                    Err(ClaimApiError::NotFound) => (404, json_error("claim not found")),
-                    Err(ClaimApiError::Server(message)) => (500, json_error(&message)),
-                    Ok(body) => (200, body),
-                };
-                let reason = if status == 200 {
-                    "OK"
-                } else {
-                    status_reason(status)
-                };
-                return http_response(
-                    status,
-                    reason,
-                    "application/json; charset=utf-8",
-                    &body,
-                    head_flag(head_only),
-                );
-            }
-            if let Some(id) = path.strip_prefix("/api/evidence/") {
-                if id.is_empty() || id.contains('/') {
-                    return http_response(
-                        404,
-                        "Not Found",
-                        "application/json; charset=utf-8",
-                        &json_error("evidence not found"),
-                        head_flag(head_only),
-                    );
-                }
-                let (status, body) = match evidence_json(paths, id) {
-                    Err(ClaimApiError::NotFound) => (404, json_error("evidence not found")),
-                    Err(ClaimApiError::Server(message)) => (500, json_error(&message)),
-                    Ok(body) => (200, body),
-                };
-                let reason = if status == 200 {
-                    "OK"
-                } else {
-                    status_reason(status)
-                };
-                return http_response(
-                    status,
-                    reason,
-                    "application/json; charset=utf-8",
-                    &body,
-                    head_flag(head_only),
-                );
-            }
-            http_response(
-                404,
-                "Not Found",
-                "text/plain; charset=utf-8",
-                b"404 page not found\n",
-                head_flag(head_only),
-            )
-        }
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    route(viewer, &percent_decode(path), &Query::parse(query)).encode(method == "HEAD")
+}
+
+/// The decoded query string. A repeated name keeps its first value.
+struct Query(Vec<(String, String)>);
+
+impl Query {
+    fn parse(raw: &str) -> Self {
+        let decode = |part: &str| percent_decode(&part.replace('+', " "));
+        Self(
+            raw.split('&')
+                .filter(|pair| !pair.is_empty())
+                .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+                .map(|(name, value)| (decode(name), decode(value)))
+                .collect(),
+        )
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
     }
 }
 
-fn head_flag(head_only: bool) -> &'static str {
-    if head_only {
-        "HEAD"
-    } else {
-        "GET"
+fn route(viewer: &Viewer, path: &str, query: &Query) -> Response {
+    match path {
+        "/" => return home(viewer, query),
+        "/style.css" | "/graph.css" => return asset(&path[1..], "text/css; charset=utf-8"),
+        "/app.js" | "/graph.js" => return asset(&path[1..], "text/javascript; charset=utf-8"),
+        "/icon.svg" => return asset("icon.svg", "image/svg+xml"),
+        _ => {}
     }
-}
-
-fn status_reason(status: u16) -> &'static str {
-    match status {
-        404 => "Not Found",
-        500 => "Internal Server Error",
-        _ => "OK",
+    if let Some(rest) = path.strip_prefix("/api/") {
+        return api(viewer, rest, query);
     }
-}
-
-fn http_response(
-    status: u16,
-    reason: &str,
-    content_type: &str,
-    body: &[u8],
-    method: &str,
-) -> Vec<u8> {
-    let mut out = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Security-Policy: {SECURITY_POLICY}\r\nContent-Type: {content_type}\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    if method != "HEAD" {
-        out.extend_from_slice(body);
+    if let Some(rest) = path.strip_prefix("/w/") {
+        let (name, rest) = rest.split_once('/').unwrap_or((rest, ""));
+        if let Some(workspace) = viewer.find(name) {
+            return workspace_page(viewer, workspace, rest, query);
+        }
+        return Response::html(404, page::not_found(viewer));
     }
-    out
+    Response::text(404, "404 page not found\n")
 }
 
-fn json_error(message: &str) -> Vec<u8> {
-    api_json(&serde_json::json!({ "error": message }))
-}
-
-fn static_response(name: &str, content_type: &str, method: &str) -> Vec<u8> {
+fn asset(name: &str, content_type: &'static str) -> Response {
     match VIEW_ASSETS.get_file(name) {
-        None => http_response(
-            404,
-            "Not Found",
-            "text/plain; charset=utf-8",
-            b"404 page not found\n",
-            method,
-        ),
-        Some(file) => http_response(200, "OK", content_type, file.contents(), method),
+        Some(file) => Response::new(200, content_type, file.contents()),
+        None => Response::text(404, "404 page not found\n"),
     }
 }
 
-enum ClaimApiError {
-    NotFound,
-    Server(String),
+fn home(viewer: &Viewer, query: &Query) -> Response {
+    match &viewer.scope {
+        Scope::Workspaces(names) => workspace_page(viewer, &names[0], "", query),
+        Scope::Unset => Response::html(200, page::no_workspace(viewer)),
+        Scope::Unreadable => Response::html(500, page::unreadable(viewer, None)),
+    }
+}
+
+fn workspace_page(viewer: &Viewer, workspace: &str, rest: &str, query: &Query) -> Response {
+    let Ok(library) = Library::load(viewer, workspace) else {
+        return Response::html(500, page::unreadable(viewer, Some(workspace)));
+    };
+    let query = query.get("q").unwrap_or("").trim();
+    let found = data::search(viewer, &library, query);
+    let view = page::View {
+        viewer,
+        library: &library,
+        query,
+        search: &found,
+    };
+    if rest == "graph" {
+        return Response {
+            runs_graph_script: true,
+            ..Response::html(200, graph::page(&view))
+        };
+    }
+    let rendered = match rest.split_once('/') {
+        None => match rest {
+            "" => Some(view.claims()),
+            "drafts" => Some(view.drafts()),
+            _ => None,
+        },
+        Some(("claim", id)) => view.claim(id),
+        Some(("drafts", id)) => view.draft(id),
+        Some(("evidence", id)) => view.evidence(id),
+        Some(_) => None,
+    };
+    match rendered {
+        Some(body) => Response::html(200, body),
+        None => Response::html(404, view.missing()),
+    }
+}
+
+/// `/api/*` answers for the first allowed workspace, or for another allowed
+/// one named by `?workspace=`.
+fn api(viewer: &Viewer, rest: &str, query: &Query) -> Response {
+    let workspace = match query.get("workspace") {
+        Some(name) => viewer.find(name),
+        None => match &viewer.scope {
+            Scope::Workspaces(names) => Some(names[0].as_str()),
+            Scope::Unset => {
+                return Response::json_error(
+                    500,
+                    "no default workspace; run zbrain workspace create <name>",
+                )
+            }
+            Scope::Unreadable => return Response::json_error(500, READ_FAILURE),
+        },
+    };
+    let Some(workspace) = workspace else {
+        return Response::json_error(404, "workspace not found");
+    };
+    let load = || Library::load(viewer, workspace);
+    let failed = |_: ReadFailure| Response::json_error(500, READ_FAILURE);
+    match rest.split_once('/') {
+        None if rest == "workspace" => {
+            Response::json(&serde_json::json!({ "workspace": workspace }))
+        }
+        None if rest == "claims" => match load() {
+            Ok(library) => Response {
+                failed_files: Some(library.rejected),
+                ..Response::json(
+                    &library
+                        .claims
+                        .iter()
+                        .map(ApiClaim::from)
+                        .collect::<Vec<_>>(),
+                )
+            },
+            Err(failure) => failed(failure),
+        },
+        Some(("claim", id)) => match load() {
+            Ok(library) => match library.claim(id) {
+                Some(claim) => Response::json(&ApiClaim::from(claim)),
+                None => Response::json_error(404, "claim not found"),
+            },
+            Err(failure) => failed(failure),
+        },
+        Some(("evidence", id)) => {
+            let library = match load() {
+                Ok(library) => library,
+                Err(failure) => return failed(failure),
+            };
+            let citations = library.citations(id);
+            let Some((_, source)) = citations.first() else {
+                return Response::json_error(404, "evidence not found");
+            };
+            match data::read_source(viewer, workspace, source) {
+                Ok(verified) => Response::json(&ApiEvidenceBody {
+                    evidence: ApiEvidence::from(&verified.evidence),
+                    content: &String::from_utf8_lossy(&verified.raw),
+                }),
+                Err(failure) => failed(failure),
+            }
+        }
+        _ => Response::json_error(404, "not found"),
+    }
 }
 
 /// HTML text escaping: & < > " ' only.
@@ -373,151 +472,11 @@ pub fn escape_html(input: &str) -> String {
     out
 }
 
-struct ClaimView {
-    id: String,
-    tier: String,
-    status: String,
-    title: String,
-    body: String,
-    evidence: Vec<EvidenceView>,
-}
-
-struct EvidenceView {
-    id: String,
-    origin: String,
-    media_type: String,
-    content: String,
-}
-
-fn collect_views(paths: &Paths) -> Result<(String, Vec<ClaimView>), String> {
-    let current = resolve_current_workspace(paths).map_err(|err| err.to_string())?;
-    let scan = ClaimStore::new(paths.clone())
-        .scan_workspace_trusted(&current.workspace)
-        .map_err(|err| err.to_string())?;
-    let evidence_store = EvidenceStore::new(paths.clone());
-    let mut views = Vec::new();
-    for claim in &scan.claims {
-        if claim.status != crate::claims::CLAIM_STATUS_APPROVED {
-            continue;
-        }
-        let mut view = ClaimView {
-            id: claim.id.clone(),
-            tier: claim.tier.clone(),
-            status: claim.status.clone(),
-            title: claim.title.clone(),
-            body: claim.body.clone(),
-            evidence: Vec::new(),
-        };
-        for id in &claim.evidence_ids {
-            let Ok(evidence) = evidence_store.read(&current.workspace, id) else {
-                continue;
-            };
-            let Ok(raw) = evidence_store.read_raw(&current.workspace, id) else {
-                continue;
-            };
-            view.evidence.push(EvidenceView {
-                id: evidence.id,
-                origin: evidence.origin,
-                media_type: evidence.media_type,
-                content: String::from_utf8_lossy(&raw).into_owned(),
-            });
-        }
-        views.push(view);
-    }
-    Ok((current.workspace, views))
-}
-
-/// Server-rendered viewer page. Literal structure mirrors
-/// assets/view/index.html; every user-controlled value is HTML-escaped.
+/// The page at `/`. A workspace that cannot be read is still a page, one
+/// that says so and shows no claims; the route answers it with a 500.
 pub fn render_page(paths: &Paths) -> Result<Vec<u8>, String> {
-    let (workspace, claims) = collect_views(paths).unwrap_or_default();
-    let mut out = String::new();
-    out.push_str(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>zbrain viewer</title>\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<main id=\"app\">\n<h1>zbrain</h1>\n<p class=\"status\">trusted memory viewer",
-    );
-    if !workspace.is_empty() {
-        out.push_str(" · workspace: ");
-        out.push_str(&escape_html(&workspace));
-    }
-    out.push_str("</p>\n<section id=\"claims\">\n<h2>Approved claims</h2>\n");
-    if claims.is_empty() {
-        out.push_str("\n<p class=\"status\">No approved claims.</p>\n");
-    } else {
-        out.push_str("\n<ul class=\"claims\">\n");
-        for claim in &claims {
-            out.push_str("\n<li class=\"claim\" id=\"");
-            out.push_str(&escape_html(&claim.id));
-            out.push_str("\">\n<h3 class=\"claim-title\">");
-            out.push_str(&escape_html(&claim.title));
-            out.push_str("</h3>\n<p class=\"claim-meta\">");
-            out.push_str(&escape_html(&claim.id));
-            out.push_str(" · ");
-            out.push_str(&escape_html(&claim.tier));
-            out.push_str(" · ");
-            out.push_str(&escape_html(&claim.status));
-            out.push_str("</p>\n<div class=\"claim-body\">");
-            out.push_str(&escape_html(&claim.body));
-            out.push_str("</div>\n");
-            if !claim.evidence.is_empty() {
-                out.push_str("\n<div class=\"evidence-list\">\n<h4>Evidence</h4>\n");
-                for evidence in &claim.evidence {
-                    out.push_str("\n<div class=\"evidence\">\n<p class=\"evidence-meta\">");
-                    out.push_str(&escape_html(&evidence.id));
-                    out.push_str(" · ");
-                    out.push_str(&escape_html(&evidence.origin));
-                    out.push_str(" · ");
-                    out.push_str(&escape_html(&evidence.media_type));
-                    out.push_str("</p>\n<pre class=\"evidence-content\">");
-                    out.push_str(&escape_html(&evidence.content));
-                    out.push_str("</pre>\n</div>\n");
-                }
-                out.push_str("\n</div>\n");
-            }
-            out.push_str("\n</li>\n");
-        }
-        out.push_str("\n</ul>\n");
-    }
-    out.push_str("\n</section>\n</main>\n</body>\n</html>\n");
-    Ok(out.into_bytes())
-}
-
-fn approved_claims_json(paths: &Paths) -> Result<Vec<u8>, String> {
-    let current = resolve_current_workspace(paths).map_err(|err| err.to_string())?;
-    let scan = ClaimStore::new(paths.clone())
-        .scan_workspace_trusted(&current.workspace)
-        .map_err(|err| err.to_string())?;
-    let claims: Vec<ApiClaim> = scan
-        .claims
-        .iter()
-        .filter(|claim| claim.status == crate::claims::CLAIM_STATUS_APPROVED)
-        .map(ApiClaim::from)
-        .collect();
-    Ok(api_json(&claims))
-}
-
-fn claim_json(paths: &Paths, id: &str) -> Result<Vec<u8>, ClaimApiError> {
-    let current =
-        resolve_current_workspace(paths).map_err(|err| ClaimApiError::Server(err.to_string()))?;
-    let claim = ClaimStore::new(paths.clone())
-        .read_trusted(&current.workspace, id)
-        .map_err(|_| ClaimApiError::NotFound)?;
-    Ok(api_json(&ApiClaim::from(&claim)))
-}
-
-fn evidence_json(paths: &Paths, id: &str) -> Result<Vec<u8>, ClaimApiError> {
-    let current =
-        resolve_current_workspace(paths).map_err(|err| ClaimApiError::Server(err.to_string()))?;
-    let store = EvidenceStore::new(paths.clone());
-    let evidence = store
-        .read(&current.workspace, id)
-        .map_err(|_| ClaimApiError::NotFound)?;
-    let raw = store
-        .read_raw(&current.workspace, id)
-        .map_err(|err| ClaimApiError::Server(err.to_string()))?;
-    Ok(api_json(&ApiEvidenceBody {
-        evidence: ApiEvidence::from(&evidence),
-        content: &String::from_utf8_lossy(&raw),
-    }))
+    let viewer = Viewer::with_default(paths.clone(), Arc::new(SystemClock));
+    Ok(home(&viewer, &Query(Vec::new())).body)
 }
 
 /// Serializes an /api body plus a trailing newline. `<`, `>`, `&` and
@@ -750,26 +709,12 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[allow(dead_code)]
-fn view_asset_names() -> Vec<&'static str> {
-    let mut names = Vec::new();
-    for entry in VIEW_ASSETS.entries() {
-        use include_dir::DirEntry;
-        if let DirEntry::File(file) = entry {
-            if let Some(name) = file.path().to_str() {
-                names.push(name);
-            }
-        }
-    }
-    names.sort();
-    names
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::claims::{
-        Claim, CLAIM_BASIS_EVIDENCE, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE,
+        Claim, ClaimStore, CLAIM_BASIS_EVIDENCE, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT,
+        OKF_CLAIM_TYPE,
     };
     use crate::clock::FixedClock;
     use crate::config::ensure_config;
@@ -778,6 +723,11 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use std::net::TcpStream;
     use std::time::Duration;
+
+    fn route_request(raw: &[u8], paths: &Paths, port: u16) -> Vec<u8> {
+        let viewer = Viewer::with_default(paths.clone(), Arc::new(SystemClock));
+        respond(raw, &viewer, port)
+    }
 
     struct HttpResponse {
         status: u16,

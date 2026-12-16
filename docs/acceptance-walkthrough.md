@@ -150,10 +150,18 @@ Open the printed `http://127.0.0.1:<port>` URL. The server binds loopback only,
 serves embedded HTML/CSS/JS, and escapes Markdown and raw evidence before
 rendering. Check responses for the strict CSP
 `default-src 'self'; script-src 'none'; object-src 'none'`,
-`X-Content-Type-Options: nosniff`, and no `Access-Control-*` headers. Every method other than `GET` and `HEAD` receives `405 Method Not Allowed`;
+`X-Content-Type-Options: nosniff`, and no `Access-Control-*` headers. The graph
+page alone allows one script, pinned by its hash:
+`script-src 'sha256-<hash>'`. Every method other than `GET` and `HEAD` receives `405 Method Not Allowed`;
 the viewer has no mutation API. Only `Host: 127.0.0.1:<port>` or
 `localhost:<port>` is accepted: a missing `Host` returns `400` and any other
 or repeated `Host` returns `421` with an empty body.
+
+Only the default workspace is served. `view --workspace <name>` (repeatable)
+serves exactly the named ones. Check that `/w/<other>/` returns `404`, that a
+draft id returns `404` under `/w/<name>/claim/` and opens under
+`/w/<name>/drafts/`, and that search turns itself off after a claim file changes
+until `zbrain reindex` runs.
 
 ## Verification gates
 

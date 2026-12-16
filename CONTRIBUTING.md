@@ -78,7 +78,10 @@ embedding sidecars must fall back to lexical retrieval without network I/O.
 The viewer is read-only and binds to `127.0.0.1`. It serves embedded assets,
 escapes Markdown and raw evidence, sends strict CSP and `X-Content-Type-Options:
 nosniff`, emits no CORS headers, and returns `405 Method Not Allowed` for
-every method other than `GET` and `HEAD`.
+every method other than `GET` and `HEAD`. No page runs a script except the graph
+page, which runs only the embedded `assets/view/graph.js`, pinned by its hash.
+It shows only the workspaces chosen at launch, and drafts only on their own
+marked page.
 
 ## Local workflow
 
