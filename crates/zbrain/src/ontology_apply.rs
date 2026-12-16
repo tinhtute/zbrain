@@ -206,6 +206,14 @@ impl OntologyApplyStore {
             })?;
             let root = validate_workspace(&self.paths, workspace).map_err(ClaimError::Boundary)?;
             let claim_store = ClaimStore::new(self.paths.clone());
+            let indexability_scan = claim_store.scan_workspace_trusted(workspace)?;
+            if !indexability_scan.invalid.is_empty()
+                || !indexability_scan.legacy_unindexed.is_empty()
+            {
+                return Err(message(format!(
+                    "workspace {workspace:?} is not cleanly indexable; refusing ontology rollback"
+                )));
+            }
             let mut expected_claim_paths = BTreeMap::new();
             for change in proposal
                 .preview
@@ -580,9 +588,9 @@ fn build_application_plan(
 
     let store = ClaimStore::new(paths.clone());
     let scan = store.scan_workspace_trusted(workspace)?;
-    if !scan.invalid.is_empty() {
+    if !scan.invalid.is_empty() || !scan.legacy_unindexed.is_empty() {
         return Err(message(format!(
-            "workspace {workspace:?} has invalid trusted claims; refusing ontology application"
+            "workspace {workspace:?} is not cleanly indexable; refusing ontology application"
         )));
     }
     let mut claims = BTreeMap::<String, Claim>::new();

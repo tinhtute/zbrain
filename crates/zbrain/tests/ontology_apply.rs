@@ -280,6 +280,80 @@ fn stale_approved_proposal_is_rejected_without_mutation() {
 }
 
 #[test]
+fn apply_and_rollback_refuse_workspaces_that_would_publish_rejected_indexes() {
+    let fixture = fixture("legacy-markdown-indexability");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000521",
+        "legacy-indexability-token",
+    );
+    std::fs::write(
+        workspace_file(&fixture, "wiki/projects/legacy.md"),
+        b"legacy notes
+",
+    )
+    .unwrap();
+    let proposal = stage(
+        &fixture,
+        "legacy-indexability-apply",
+        &claim.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    let err = apply.apply_proposal("research", &proposal.id).unwrap_err();
+    assert!(err.to_string().contains("cleanly indexable"), "{err}");
+
+    std::fs::remove_file(workspace_file(&fixture, "wiki/projects/legacy.md")).unwrap();
+    zbrain::index::IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let clean_proposal = stage(
+        &fixture,
+        "legacy-indexability-apply-clean",
+        &claim.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    apply
+        .approve_proposal(
+            "research",
+            &clean_proposal.id,
+            &clean_proposal.digest(),
+            "owner",
+        )
+        .unwrap();
+    apply
+        .apply_proposal("research", &clean_proposal.id)
+        .unwrap();
+    std::fs::write(
+        workspace_file(&fixture, "wiki/projects/legacy.md"),
+        b"legacy notes
+",
+    )
+    .unwrap();
+    let err = apply
+        .rollback_proposal("research", &clean_proposal.id)
+        .unwrap_err();
+    assert!(err.to_string().contains("cleanly indexable"), "{err}");
+    assert_eq!(
+        ProposalStore::new(fixture.paths.clone())
+            .read_proposal("research", &clean_proposal.id)
+            .unwrap()
+            .status,
+        PROPOSAL_STATUS_APPLIED
+    );
+}
+
+#[test]
 fn rollback_rejects_subject_removal_when_later_applied_links_depend_on_it() {
     let fixture = fixture("rollback-dependent-subject");
     let claim = approved_claim(
