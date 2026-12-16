@@ -25,6 +25,12 @@ p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_ac
 v: wave1-foundation 1 APPROVED gate independent GPT-6.3-Astra 1f6126614e73907cb1218cf575898f5e5ef24397 5970ca1ec583
 v: wave1-foundation 2 APPROVED full independent GPT-6.3-Astra 1f6126614e73907cb1218cf575898f5e5ef24397 5970ca1ec583
 p: wave6-index 2 output,integration	test -f crates/zbrain/tests/ontology_apply.rs && cargo test -p zbrain --test ontology_apply
+v: wave2-proposals 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a 31cd308aa75e
+v: wave3-discovery 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a 0483d58cc3c7
+v: wave4-mcp 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a f5b7f6d1f438
+v: wave5-apply 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a 5469af3eb172
+v: wave6-index 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a 5469af3eb172
+v: wave7-acceptance 1 APPROVED gate independent GPT-6.3-Astra bb39cfbe71dd13c3513668a8e71170a2b8a4aa5a 89dacf37d90f
 ---
 # Auto Ontology v0.9
 
