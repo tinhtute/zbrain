@@ -271,26 +271,6 @@ fn discovery_submission_is_source_bound_and_acknowledged_replay_is_one_proposal(
     let proposals = ProposalStore::new(fixture.paths.clone());
     let staged = proposals.stage_proposal("research", &input).unwrap();
     assert_eq!(staged.status, STAGE_STATUS_STAGED);
-    store
-        .acknowledge_batch(
-            "research",
-            &run.run_id,
-            &batch.batch_id,
-            &staged.proposal_id,
-        )
-        .unwrap();
-    let ack_replay = store
-        .acknowledge_batch(
-            "research",
-            &run.run_id,
-            &batch.batch_id,
-            &staged.proposal_id,
-        )
-        .unwrap();
-    assert_eq!(ack_replay.batches[0].proposal_id, staged.proposal_id);
-    let replay = proposals.stage_proposal("research", &input).unwrap();
-    assert_eq!(replay.status, STAGE_STATUS_REPLAYED);
-    assert_eq!(replay.proposal_id, staged.proposal_id);
 
     let mut foreign = input.clone();
     foreign.submission_key = "foreign-source".into();
@@ -317,6 +297,32 @@ fn discovery_submission_is_source_bound_and_acknowledged_replay_is_one_proposal(
         .acknowledge_batch("research", &run.run_id, &batch.batch_id, &wrong.proposal_id)
         .unwrap_err();
     assert!(err.to_string().contains("not keyed"), "{err}");
+
+    store
+        .acknowledge_batch(
+            "research",
+            &run.run_id,
+            &batch.batch_id,
+            &staged.proposal_id,
+        )
+        .unwrap();
+    let ack_replay = store
+        .acknowledge_batch(
+            "research",
+            &run.run_id,
+            &batch.batch_id,
+            &staged.proposal_id,
+        )
+        .unwrap();
+    assert_eq!(ack_replay.batches[0].proposal_id, staged.proposal_id);
+    let replay = proposals.stage_proposal("research", &input).unwrap();
+    assert_eq!(replay.status, STAGE_STATUS_REPLAYED);
+    assert_eq!(replay.proposal_id, staged.proposal_id);
+
+    let mut post_ack = input.clone();
+    post_ack.submission_key = "post-ack".into();
+    let err = proposals.stage_proposal("research", &post_ack).unwrap_err();
+    assert!(err.to_string().contains("already acknowledged"), "{err}");
 }
 
 #[test]
@@ -396,4 +402,208 @@ fn malformed_or_cross_workspace_run_files_fail_closed() {
     std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
     let err = store.read_run("research", &run.run_id).unwrap_err();
     assert!(err.to_string().contains("malformed"), "{err}");
+}
+
+#[test]
+fn out_of_batch_link_operations_are_rejected_even_when_workspace_claim_exists() {
+    let fixture = fixture("out-of-batch-operation");
+    write_registry(&fixture);
+    let first = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000351",
+        format!("first {}\n", "x".repeat(300)),
+    );
+    let second = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000352",
+        format!("second {}\n", "y".repeat(300)),
+    );
+    let store = discovery(&fixture);
+    let run = store.begin_discovery("research", 1024).unwrap();
+    let batch = store
+        .next_batch("research", &run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    assert_eq!(next_ids(&batch), vec![first.id.clone()]);
+    let input = ProposalSubmission {
+        schema: PROPOSAL_SCHEMA_VERSION.into(),
+        submission_key: discovery_submission_key(&run.run_id, &batch.batch_id),
+        base_digest: proposal_base_digest(&fixture.paths, "research").unwrap(),
+        source: ProposalSource {
+            campaign_id: run.run_id.clone(),
+            batch_id: batch.batch_id.clone(),
+            agent: "extractor".into(),
+            claim_ids: vec![first.id.clone()],
+        },
+        operations: vec![ProposalOperation::LinkClaim {
+            claim_id: second.id,
+            subject: "alpha".into(),
+        }],
+    };
+    let err = ProposalStore::new(fixture.paths.clone())
+        .stage_proposal("research", &input)
+        .unwrap_err();
+    assert!(err.to_string().contains("not referenced"), "{err}");
+}
+
+#[test]
+fn blank_acknowledgement_cannot_contradict_a_durable_proposal() {
+    let fixture = fixture("blank-ack-conflict");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000353",
+        "blank conflict token\n".into(),
+    );
+    let store = discovery(&fixture);
+    let run = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let batch = store
+        .next_batch("research", &run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    let input = ProposalSubmission {
+        schema: PROPOSAL_SCHEMA_VERSION.into(),
+        submission_key: discovery_submission_key(&run.run_id, &batch.batch_id),
+        base_digest: proposal_base_digest(&fixture.paths, "research").unwrap(),
+        source: ProposalSource {
+            campaign_id: run.run_id.clone(),
+            batch_id: batch.batch_id.clone(),
+            agent: "extractor".into(),
+            claim_ids: vec![claim.id],
+        },
+        operations: vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "blank-conflict".into(),
+        }],
+    };
+    ProposalStore::new(fixture.paths.clone())
+        .stage_proposal("research", &input)
+        .unwrap();
+    let err = store
+        .acknowledge_batch("research", &run.run_id, &batch.batch_id, "")
+        .unwrap_err();
+    assert!(err.to_string().contains("durable proposal"), "{err}");
+}
+
+#[test]
+fn invalidated_runs_close_acknowledgement_and_new_submissions() {
+    let fixture = fixture("invalidated-closed");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000354",
+        "invalidated close token\n".into(),
+    );
+    let store = discovery(&fixture);
+    let run = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let batch = store
+        .next_batch("research", &run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000355",
+        "invalidating token\n".into(),
+    );
+    assert_eq!(
+        store.next_batch("research", &run.run_id).unwrap().status,
+        DISCOVERY_NEXT_INVALIDATED
+    );
+    let err = store
+        .acknowledge_batch("research", &run.run_id, &batch.batch_id, "")
+        .unwrap_err();
+    assert!(err.to_string().contains("invalidated"), "{err}");
+
+    let input = ProposalSubmission {
+        schema: PROPOSAL_SCHEMA_VERSION.into(),
+        submission_key: discovery_submission_key(&run.run_id, &batch.batch_id),
+        base_digest: proposal_base_digest(&fixture.paths, "research").unwrap(),
+        source: ProposalSource {
+            campaign_id: run.run_id.clone(),
+            batch_id: batch.batch_id.clone(),
+            agent: "extractor".into(),
+            claim_ids: vec![claim.id],
+        },
+        operations: vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "invalidated-close".into(),
+        }],
+    };
+    let err = ProposalStore::new(fixture.paths.clone())
+        .stage_proposal("research", &input)
+        .unwrap_err();
+    assert!(err.to_string().contains("invalidated"), "{err}");
+}
+
+#[test]
+fn checkpoint_must_cover_the_exact_snapshot_prefix() {
+    let fixture = fixture("checkpoint-prefix");
+    for (id, body) in [
+        ("clm_a0000000000000000000000000000356", "one\n"),
+        ("clm_a0000000000000000000000000000357", "two\n"),
+    ] {
+        approved_claim(&fixture, id, body.into());
+    }
+    let store = discovery(&fixture);
+    let run = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let path = fixture
+        .paths
+        .workspaces_dir
+        .join("research/ontology/discovery")
+        .join(format!("{}.json", run.run_id));
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["next_index"] = serde_json::json!(1);
+    std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let err = store.next_batch("research", &run.run_id).unwrap_err();
+    assert!(err.to_string().contains("malformed"), "{err}");
+    assert!(err.to_string().contains("next_index"), "{err}");
+}
+
+#[test]
+fn batch_byte_length_matches_the_serialized_claim_array() {
+    let fixture = fixture("exact-byte-length");
+    approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000358",
+        "byte length token\n".into(),
+    );
+    let store = discovery(&fixture);
+    let run = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let batch = store
+        .next_batch("research", &run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    let record_len = serde_json::to_vec(&batch.claims[0]).unwrap().len();
+    assert_eq!(batch.claims[0].byte_length, record_len);
+    assert_eq!(batch.byte_length, 2 + record_len);
+}
+
+#[test]
+fn claims_after_the_historical_scope_are_not_exported() {
+    let fixture = fixture("historical-scope");
+    approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000359",
+        "future scope token\n".into(),
+    );
+    let early = FixedClock::new(Utc.with_ymd_and_hms(2026, 9, 1, 9, 0, 0).unwrap());
+    let store = DiscoveryStore::with_clock(fixture.paths.clone(), Arc::new(early));
+    let run = store
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let err = store.next_batch("research", &run.run_id).unwrap_err();
+    assert!(err.to_string().contains("historical scope"), "{err}");
 }

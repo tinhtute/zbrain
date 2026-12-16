@@ -164,7 +164,9 @@ pub fn extraction_contract() -> serde_json::Value {
                 "agent": "external-agent-name",
                 "claim_ids": ["clm_<32 lowercase hex chars>"]
             },
-            "operations": []
+            "operations": [
+                {"op": "add_subject", "slug": "example-subject", "kind": "concept", "aliases": ["Example"]}
+            ]
         }
     })
 }
@@ -304,10 +306,15 @@ impl DiscoveryStore {
                     ))
                 })?,
                 run.batch_byte_limit,
+                &run.created_at,
             )?;
-            let candidate_len = byte_length
-                .saturating_add(record.byte_length)
-                .saturating_add(usize::from(!selected_records.is_empty()));
+            let candidate_len = if selected_records.is_empty() {
+                2usize.saturating_add(record.byte_length)
+            } else {
+                byte_length
+                    .saturating_add(1)
+                    .saturating_add(record.byte_length)
+            };
             if !selected_records.is_empty() && candidate_len > run.batch_byte_limit {
                 break;
             }
@@ -365,6 +372,11 @@ impl DiscoveryStore {
         let _lock =
             acquire_workspace_lock(&self.paths, workspace, true).map_err(discovery_message)?;
         let mut run = self.read_run_unlocked(workspace, run_id)?;
+        if run.status == DISCOVERY_STATUS_INVALIDATED {
+            return Err(message(format!(
+                "ontology discovery run {run_id} is invalidated; acknowledgements are closed"
+            )));
+        }
         let Some(batch_snapshot) = run
             .batches
             .iter()
@@ -402,6 +414,19 @@ impl DiscoveryStore {
             {
                 return Err(message(format!(
                     "discovery acknowledgement proposal {proposal_id} has source claims outside batch {batch_id}"
+                )));
+            }
+        }
+        if proposal_id.is_empty() {
+            let submission_key = discovery_submission_key(run_id, batch_id);
+            let proposals =
+                ProposalStore::new(self.paths.clone()).list_proposals_unlocked(workspace)?;
+            if proposals
+                .iter()
+                .any(|proposal| proposal.submission_key == submission_key)
+            {
+                return Err(message(format!(
+                    "discovery batch {batch_id} already has a durable proposal; acknowledge that proposal instead of a blank result"
                 )));
             }
         }
@@ -477,6 +502,7 @@ impl DiscoveryStore {
                     ))
                 })?,
                 run.batch_byte_limit,
+                &run.created_at,
             )?);
         }
         Ok(materialize_batch_from_records(
@@ -554,7 +580,29 @@ impl DiscoveryStore {
     }
 }
 
-fn discovery_claim_record(claim: &Claim, byte_limit: usize) -> Result<DiscoveryClaim, ClaimError> {
+fn discovery_claim_record(
+    claim: &Claim,
+    byte_limit: usize,
+    as_of: &str,
+) -> Result<DiscoveryClaim, ClaimError> {
+    let horizon = parse_rfc3339(as_of)
+        .map_err(|err| message(format!("discovery as_of must be RFC3339: {err}")))?;
+    for (field, value) in [
+        ("created_at", &claim.created_at),
+        ("verified_at", &claim.verified_at),
+    ] {
+        if !value.is_empty() {
+            let timestamp = parse_rfc3339(value).map_err(|err| {
+                message(format!("claim {} {field} must be RFC3339: {err}", claim.id))
+            })?;
+            if timestamp > horizon {
+                return Err(message(format!(
+                    "claim {} {field} is after the discovery historical scope {as_of}",
+                    claim.id
+                )));
+            }
+        }
+    }
     let rendered = render_claim_markdown(claim)?;
     let mut record = DiscoveryClaim {
         id: claim.id.clone(),
@@ -573,6 +621,15 @@ fn discovery_claim_record(claim: &Claim, byte_limit: usize) -> Result<DiscoveryC
     record.byte_length = serde_json::to_vec(&record)
         .map_err(|err| message(format!("marshal discovery claim {}: {err}", claim.id)))?
         .len();
+    for _ in 0..4 {
+        let measured = serde_json::to_vec(&record)
+            .map_err(|err| message(format!("marshal discovery claim {}: {err}", claim.id)))?
+            .len();
+        if measured == record.byte_length {
+            break;
+        }
+        record.byte_length = measured;
+    }
     record.oversized = record.byte_length > byte_limit;
     Ok(record)
 }
@@ -743,6 +800,30 @@ fn validate_run_file(
                 )));
             }
         }
+    }
+    let mut position = 0usize;
+    let mut pending_batches = 0usize;
+    for batch in &run.batches {
+        if batch.status == DISCOVERY_BATCH_PENDING {
+            pending_batches += 1;
+        }
+        for claim_id in &batch.claim_ids {
+            if run.claim_ids.get(position) != Some(claim_id) {
+                return Err(message(
+                    "checkpoint batches must exactly cover the snapshot prefix in order",
+                ));
+            }
+            position += 1;
+        }
+    }
+    if pending_batches > 1 {
+        return Err(message("at most one discovery batch may be pending"));
+    }
+    if run.next_index != position {
+        return Err(message(format!(
+            "next_index {} does not match the checkpointed claim prefix length {position}",
+            run.next_index
+        )));
     }
     Ok(())
 }

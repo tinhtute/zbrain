@@ -106,6 +106,7 @@ pub struct Proposal {
     pub workspace: String,
     pub submission_key: String,
     pub base_digest: String,
+    pub digest: String,
     pub created_at: String,
     pub updated_at: String,
     pub status: String,
@@ -367,6 +368,73 @@ pub fn proposal_base_digest(paths: &Paths, workspace: &str) -> Result<String, Cl
     Ok(hex_digest(&encoded))
 }
 
+fn validate_discovery_source_reference(
+    paths: &Paths,
+    workspace: &str,
+    source: &ProposalSource,
+    operations: &[ProposalOperation],
+    reject_acknowledged: bool,
+) -> Result<(), ClaimError> {
+    if source.campaign_id.is_empty() {
+        return Ok(());
+    }
+    let run = DiscoveryStore::new(paths.clone())
+        .read_run_unlocked(workspace, &source.campaign_id)
+        .map_err(|err| message(format!("unknown proposal source campaign: {err}")))?;
+    if run.status == crate::ontology_discovery::DISCOVERY_STATUS_INVALIDATED {
+        return Err(message(format!(
+            "ontology discovery run {} is invalidated",
+            source.campaign_id
+        )));
+    }
+    if source.batch_id.is_empty() {
+        return Err(message(
+            "ontology discovery proposal source requires batch_id",
+        ));
+    }
+    let Some(batch) = run
+        .batches
+        .iter()
+        .find(|batch| batch.batch_id == source.batch_id)
+    else {
+        return Err(message(format!(
+            "proposal source batch {:?} is not part of discovery run {}",
+            source.batch_id, source.campaign_id
+        )));
+    };
+    if reject_acknowledged
+        && batch.status == crate::ontology_discovery::DISCOVERY_BATCH_ACKNOWLEDGED
+    {
+        return Err(message(format!(
+            "discovery batch {} is already acknowledged",
+            source.batch_id
+        )));
+    }
+    if source.claim_ids.is_empty() {
+        return Err(message(
+            "ontology discovery proposal source requires at least one source claim reference",
+        ));
+    }
+    for claim_id in &source.claim_ids {
+        if !batch.claim_ids.contains(claim_id) {
+            return Err(message(format!(
+                "proposal source claim {claim_id} is outside discovery batch {}",
+                source.batch_id
+            )));
+        }
+    }
+    for operation in operations {
+        if let ProposalOperation::LinkClaim { claim_id, .. } = operation {
+            if !source.claim_ids.contains(claim_id) {
+                return Err(message(format!(
+                    "link_claim source {claim_id} is not referenced in proposal source claim_ids"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compute the deterministic semantic preview against the workspace's current
 /// registry, profile and verified trusted claims. This function performs no
 /// writes.
@@ -390,39 +458,7 @@ pub fn preview_proposal_operations(
             scan.invalid.len()
         )));
     }
-    if !source.campaign_id.is_empty() {
-        let run = DiscoveryStore::new(paths.clone())
-            .read_run_unlocked(workspace, &source.campaign_id)
-            .map_err(|err| message(format!("unknown proposal source campaign: {err}")))?;
-        if source.batch_id.is_empty() {
-            return Err(message(
-                "ontology discovery proposal source requires batch_id",
-            ));
-        }
-        let Some(batch) = run
-            .batches
-            .iter()
-            .find(|batch| batch.batch_id == source.batch_id)
-        else {
-            return Err(message(format!(
-                "proposal source batch {:?} is not part of discovery run {}",
-                source.batch_id, source.campaign_id
-            )));
-        };
-        if source.claim_ids.is_empty() {
-            return Err(message(
-                "ontology discovery proposal source requires at least one source claim reference",
-            ));
-        }
-        for claim_id in &source.claim_ids {
-            if !batch.claim_ids.contains(claim_id) {
-                return Err(message(format!(
-                    "proposal source claim {claim_id} is outside discovery batch {}",
-                    source.batch_id
-                )));
-            }
-        }
-    }
+    validate_discovery_source_reference(paths, workspace, source, operations, true)?;
     Ok(preview_from_state(
         &registry,
         &profile,
@@ -763,7 +799,7 @@ fn preview_from_state(
     });
     issues.dedup();
     let valid = issues.is_empty();
-    let digest = preview_digest(valid, &issues, &changes, &noops);
+    let digest = preview_digest(valid, &issues, &changes, &noops, &operations);
     ProposalPreview {
         valid,
         issues,
@@ -809,6 +845,7 @@ fn preview_digest(
     issues: &[ValidationIssue],
     changes: &[ProposalChange],
     noops: &[ProposalChange],
+    operations: &[ProposalOperation],
 ) -> String {
     #[derive(Serialize)]
     struct DigestInput<'a> {
@@ -816,12 +853,15 @@ fn preview_digest(
         issues: &'a [ValidationIssue],
         changes: &'a [ProposalChange],
         noops: &'a [ProposalChange],
+        operations: &'a [ProposalOperation],
     }
+    let canonical_operations = canonical_operations(operations);
     let encoded = serde_json::to_vec(&DigestInput {
         valid,
         issues,
         changes,
         noops,
+        operations: &canonical_operations,
     })
     .unwrap_or_default();
     hex_digest(&encoded)
@@ -936,6 +976,13 @@ impl ProposalStore {
             &submission.source,
             &submission.operations,
         );
+        validate_discovery_source_reference(
+            &self.paths,
+            workspace,
+            &submission.source,
+            &submission.operations,
+            false,
+        )?;
         if let Some(existing) =
             self.find_by_submission_key_unlocked(workspace, &submission.submission_key)?
         {
@@ -988,6 +1035,7 @@ impl ProposalStore {
             workspace: workspace.into(),
             submission_key: submission.submission_key.clone(),
             base_digest: submission.base_digest.clone(),
+            digest: submission_digest.clone(),
             created_at: now.clone(),
             updated_at: now,
             status: PROPOSAL_STATUS_PENDING.into(),
@@ -1124,7 +1172,10 @@ impl ProposalStore {
         crate::approval::write_atomic_json(&path, &encoded, &proposal.id, "ontology proposal")
     }
 
-    fn list_proposals_unlocked(&self, workspace: &str) -> Result<Vec<Proposal>, ClaimError> {
+    pub(crate) fn list_proposals_unlocked(
+        &self,
+        workspace: &str,
+    ) -> Result<Vec<Proposal>, ClaimError> {
         let (_root, directory) = self.proposals_directory(workspace)?;
         let entries = match std::fs::read_dir(&directory) {
             Ok(entries) => entries,
@@ -1238,12 +1289,18 @@ fn validate_proposal_file(
         )));
     }
     validate_source_shape(&proposal.source)?;
+    if proposal.digest != proposal.digest() {
+        return Err(message(
+            "proposal digest does not match its submission contents",
+        ));
+    }
     if proposal.preview.digest
         != preview_digest(
             proposal.preview.valid,
             &proposal.preview.issues,
             &proposal.preview.changes,
             &proposal.preview.noops,
+            &proposal.operations,
         )
     {
         return Err(message(

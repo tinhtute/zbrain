@@ -755,6 +755,38 @@ fn stored_illegal_transition_edges_fail_closed() {
 }
 
 #[test]
+fn stored_operation_or_preview_tampering_fails_closed() {
+    let fixture = fixture("stored-content-tampering");
+    write_registry(&fixture, "");
+    let first = approved_claim(&fixture, "clm_a0000000000000000000000000000213", &[]);
+    let second = approved_claim(&fixture, "clm_a0000000000000000000000000000214", &[]);
+    let input = submission(
+        &fixture,
+        "tamper-content",
+        source(&first.id),
+        vec![ProposalOperation::LinkClaim {
+            claim_id: first.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    let store = ProposalStore::new(fixture.paths.clone());
+    let staged = store.stage_proposal("research", &input).unwrap();
+    let path = fixture
+        .paths
+        .workspaces_dir
+        .join("research/ontology/proposals")
+        .join(format!("{}.json", staged.proposal_id));
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["operations"][0]["claim_id"] = serde_json::json!(second.id);
+    std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let err = store
+        .read_proposal("research", &staged.proposal_id)
+        .unwrap_err();
+    assert!(err.to_string().contains("digest"), "{err}");
+}
+
+#[test]
 fn proposal_base_digest_is_workspace_scoped() {
     let fixture = fixture("workspace-scoped-base");
     write_registry(&fixture, "");
