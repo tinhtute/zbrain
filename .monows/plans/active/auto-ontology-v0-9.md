@@ -54,7 +54,7 @@ p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_ac
   - Recovery/journal semantics touch trust and indexing and need focused fault-injection tests.
 - recovery: revert branch commits; master remains unchanged.
 - phase_slug: `wave1-foundation`
-  status: planned
+  status: in-progress
   - goal: R1 | depends_on: none
   - surfaces: `crates/zbrain/src/ontology.rs`, `eval.rs`, `cli.rs`, `lint.rs`, ontology tests/docs | avoided: trusted claim mutation paths beyond read/validation
   - escalate_when: requirements force schema migration or global preferences, both explicitly out of scope
@@ -104,6 +104,8 @@ p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_ac
   - phase check: `test -f crates/zbrain/tests/ontology_acceptance.rs && cargo test -p zbrain --test ontology_acceptance`
 
 ## Log
+- 2026-12-16T15:58:12Z — wave1-foundation — start — start wave1 foundation: ontology compatibility, profile, competency questions, CLI inspection
+- 2026-12-16T15:58:12Z — plan — decision — baseline: 9a7cf62c94e1423f04ddedc7675a9aad1b5df4e9 test -f crates/zbrain/tests/ontology_cli.rs && cargo test -p zbrain --test ontology_cli rc=1
 
 ## Current State and Next Action
 - lifecycle_status: planned

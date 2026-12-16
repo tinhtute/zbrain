@@ -199,7 +199,7 @@ pub fn trusted_query(
     Ok(response)
 }
 
-fn trusted_query_unrecorded(
+pub(crate) fn trusted_query_unrecorded(
     paths: &Paths,
     options: TrustedQueryOptions,
 ) -> Result<TrustedQueryResponse, IndexError> {

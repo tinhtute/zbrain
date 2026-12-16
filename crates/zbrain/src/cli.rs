@@ -219,6 +219,7 @@ impl App {
             }
             "setup" => self.run_setup(&args[1..]),
             "workspace" => self.run_workspace(&args[1..]),
+            "ontology" => self.run_ontology(&args[1..]),
             "evidence" => self.run_evidence(&args[1..]),
             "claim" => self.run_claim(&args[1..]),
             "upgrade" => self.run_upgrade(&args[1..]),
@@ -1665,6 +1666,174 @@ impl App {
         )
     }
 
+    fn run_ontology(&mut self, args: &[String]) -> Result<(), CliError> {
+        if args.is_empty() {
+            return Err(CliError::usage(
+                "ontology requires a subcommand: status, init, or validate",
+            ));
+        }
+        if help_requested(args) {
+            self.print_ontology_help();
+            return Ok(());
+        }
+        if args[0].starts_with('-') {
+            return Err(unknown_flag(&args[0]));
+        }
+        match args[0].as_str() {
+            "status" => {
+                if help_requested(&args[1..]) {
+                    self.print_ontology_status_help();
+                    return Ok(());
+                }
+                let workspace = self.parse_ontology_workspace(&args[1..], "status")?;
+                let status = self.ontology_status(&workspace)?;
+                write_json(&mut self.stdout, &status)
+            }
+            "validate" => {
+                if help_requested(&args[1..]) {
+                    self.print_ontology_validate_help();
+                    return Ok(());
+                }
+                let workspace = self.parse_ontology_workspace(&args[1..], "validate")?;
+                let status = self.ontology_status(&workspace)?;
+                #[derive(Serialize)]
+                struct OntologyValidation {
+                    schema_version: u32,
+                    workspace: String,
+                    valid: bool,
+                    registry_problems: Vec<String>,
+                    profile_problems: Vec<String>,
+                    competency_problems: Vec<String>,
+                }
+                let valid = status.registry_problems.is_empty()
+                    && status.profile_problems.is_empty()
+                    && status.competency_problems.is_empty();
+                write_json(
+                    &mut self.stdout,
+                    &OntologyValidation {
+                        schema_version: 1,
+                        workspace,
+                        valid,
+                        registry_problems: status.registry_problems,
+                        profile_problems: status.profile_problems,
+                        competency_problems: status.competency_problems,
+                    },
+                )
+            }
+            "init" => {
+                if help_requested(&args[1..]) {
+                    self.print_ontology_init_help();
+                    return Ok(());
+                }
+                let workspace = self.parse_ontology_workspace(&args[1..], "init")?;
+                self.run_ontology_init(&workspace)
+            }
+            other => Err(CliError::failure(format!(
+                "unknown ontology subcommand: {other}"
+            ))),
+        }
+    }
+
+    fn parse_ontology_workspace(
+        &mut self,
+        args: &[String],
+        subcommand: &str,
+    ) -> Result<String, CliError> {
+        let parsed = parse_flags(args, &["workspace"])?;
+        if !parsed.rest.is_empty() {
+            return Err(CliError::usage(format!(
+                "usage: zbrain ontology {subcommand} [--workspace <name>]"
+            )));
+        }
+        self.resolve_workspace(parsed.single("workspace"))
+    }
+
+    fn ontology_status(&self, workspace: &str) -> Result<OntologyStatus, CliError> {
+        let registry = crate::ontology::Registry::load(&self.paths, workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        let profile = crate::ontology::WorkspaceProfile::load(&self.paths, workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        let competency = crate::ontology::CompetencyQuestions::load(&self.paths, workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        let registry_path = crate::boundary::resolve_workspace_path(
+            &self.paths,
+            workspace,
+            crate::ontology::SUBJECTS_PATH,
+        )
+        .map_err(|err| CliError::failure(err.to_string()))?;
+        let registry_present = std::fs::symlink_metadata(&registry_path).is_ok();
+        let alias_count = registry
+            .subjects
+            .values()
+            .map(|subject| subject.aliases.len())
+            .sum();
+        Ok(OntologyStatus {
+            schema_version: 1,
+            workspace: workspace.to_string(),
+            registry_present,
+            subject_count: registry.subjects.len(),
+            alias_count,
+            registry_problems: registry.problems,
+            profile_present: profile.present,
+            allowed_kinds: profile.allowed_kinds.into_iter().collect(),
+            profile_problems: profile.problems,
+            competency_present: competency.present,
+            evaluation_count: competency.evaluation.len(),
+            discovery_input_count: competency.discovery_inputs.len(),
+            competency_problems: competency.problems,
+        })
+    }
+
+    fn run_ontology_init(&mut self, workspace: &str) -> Result<(), CliError> {
+        let root = crate::boundary::validate_workspace(&self.paths, workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        let ontology_dir = root.join("ontology");
+        crate::paths::mkdir_all(&ontology_dir, crate::paths::RUNTIME_DIRECTORY_MODE)
+            .map_err(|err| CliError::failure(err.to_string()))?;
+        let files = [
+            (crate::ontology::SUBJECTS_PATH, "version: 1\nsubjects: {}\n"),
+            (
+                crate::ontology::PROFILE_PATH,
+                "version: 1\nallowed_kinds: [system, component, concept, tool, team, project]\n",
+            ),
+            (
+                crate::ontology::COMPETENCY_PATH,
+                "version: 1\nevaluation: []\ndiscovery_inputs: []\n",
+            ),
+        ];
+        let mut created = Vec::new();
+        let mut preserved = Vec::new();
+        for (relative, contents) in files {
+            let path = crate::boundary::resolve_workspace_path(&self.paths, workspace, relative)
+                .map_err(|err| CliError::failure(err.to_string()))?;
+            match write_new_file(&path, contents.as_bytes()) {
+                Ok(true) => created.push(relative.to_string()),
+                Ok(false) => preserved.push(relative.to_string()),
+                Err(err) => {
+                    return Err(CliError::failure(format!(
+                        "write ontology file {relative}: {err}"
+                    )))
+                }
+            }
+        }
+        #[derive(Serialize)]
+        struct OntologyInit {
+            schema_version: u32,
+            workspace: String,
+            created: Vec<String>,
+            preserved: Vec<String>,
+        }
+        write_json(
+            &mut self.stdout,
+            &OntologyInit {
+                schema_version: 1,
+                workspace: workspace.to_string(),
+                created,
+                preserved,
+            },
+        )
+    }
+
     fn run_workspace(&mut self, args: &[String]) -> Result<(), CliError> {
         if args.is_empty() {
             return Err(CliError::usage(
@@ -1728,6 +1897,39 @@ impl App {
             .map_err(|err| CliError::failure(err.to_string()))?;
         Ok(name)
     }
+}
+
+#[derive(Serialize)]
+struct OntologyStatus {
+    schema_version: u32,
+    workspace: String,
+    registry_present: bool,
+    subject_count: usize,
+    alias_count: usize,
+    registry_problems: Vec<String>,
+    profile_present: bool,
+    allowed_kinds: Vec<String>,
+    profile_problems: Vec<String>,
+    competency_present: bool,
+    evaluation_count: usize,
+    discovery_input_count: usize,
+    competency_problems: Vec<String>,
+}
+
+/// Create `path` without ever replacing an existing ontology file. The mode
+/// is restricted at creation so a racing reader cannot see looser permissions.
+fn write_new_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    file.write_all(contents)?;
+    file.sync_all()?;
+    Ok(true)
 }
 
 struct StderrWriter;
@@ -1925,6 +2127,7 @@ impl App {
              \x20 setup\n\
              \x20 workspace create <name>\n\
              \x20 workspace current\n\
+             \x20 ontology status|init|validate [--workspace <name>]\n\
              \x20 evidence add --file <path> --origin <uri-or-path> [--media-type <type>] [--workspace <name>]\n\
              \x20 evidence check [--workspace <name>]\n\
              \x20 claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n\
@@ -1979,6 +2182,34 @@ impl App {
         let _ = write!(
             self.stdout,
             "Usage: zbrain workspace current\n\nPrint the active workspace as JSON.\n"
+        );
+    }
+
+    fn print_ontology_help(&mut self) {
+        let _ = write!(
+            self.stdout,
+            "Usage:\n  zbrain ontology status [--workspace <name>]\n  zbrain ontology init [--workspace <name>]\n  zbrain ontology validate [--workspace <name>]\n\nInspect and initialize the workspace-local advisory ontology configuration.\n"
+        );
+    }
+
+    fn print_ontology_status_help(&mut self) {
+        let _ = write!(
+            self.stdout,
+            "Usage: zbrain ontology status [--workspace <name>]\n\nPrint registry, profile and competency-question health as JSON. Status is read-only and writes nothing.\n"
+        );
+    }
+
+    fn print_ontology_init_help(&mut self) {
+        let _ = write!(
+            self.stdout,
+            "Usage: zbrain ontology init [--workspace <name>]\n\nCreate missing ontology/subjects.yaml, ontology/profile.yaml and ontology/competency.yaml. Existing files are preserved byte-for-byte, so repeated init is safe.\n"
+        );
+    }
+
+    fn print_ontology_validate_help(&mut self) {
+        let _ = write!(
+            self.stdout,
+            "Usage: zbrain ontology validate [--workspace <name>]\n\nValidate ontology configuration files and print structured problems as JSON. Validation is read-only.\n"
         );
     }
 

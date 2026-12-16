@@ -279,6 +279,336 @@ impl Registry {
     }
 }
 
+/// Workspace-local ontology discovery profile, `ontology/profile.yaml`.
+/// The file is optional. It scopes discovery/proposal rules; it is not a
+/// trusted-knowledge input and never changes claim verification by itself.
+pub const PROFILE_PATH: &str = "ontology/profile.yaml";
+pub const PROFILE_VERSION: i64 = 1;
+
+/// Workspace-local competency questions, `ontology/competency.yaml`.
+pub const COMPETENCY_PATH: &str = "ontology/competency.yaml";
+pub const COMPETENCY_VERSION: i64 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceProfile {
+    /// Whether `ontology/profile.yaml` exists. A missing file uses all v1 kinds.
+    pub present: bool,
+    pub allowed_kinds: BTreeSet<String>,
+    pub problems: Vec<String>,
+}
+
+impl Default for WorkspaceProfile {
+    fn default() -> Self {
+        Self {
+            present: false,
+            allowed_kinds: SUBJECT_KINDS.iter().map(|kind| kind.to_string()).collect(),
+            problems: Vec::new(),
+        }
+    }
+}
+
+impl WorkspaceProfile {
+    /// Loads the optional profile. Missing means the v1 default profile;
+    /// malformed content is reported and restrictive input is not invented.
+    pub fn load(paths: &Paths, workspace: &str) -> Result<WorkspaceProfile, ClaimError> {
+        let path = resolve_workspace_path(paths, workspace, PROFILE_PATH).map_err(message)?;
+        match read_bounded_file(&path, PROFILE_PATH)? {
+            Some(bytes) => Ok(WorkspaceProfile::parse(&bytes)),
+            None => Ok(WorkspaceProfile::default()),
+        }
+    }
+
+    pub fn parse(bytes: &[u8]) -> WorkspaceProfile {
+        let mut profile = WorkspaceProfile {
+            present: true,
+            ..WorkspaceProfile::default()
+        };
+        let document = match crate::yaml::de::document(bytes) {
+            Ok(document) => document,
+            Err(err) => {
+                profile.allowed_kinds.clear();
+                profile.problem(format!("cannot be parsed: {err}"));
+                return profile;
+            }
+        };
+        match document.get("version") {
+            Some(Yaml::Integer(PROFILE_VERSION)) => {}
+            other => {
+                profile.allowed_kinds.clear();
+                profile.problem(format!(
+                    "version must be {PROFILE_VERSION}, got {}",
+                    other.map(describe).unwrap_or_else(|| "nothing".into())
+                ));
+                return profile;
+            }
+        }
+        let mut explicit_kinds: Option<BTreeSet<String>> = None;
+        for (key, value) in document {
+            match key.as_str() {
+                "version" => {}
+                "allowed_kinds" => match string_or_list(&value) {
+                    Some(values) => {
+                        let mut kinds = BTreeSet::new();
+                        for kind in values {
+                            if SUBJECT_KINDS.contains(&kind.as_str()) {
+                                kinds.insert(kind);
+                            } else {
+                                profile.problem(format!(
+                                    "allowed kind {kind:?} is not one of {}",
+                                    SUBJECT_KINDS.join(", ")
+                                ));
+                            }
+                        }
+                        explicit_kinds = Some(kinds);
+                    }
+                    None => {
+                        profile.problem(
+                            "allowed_kinds must be a string or a list of strings".to_string(),
+                        );
+                        explicit_kinds = Some(BTreeSet::new());
+                    }
+                },
+                other => profile.problem(format!("unknown top-level field {other:?}")),
+            }
+        }
+        if let Some(kinds) = explicit_kinds {
+            profile.allowed_kinds = kinds;
+        }
+        profile
+    }
+
+    pub fn allows_kind(&self, kind: &str) -> bool {
+        self.allowed_kinds.contains(kind)
+    }
+
+    fn problem(&mut self, text: String) {
+        self.problems.push(format!("{PROFILE_PATH}: {text}"));
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompetencyQuestion {
+    pub id: String,
+    pub question: String,
+    pub expect_claim_ids: Vec<String>,
+    pub expect_gap: bool,
+    /// Optional RFC3339 historical scope passed through to trusted retrieval.
+    pub as_of: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompetencyQuestions {
+    pub present: bool,
+    pub evaluation: Vec<CompetencyQuestion>,
+    /// Free-form prompts used only as discovery input, never mixed into the
+    /// evaluation set.
+    pub discovery_inputs: Vec<String>,
+    pub problems: Vec<String>,
+}
+
+impl CompetencyQuestions {
+    pub fn load(paths: &Paths, workspace: &str) -> Result<CompetencyQuestions, ClaimError> {
+        let path = resolve_workspace_path(paths, workspace, COMPETENCY_PATH).map_err(message)?;
+        match read_bounded_file(&path, COMPETENCY_PATH)? {
+            Some(bytes) => Ok(CompetencyQuestions::parse(&bytes)),
+            None => Ok(CompetencyQuestions::default()),
+        }
+    }
+
+    pub fn parse(bytes: &[u8]) -> CompetencyQuestions {
+        let mut competency = CompetencyQuestions {
+            present: true,
+            ..CompetencyQuestions::default()
+        };
+        let document = match crate::yaml::de::document(bytes) {
+            Ok(document) => document,
+            Err(err) => {
+                competency.problem(format!("cannot be parsed: {err}"));
+                return competency;
+            }
+        };
+        match document.get("version") {
+            Some(Yaml::Integer(COMPETENCY_VERSION)) => {}
+            other => {
+                competency.problem(format!(
+                    "version must be {COMPETENCY_VERSION}, got {}",
+                    other.map(describe).unwrap_or_else(|| "nothing".into())
+                ));
+                return competency;
+            }
+        }
+        for (key, value) in document {
+            match key.as_str() {
+                "version" => {}
+                "evaluation" => parse_evaluation_entries(&value, &mut competency),
+                "discovery_inputs" => match string_or_list(&value) {
+                    Some(values) => competency.discovery_inputs = values,
+                    None => competency.problem(
+                        "discovery_inputs must be a string or a list of strings".to_string(),
+                    ),
+                },
+                other => competency.problem(format!("unknown top-level field {other:?}")),
+            }
+        }
+        competency
+    }
+
+    fn problem(&mut self, text: String) {
+        self.problems.push(format!("{COMPETENCY_PATH}: {text}"));
+    }
+}
+
+fn parse_evaluation_entries(value: &Yaml, competency: &mut CompetencyQuestions) {
+    let entries = match value {
+        Yaml::Array(entries) => entries,
+        other => {
+            competency.problem(format!(
+                "evaluation must be a sequence, got {}",
+                describe(other)
+            ));
+            return;
+        }
+    };
+    let mut seen = BTreeSet::new();
+    for entry in entries {
+        let Yaml::Hash(fields) = entry else {
+            competency.problem(format!(
+                "evaluation entry must be a mapping, got {}",
+                describe(entry)
+            ));
+            continue;
+        };
+        let mut strings = BTreeMap::new();
+        let mut expect_gap = false;
+        let mut expect_claim_ids = Vec::new();
+        let mut valid_shape = true;
+        for (key, value) in fields {
+            let Yaml::String(name) = key else {
+                competency.problem(format!(
+                    "evaluation entry field {} must be a string",
+                    describe(key)
+                ));
+                valid_shape = false;
+                continue;
+            };
+            match name.as_str() {
+                "id" | "question" | "as_of" => match value {
+                    Yaml::String(text) => {
+                        strings.insert(name.clone(), text.clone());
+                    }
+                    other => {
+                        competency.problem(format!(
+                            "evaluation entry {name} must be a string, got {}",
+                            describe(other)
+                        ));
+                        valid_shape = false;
+                    }
+                },
+                "expect_claims" => match string_or_list(value) {
+                    Some(values) => expect_claim_ids = values,
+                    None => {
+                        competency.problem(
+                            "evaluation entry expect_claims must be a string or list of strings"
+                                .to_string(),
+                        );
+                        valid_shape = false;
+                    }
+                },
+                "expect_gap" => match value {
+                    Yaml::Boolean(flag) => expect_gap = *flag,
+                    other => {
+                        competency.problem(format!(
+                            "evaluation entry expect_gap must be a boolean, got {}",
+                            describe(other)
+                        ));
+                        valid_shape = false;
+                    }
+                },
+                other => {
+                    competency.problem(format!("evaluation entry has unknown field {other:?}"))
+                }
+            }
+        }
+        if !valid_shape {
+            continue;
+        }
+        let id = strings.get("id").cloned().unwrap_or_default();
+        let question = strings.get("question").cloned().unwrap_or_default();
+        let as_of = strings.get("as_of").cloned().unwrap_or_default();
+        if !is_subject_slug(&id) {
+            competency.problem(format!(
+                "evaluation id {id:?} must be lowercase letters, digits and single hyphens"
+            ));
+            continue;
+        }
+        if !seen.insert(id.clone()) {
+            competency.problem(format!("evaluation id {id:?} is duplicated"));
+            continue;
+        }
+        if question.trim().is_empty() {
+            competency.problem(format!("evaluation {id:?} question must not be empty"));
+            continue;
+        }
+        let mut malformed_id = false;
+        for claim_id in &expect_claim_ids {
+            if !crate::claims::is_claim_id(claim_id) {
+                competency.problem(format!(
+                    "evaluation {id:?} expected claim id {claim_id:?} must match clm_<32 lowercase hex chars>"
+                ));
+                malformed_id = true;
+            }
+        }
+        if malformed_id {
+            continue;
+        }
+        if expect_gap && !expect_claim_ids.is_empty() {
+            competency.problem(format!(
+                "evaluation {id:?} cannot expect both a gap and claim ids"
+            ));
+            continue;
+        }
+        if !expect_gap && expect_claim_ids.is_empty() {
+            competency.problem(format!(
+                "evaluation {id:?} must expect claim ids or set expect_gap: true"
+            ));
+            continue;
+        }
+        if !as_of.is_empty() && chrono::DateTime::parse_from_rfc3339(&as_of).is_err() {
+            competency.problem(format!(
+                "evaluation {id:?} as_of must be an RFC3339 timestamp"
+            ));
+            continue;
+        }
+        competency.evaluation.push(CompetencyQuestion {
+            id,
+            question,
+            expect_claim_ids,
+            expect_gap,
+            as_of,
+        });
+    }
+}
+
+fn read_bounded_file(
+    path: &std::path::Path,
+    relative: &str,
+) -> Result<Option<Vec<u8>>, ClaimError> {
+    let info = match std::fs::symlink_metadata(path) {
+        Ok(info) => info,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(ClaimError::Io(err)),
+    };
+    if !info.file_type().is_file() {
+        return Err(message(format!("{relative} must be a regular file")));
+    }
+    if info.len() > MAX_REGISTRY_BYTES {
+        return Err(message(format!(
+            "{relative} exceeds {MAX_REGISTRY_BYTES} bytes"
+        )));
+    }
+    Ok(Some(std::fs::read(path)?))
+}
+
 pub fn is_subject_slug(value: &str) -> bool {
     !value.is_empty()
         && value.split('-').all(|part| {
@@ -427,5 +757,66 @@ subjects:
             assert!(registry.subjects.is_empty());
             assert_eq!(registry.problems.len(), 1, "{:?}", registry.problems);
         }
+    }
+
+    #[test]
+    fn profile_defaults_to_all_v1_kinds_and_scopes_explicit_kinds() {
+        let missing = WorkspaceProfile::default();
+        assert!(!missing.present);
+        for kind in SUBJECT_KINDS {
+            assert!(missing.allows_kind(kind));
+        }
+
+        let scoped = WorkspaceProfile::parse(b"version: 1\nallowed_kinds: [system, concept]\n");
+        assert!(scoped.problems.is_empty(), "{:?}", scoped.problems);
+        assert!(scoped.present);
+        assert!(scoped.allows_kind("system"));
+        assert!(scoped.allows_kind("concept"));
+        assert!(!scoped.allows_kind("tool"));
+    }
+
+    #[test]
+    fn profile_rejects_invented_kinds_without_inventing_defaults() {
+        let malformed = WorkspaceProfile::parse(b"version: 1\nallowed_kinds: [system, widget]\n");
+        assert!(malformed.allows_kind("system"));
+        assert!(!malformed.allows_kind("widget"));
+        assert!(malformed.problems.iter().any(|p| p.contains("widget")));
+
+        let wrong_version = WorkspaceProfile::parse(b"version: 2\nallowed_kinds: [system]\n");
+        assert!(!wrong_version.allows_kind("system"));
+        assert_eq!(wrong_version.problems.len(), 1);
+    }
+
+    #[test]
+    fn competency_questions_keep_evaluation_separate_from_discovery() {
+        let parsed = CompetencyQuestions::parse(
+            b"version: 1\nevaluation:\n  - id: historical-deploy\n    question: What was the deployment gate?\n    expect_claims: [clm_0123456789abcdef0123456789abcdef]\n    as_of: 2026-01-01T00:00:00Z\n  - id: current-unknown\n    question: What is the current owner?\n    expect_gap: true\ndiscovery_inputs:\n  - Find subsystem names in approved claims.\n",
+        );
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        assert_eq!(parsed.evaluation.len(), 2);
+        assert_eq!(parsed.evaluation[0].as_of, "2026-01-01T00:00:00Z");
+        assert_eq!(
+            parsed.evaluation[0].expect_claim_ids,
+            vec!["clm_0123456789abcdef0123456789abcdef"]
+        );
+        assert!(parsed.evaluation[1].expect_gap);
+        assert_eq!(parsed.discovery_inputs.len(), 1);
+    }
+
+    #[test]
+    fn competency_questions_reject_foreign_shape_and_bad_ids() {
+        let parsed = CompetencyQuestions::parse(
+            b"version: 1\nevaluation:\n  - id: bad\n    question: unsupported\n    expect_claims: [evd_0123456789abcdef0123456789abcdef]\n  - id: bad\n    question: duplicate\n    expect_gap: true\n  - id: mixed\n    question: mixed\n    expect_gap: true\n    expect_claims: [clm_0123456789abcdef0123456789abcdef]\n",
+        );
+        assert!(parsed.evaluation.is_empty());
+        let problems = parsed.problems.join("\n");
+        assert!(
+            problems.contains("must match clm_<32 lowercase hex chars>"),
+            "{problems}"
+        );
+        assert!(
+            problems.contains("cannot expect both a gap and claim ids"),
+            "{problems}"
+        );
     }
 }

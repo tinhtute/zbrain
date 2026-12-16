@@ -1,0 +1,290 @@
+//! Wave 1 ontology acceptance: registry compatibility, workspace profiles,
+//! competency questions, and read-only/idempotent ontology CLI inspection.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use chrono::{TimeZone, Utc};
+use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
+use zbrain::clock::FixedClock;
+use zbrain::config::ensure_config;
+use zbrain::index::IndexStore;
+use zbrain::ontology::{CompetencyQuestions, Registry, WorkspaceProfile};
+use zbrain::paths::{Options, Paths};
+use zbrain::workspace::create_workspace;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "zbrain-ontology-cli-{}-{}-{name}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn zbrain(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_zbrain"))
+        .args(args)
+        .env("ZBRAIN_HOME", dir.join("runtime"))
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .env("HOME", dir)
+        .output()
+        .unwrap()
+}
+
+fn zbrain_ok(dir: &Path, args: &[&str]) -> serde_json::Value {
+    let output = zbrain(dir, args);
+    assert!(
+        output.status.success(),
+        "zbrain {args:?} failed: {}\nstdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "zbrain {args:?} stdout is not json: {err}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+fn cli_workspace(name: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    for args in [&["setup"][..], &["workspace", "create", "research"][..]] {
+        let output = zbrain(&dir, args);
+        assert!(
+            output.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    dir
+}
+
+fn workspace_file(dir: &Path, workspace: &str, relative: &str) -> PathBuf {
+    dir.join("runtime/workspaces")
+        .join(workspace)
+        .join(relative)
+}
+
+fn file_snapshot(root: &Path) -> BTreeMap<String, (Vec<u8>, u32)> {
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            for (name, value) in file_snapshot(&path) {
+                files.insert(
+                    format!("{}/{name}", path.file_name().unwrap().to_string_lossy()),
+                    value,
+                );
+            }
+        } else {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            files.insert(
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                (std::fs::read(&path).unwrap(), mode),
+            );
+        }
+    }
+    files
+}
+
+#[test]
+fn missing_registry_is_empty_and_v1_aliases_keep_resolving() {
+    let dir = cli_workspace("missing-registry");
+    let status = zbrain_ok(&dir, &["ontology", "status"]);
+    assert_eq!(status["registry_present"], false);
+    assert_eq!(status["subject_count"], 0);
+    assert_eq!(status["registry_problems"], serde_json::json!([]));
+
+    let registry = Registry::parse(
+        b"version: 1\nsubjects:\n  deploy-pipeline:\n    kind: system\n    aliases: [Deploy, deployment]\n",
+    );
+    assert!(registry.problems.is_empty());
+    for value in ["deploy-pipeline", "deploy", " Deployment "] {
+        assert_eq!(
+            registry.resolve(value).map(|subject| subject.slug.as_str()),
+            Some("deploy-pipeline")
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn init_is_repeatable_and_status_writes_nothing() {
+    let dir = cli_workspace("init-repeatable");
+    let first = zbrain_ok(&dir, &["ontology", "init"]);
+    assert_eq!(
+        first["created"],
+        serde_json::json!([
+            "ontology/subjects.yaml",
+            "ontology/profile.yaml",
+            "ontology/competency.yaml"
+        ])
+    );
+    assert_eq!(first["preserved"], serde_json::json!([]));
+
+    let subjects = workspace_file(&dir, "research", "ontology/subjects.yaml");
+    let custom = b"version: 1\nsubjects:\n  deploy-pipeline: {kind: system, aliases: [deploy]}\n";
+    std::fs::write(&subjects, custom).unwrap();
+    let before = file_snapshot(&dir.join("runtime/workspaces/research"));
+    let status = zbrain_ok(&dir, &["ontology", "status"]);
+    assert_eq!(status["subject_count"], 1);
+    assert_eq!(status["alias_count"], 1);
+    let after = file_snapshot(&dir.join("runtime/workspaces/research"));
+    assert_eq!(before, after, "ontology status wrote workspace state");
+
+    let second = zbrain_ok(&dir, &["ontology", "init"]);
+    assert_eq!(second["created"], serde_json::json!([]));
+    assert_eq!(
+        second["preserved"],
+        serde_json::json!([
+            "ontology/subjects.yaml",
+            "ontology/profile.yaml",
+            "ontology/competency.yaml"
+        ])
+    );
+    assert_eq!(std::fs::read(&subjects).unwrap(), custom);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn workspace_profiles_are_independent_and_validate_reports_malformed_input() {
+    let dir = cli_workspace("profiles-independent");
+    let output = zbrain(&dir, &["workspace", "create", "other"]);
+    assert!(output.status.success());
+    for workspace in ["research", "other"] {
+        zbrain_ok(&dir, &["ontology", "init", "--workspace", workspace]);
+    }
+    std::fs::write(
+        workspace_file(&dir, "research", "ontology/profile.yaml"),
+        "version: 1\nallowed_kinds: [system]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace_file(&dir, "other", "ontology/profile.yaml"),
+        "version: 1\nallowed_kinds: [concept]\n",
+    )
+    .unwrap();
+
+    let research = zbrain_ok(&dir, &["ontology", "status", "--workspace", "research"]);
+    let other = zbrain_ok(&dir, &["ontology", "status", "--workspace", "other"]);
+    assert_eq!(research["allowed_kinds"], serde_json::json!(["system"]));
+    assert_eq!(other["allowed_kinds"], serde_json::json!(["concept"]));
+
+    std::fs::write(
+        workspace_file(&dir, "research", "ontology/profile.yaml"),
+        "version: 1\nallowed_kinds: [widget]\n",
+    )
+    .unwrap();
+    let validation = zbrain_ok(&dir, &["ontology", "validate", "--workspace", "research"]);
+    assert_eq!(validation["valid"], false);
+    assert!(
+        validation["profile_problems"]
+            .as_str()
+            .map(|text| text.contains("widget"))
+            .unwrap_or_else(|| validation["profile_problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row.as_str().unwrap().contains("widget"))),
+        "{}",
+        validation
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn at() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 8, 1, 9, 0, 0).unwrap()
+}
+
+struct LibraryFixture {
+    dir: PathBuf,
+    paths: Paths,
+}
+
+impl Drop for LibraryFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn library_fixture(name: &str) -> LibraryFixture {
+    let dir = temp_dir(name);
+    let mut paths = Paths::resolve(Options {
+        cwd: Some(dir.join("project")),
+        home_dir: Some(dir.clone()),
+        runtime_dir: Some(dir.join("runtime")),
+    })
+    .unwrap();
+    paths.key_dir = dir.join("xdg/zbrain-keys");
+    ensure_config(&paths.config_file).unwrap();
+    zbrain::assets::extract_bundled_assets(&paths).unwrap();
+    create_workspace(&paths, "research", &FixedClock::new(at())).unwrap();
+    zbrain::signing::KeyStore::init(&paths, at()).unwrap();
+    LibraryFixture { dir, paths }
+}
+
+#[test]
+fn competency_fixture_accepts_historical_answer_and_requires_current_gap() {
+    let fixture = library_fixture("competency-eval");
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let claim = store
+        .write_draft(
+            "research",
+            Claim {
+                claim_type: OKF_CLAIM_TYPE.to_string(),
+                id: "clm_a0000000000000000000000000000100".to_string(),
+                tier: "projects".to_string(),
+                status: CLAIM_STATUS_DRAFT.to_string(),
+                title: "Canary Gate".to_string(),
+                basis: CLAIM_BASIS_OWNER.to_string(),
+                created_at: "2026-08-01T09:00:00Z".to_string(),
+                created_by: "owner".to_string(),
+                body: "canary gate holds each build\n".to_string(),
+                ..Claim::default()
+            },
+        )
+        .unwrap();
+    let approved = store.approve("research", &claim.id).unwrap();
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+
+    let text = format!(
+        "version: 1\nevaluation:\n  - id: historical-canary\n    question: canary gate\n    expect_claims: [{}]\n    as_of: 2026-08-01T10:00:00Z\n  - id: unsupported-current\n    question: impossible zxqvocabulary\n    expect_gap: true\ndiscovery_inputs:\n  - Discover subsystem names.\n",
+        approved.id
+    );
+    let questions = CompetencyQuestions::parse(text.as_bytes());
+    assert!(questions.problems.is_empty(), "{:?}", questions.problems);
+    assert_eq!(questions.discovery_inputs.len(), 1);
+    let results = zbrain::eval::evaluate_competency_questions(
+        &fixture.paths,
+        "research",
+        &questions.evaluation,
+    )
+    .unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results[0].pass, "historical result: {:?}", results[0]);
+    assert_eq!(results[0].status, "ready");
+    assert!(results[1].pass, "gap result: {:?}", results[1]);
+    assert_eq!(results[1].status, "gap");
+}
+
+#[test]
+fn profile_load_missing_is_default_and_scoped_parse_is_workspace_local() {
+    let default = WorkspaceProfile::default();
+    assert!(default.allows_kind("system"));
+    assert!(default.allows_kind("project"));
+    let scoped = WorkspaceProfile::parse(b"version: 1\nallowed_kinds: [concept]\n");
+    assert!(scoped.allows_kind("concept"));
+    assert!(!scoped.allows_kind("system"));
+}

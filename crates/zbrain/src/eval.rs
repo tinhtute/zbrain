@@ -329,6 +329,66 @@ fn erfc(x: f64) -> f64 {
     1.0 - erf(x)
 }
 
+/// Deterministic result for one competency question. Evaluation is exact
+/// expectation matching over trusted retrieval, not model grading.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CompetencyQuestionResult {
+    pub id: String,
+    pub question: String,
+    pub expected_claim_ids: Vec<String>,
+    pub expected_gap: bool,
+    pub status: String,
+    pub returned_claim_ids: Vec<String>,
+    pub pass: bool,
+}
+
+/// Evaluate competency questions against the fail-closed trusted query path.
+/// Gap answers are not appended to the user-facing gap ledger: evaluation is
+/// a fixture run, not a user knowledge request.
+pub fn evaluate_competency_questions(
+    paths: &crate::paths::Paths,
+    workspace: &str,
+    questions: &[crate::ontology::CompetencyQuestion],
+) -> Result<Vec<CompetencyQuestionResult>, crate::index::IndexError> {
+    let mut results = Vec::new();
+    for question in questions {
+        let limit = question.expect_claim_ids.len().max(10) as i64;
+        let response = crate::query::trusted_query_unrecorded(
+            paths,
+            crate::query::TrustedQueryOptions {
+                workspace: workspace.to_string(),
+                query: question.question.clone(),
+                limit,
+                as_of: question.as_of.clone(),
+                ..crate::query::TrustedQueryOptions::default()
+            },
+        )?;
+        let returned_claim_ids: Vec<String> = response
+            .claims
+            .as_ref()
+            .map(|claims| claims.iter().map(|claim| claim.id.clone()).collect())
+            .unwrap_or_default();
+        let pass = if question.expect_gap {
+            response.status == crate::query::QUERY_STATUS_GAP
+        } else {
+            question
+                .expect_claim_ids
+                .iter()
+                .all(|expected| returned_claim_ids.iter().any(|actual| actual == expected))
+        };
+        results.push(CompetencyQuestionResult {
+            id: question.id.clone(),
+            question: question.question.clone(),
+            expected_claim_ids: question.expect_claim_ids.clone(),
+            expected_gap: question.expect_gap,
+            status: response.status,
+            returned_claim_ids,
+            pass,
+        });
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
