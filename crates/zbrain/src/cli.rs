@@ -1728,8 +1728,99 @@ impl App {
                 let workspace = self.parse_ontology_workspace(&args[1..], "init")?;
                 self.run_ontology_init(&workspace)
             }
+            "proposal" => self.run_ontology_proposal(&args[1..]),
             other => Err(CliError::failure(format!(
                 "unknown ontology subcommand: {other}"
+            ))),
+        }
+    }
+
+    fn run_ontology_proposal(&mut self, args: &[String]) -> Result<(), CliError> {
+        if args.is_empty() {
+            return Err(CliError::usage(
+                "ontology proposal requires a subcommand: diff, approve, reject, apply, or rollback",
+            ));
+        }
+        if help_requested(args) {
+            let _ = write!(
+                self.stdout,
+                "Usage:\n  zbrain ontology proposal diff <proposal-id> [--workspace <name>]\n  zbrain ontology proposal approve <proposal-id> --confirm-digest <digest> [--workspace <name>]\n  zbrain ontology proposal reject <proposal-id> [--workspace <name>]\n  zbrain ontology proposal apply <proposal-id> [--workspace <name>]\n  zbrain ontology proposal rollback <proposal-id> [--workspace <name>]\n\nReview and mutate ontology proposals locally. Approval binds --confirm-digest to the exact current proposal digest; application and rollback rebuild the derived index after recovery-safe canonical mutation.\n",
+            );
+            return Ok(());
+        }
+        let action = args[0].clone();
+        let parsed = parse_flags(&args[1..], &["workspace", "confirm-digest"])?;
+        if parsed.rest.len() != 1 {
+            return Err(CliError::usage(format!(
+                "usage: zbrain ontology proposal {action} <proposal-id> [--workspace <name>]"
+            )));
+        }
+        let proposal_id = parsed.rest[0].clone();
+        let workspace = self.resolve_workspace(parsed.single("workspace"))?;
+        let store = crate::ontology_apply::OntologyApplyStore::new(self.paths.clone());
+        match action.as_str() {
+            "diff" => {
+                let proposals = crate::ontology_proposal::ProposalStore::new(self.paths.clone());
+                let proposal = proposals
+                    .read_proposal(&workspace, &proposal_id)
+                    .map_err(|err| CliError::failure(err.to_string()))?;
+                #[derive(Serialize)]
+                struct ProposalDiff {
+                    schema_version: u32,
+                    workspace: String,
+                    proposal_id: String,
+                    digest: String,
+                    status: String,
+                    preview: crate::ontology_proposal::ProposalPreview,
+                    operations: Vec<crate::ontology_proposal::ProposalOperation>,
+                    source: crate::ontology_proposal::ProposalSource,
+                }
+                write_json(
+                    &mut self.stdout,
+                    &ProposalDiff {
+                        schema_version: 1,
+                        workspace,
+                        digest: proposal.digest(),
+                        proposal_id: proposal.id,
+                        status: proposal.status,
+                        preview: proposal.preview,
+                        operations: proposal.operations,
+                        source: proposal.source,
+                    },
+                )
+            }
+            "approve" => {
+                let digest = parsed.single("confirm-digest");
+                if digest.is_empty() {
+                    return Err(CliError::usage(
+                        "ontology proposal approve requires --confirm-digest <digest>",
+                    ));
+                }
+                let proposal = store
+                    .approve_proposal(&workspace, &proposal_id, &digest, "owner")
+                    .map_err(|err| CliError::failure(err.to_string()))?;
+                write_json(&mut self.stdout, &proposal)
+            }
+            "reject" => {
+                let proposal = store
+                    .reject_proposal(&workspace, &proposal_id, "owner")
+                    .map_err(|err| CliError::failure(err.to_string()))?;
+                write_json(&mut self.stdout, &proposal)
+            }
+            "apply" => {
+                let proposal = store
+                    .apply_proposal(&workspace, &proposal_id)
+                    .map_err(|err| CliError::failure(err.to_string()))?;
+                write_json(&mut self.stdout, &proposal)
+            }
+            "rollback" => {
+                let proposal = store
+                    .rollback_proposal(&workspace, &proposal_id)
+                    .map_err(|err| CliError::failure(err.to_string()))?;
+                write_json(&mut self.stdout, &proposal)
+            }
+            other => Err(CliError::failure(format!(
+                "unknown ontology proposal subcommand: {other}"
             ))),
         }
     }
@@ -2235,7 +2326,7 @@ impl App {
     fn print_ontology_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage:\n  zbrain ontology status [--workspace <name>]\n  zbrain ontology init [--workspace <name>]\n  zbrain ontology validate [--workspace <name>]\n\nInspect and initialize the workspace-local advisory ontology configuration.\n"
+            "Usage:\n  zbrain ontology status [--workspace <name>]\n  zbrain ontology init [--workspace <name>]\n  zbrain ontology validate [--workspace <name>]\n  zbrain ontology proposal <diff|approve|reject|apply|rollback> ...\n\nInspect and initialize the workspace-local advisory ontology configuration.\n"
         );
     }
 

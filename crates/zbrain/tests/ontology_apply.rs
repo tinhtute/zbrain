@@ -1,0 +1,691 @@
+//! Wave 5 ontology owner review, recoverable application, staleness, and rollback.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use chrono::{TimeZone, Utc};
+use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
+use zbrain::clock::FixedClock;
+use zbrain::config::ensure_config;
+use zbrain::ontology::Registry;
+use zbrain::ontology_apply::OntologyApplyStore;
+use zbrain::ontology_proposal::{
+    proposal_base_digest, ProposalOperation, ProposalSource, ProposalStore, ProposalSubmission,
+    PROPOSAL_SCHEMA_VERSION, PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_PENDING,
+    PROPOSAL_STATUS_REJECTED, PROPOSAL_STATUS_ROLLED_BACK,
+};
+use zbrain::paths::{Options, Paths};
+use zbrain::query::{trusted_query, TrustedQueryOptions};
+use zbrain::workspace::create_workspace;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn at() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 9, 3, 9, 0, 0).unwrap()
+}
+
+struct Fixture {
+    dir: PathBuf,
+    paths: Paths,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn fixture(name: &str) -> Fixture {
+    let dir = std::env::temp_dir().join(format!(
+        "zbrain-ontology-apply-{}-{}-{name}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Paths::resolve(Options {
+        cwd: Some(dir.join("project")),
+        home_dir: Some(dir.clone()),
+        runtime_dir: Some(dir.join("runtime")),
+    })
+    .unwrap();
+    paths.key_dir = dir.join("xdg/zbrain-keys");
+    ensure_config(&paths.config_file).unwrap();
+    zbrain::assets::extract_bundled_assets(&paths).unwrap();
+    zbrain::signing::KeyStore::init(&paths, at()).unwrap();
+    create_workspace(&paths, "research", &FixedClock::new(at())).unwrap();
+    Fixture { dir, paths }
+}
+
+fn write_registry(fixture: &Fixture) {
+    let ontology = fixture.paths.workspaces_dir.join("research/ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    std::fs::write(
+        ontology.join("subjects.yaml"),
+        "version: 1\nsubjects:\n  alpha:\n    kind: system\n",
+    )
+    .unwrap();
+}
+
+fn approved_claim(fixture: &Fixture, id: &str, token: &str) -> Claim {
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let claim = store
+        .write_draft(
+            "research",
+            Claim {
+                claim_type: OKF_CLAIM_TYPE.into(),
+                id: id.into(),
+                tier: "projects".into(),
+                status: CLAIM_STATUS_DRAFT.into(),
+                title: format!("Apply source {id}"),
+                basis: CLAIM_BASIS_OWNER.into(),
+                created_at: "2026-09-03T09:00:00Z".into(),
+                created_by: "owner".into(),
+                body: format!("{token}\n"),
+                ..Claim::default()
+            },
+        )
+        .unwrap();
+    store.approve("research", &claim.id).unwrap()
+}
+
+fn stage(
+    fixture: &Fixture,
+    key: &str,
+    claim_id: &str,
+    operations: Vec<ProposalOperation>,
+) -> zbrain::ontology_proposal::Proposal {
+    let submission = ProposalSubmission {
+        schema: PROPOSAL_SCHEMA_VERSION.into(),
+        submission_key: key.into(),
+        base_digest: proposal_base_digest(&fixture.paths, "research").unwrap(),
+        source: ProposalSource {
+            agent: "apply-test".into(),
+            claim_ids: vec![claim_id.into()],
+            ..ProposalSource::default()
+        },
+        operations,
+    };
+    let staged = ProposalStore::new(fixture.paths.clone())
+        .stage_proposal("research", &submission)
+        .unwrap();
+    ProposalStore::new(fixture.paths.clone())
+        .read_proposal("research", &staged.proposal_id)
+        .unwrap()
+}
+
+fn workspace_file(fixture: &Fixture, relative: &str) -> PathBuf {
+    fixture.paths.workspaces_dir.join("research").join(relative)
+}
+
+#[test]
+fn digest_bound_review_apply_preserves_signatures_and_alias_query_then_rollback_restores() {
+    let fixture = fixture("roundtrip");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000501",
+        "roundtrip-token",
+    );
+    let before_registry =
+        std::fs::read(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
+    let claim_path = workspace_file(&fixture, &format!("wiki/{}", claim.path));
+    let before_claim = std::fs::read(&claim_path).unwrap();
+    let proposal = stage(
+        &fixture,
+        "apply-roundtrip",
+        &claim.id,
+        vec![
+            ProposalOperation::AddAlias {
+                subject: "alpha".into(),
+                alias: "Scarlet".into(),
+            },
+            ProposalOperation::LinkClaim {
+                claim_id: claim.id.clone(),
+                subject: "alpha".into(),
+            },
+        ],
+    );
+    assert_eq!(proposal.status, PROPOSAL_STATUS_PENDING);
+
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    let err = apply
+        .approve_proposal("research", &proposal.id, "sha256:wrong", "owner")
+        .unwrap_err();
+    assert!(err.to_string().contains("confirmation digest"), "{err}");
+    let approved = apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    assert_eq!(
+        approved.status,
+        zbrain::ontology_proposal::PROPOSAL_STATUS_APPROVED
+    );
+
+    let applied = apply.apply_proposal("research", &proposal.id).unwrap();
+    assert_eq!(applied.status, PROPOSAL_STATUS_APPLIED);
+    assert!(applied.revision.is_some());
+    let registry_text =
+        std::fs::read_to_string(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
+    assert!(registry_text.contains("Scarlet"), "{registry_text}");
+    let after_claim = std::fs::read(&claim_path).unwrap();
+    assert_ne!(after_claim, before_claim);
+
+    let scan = ClaimStore::new(fixture.paths.clone())
+        .scan_workspace_trusted("research")
+        .unwrap();
+    assert!(
+        scan.invalid.is_empty(),
+        "invalid claims: {:?}",
+        scan.invalid
+    );
+    let answer = trusted_query(
+        &fixture.paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            query: "Scarlet".into(),
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(answer.status, "ready", "query answer: {answer:?}");
+    assert!(answer
+        .claims
+        .as_ref()
+        .expect("ready answer has claims")
+        .iter()
+        .any(|found| found.id == claim.id));
+
+    let rolled_back = apply.rollback_proposal("research", &proposal.id).unwrap();
+    assert_eq!(rolled_back.status, PROPOSAL_STATUS_ROLLED_BACK);
+    assert_eq!(
+        std::fs::read(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap(),
+        before_registry
+    );
+    assert_eq!(std::fs::read(&claim_path).unwrap(), before_claim);
+    let scan = ClaimStore::new(fixture.paths.clone())
+        .scan_workspace_trusted("research")
+        .unwrap();
+    assert!(
+        scan.invalid.is_empty(),
+        "invalid after rollback: {:?}",
+        scan.invalid
+    );
+}
+
+#[test]
+fn rejection_writes_no_canonical_mutation() {
+    let fixture = fixture("reject");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000502",
+        "reject-token",
+    );
+    let registry_path = workspace_file(&fixture, "ontology/subjects.yaml");
+    let before_registry = std::fs::read(&registry_path).unwrap();
+    let claim_path = workspace_file(&fixture, &format!("wiki/{}", claim.path));
+    let before_claim = std::fs::read(&claim_path).unwrap();
+    let proposal = stage(
+        &fixture,
+        "reject-zero",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "Rejected".into(),
+        }],
+    );
+    let rejected = OntologyApplyStore::new(fixture.paths.clone())
+        .reject_proposal("research", &proposal.id, "owner")
+        .unwrap();
+    assert_eq!(rejected.status, PROPOSAL_STATUS_REJECTED);
+    assert_eq!(std::fs::read(&registry_path).unwrap(), before_registry);
+    assert_eq!(std::fs::read(&claim_path).unwrap(), before_claim);
+}
+
+#[test]
+fn stale_approved_proposal_is_rejected_without_mutation() {
+    let fixture = fixture("stale");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000503",
+        "stale-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "stale-apply",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "Stale".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000504",
+        "moved-forward",
+    );
+    let before = std::fs::read(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
+    let err = apply.apply_proposal("research", &proposal.id).unwrap_err();
+    assert!(err.to_string().contains("stale"), "{err}");
+    assert_eq!(
+        std::fs::read(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn intervening_change_blocks_blind_rollback() {
+    let fixture = fixture("rollback-conflict");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000505",
+        "conflict-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "rollback-conflict",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "Conflicted".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let registry_path = workspace_file(&fixture, "ontology/subjects.yaml");
+    let mut intervening = std::fs::read_to_string(&registry_path).unwrap();
+    intervening.push_str("# owner intervening edit\n");
+    std::fs::write(&registry_path, intervening).unwrap();
+    let err = apply
+        .rollback_proposal("research", &proposal.id)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("changed after application"),
+        "{err}"
+    );
+}
+
+#[test]
+fn application_to_missing_registry_creates_and_rollback_removes_it() {
+    let fixture = fixture("missing-registry");
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000506",
+        "create-registry-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "create-registry",
+        &claim.id,
+        vec![ProposalOperation::AddSubject {
+            slug: "created".into(),
+            kind: "concept".into(),
+            aliases: vec!["Created".into()],
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let registry_path = workspace_file(&fixture, "ontology/subjects.yaml");
+    assert!(registry_path.exists());
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(registry.subjects.contains_key("created"));
+    apply.rollback_proposal("research", &proposal.id).unwrap();
+    assert!(!registry_path.exists());
+}
+
+#[test]
+fn acknowledged_discovery_proposal_can_be_owner_applied() {
+    let fixture = fixture("discovery-apply");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000507",
+        "discovery-apply-token",
+    );
+    let discovery = zbrain::ontology_discovery::DiscoveryStore::new(fixture.paths.clone());
+    let run = discovery.begin_discovery("research", 64 * 1024).unwrap();
+    let next = discovery.next_batch("research", &run.run_id).unwrap();
+    let batch = next.batch.expect("first batch");
+    let submission = ProposalSubmission {
+        schema: PROPOSAL_SCHEMA_VERSION.into(),
+        submission_key: zbrain::ontology_discovery::discovery_submission_key(
+            &run.run_id,
+            &batch.batch_id,
+        ),
+        base_digest: proposal_base_digest(&fixture.paths, "research").unwrap(),
+        source: ProposalSource {
+            campaign_id: run.run_id.clone(),
+            batch_id: batch.batch_id.clone(),
+            agent: "discovery-apply-test".into(),
+            claim_ids: vec![claim.id.clone()],
+        },
+        operations: vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "alpha".into(),
+        }],
+    };
+    let proposals = ProposalStore::new(fixture.paths.clone());
+    let staged = proposals.stage_proposal("research", &submission).unwrap();
+    discovery
+        .acknowledge_batch(
+            "research",
+            &run.run_id,
+            &batch.batch_id,
+            &staged.proposal_id,
+        )
+        .unwrap();
+    let proposal = proposals
+        .read_proposal("research", &staged.proposal_id)
+        .unwrap();
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    let applied = apply.apply_proposal("research", &proposal.id).unwrap();
+    assert_eq!(applied.status, PROPOSAL_STATUS_APPLIED);
+    let scan = ClaimStore::new(fixture.paths.clone())
+        .scan_workspace_trusted("research")
+        .unwrap();
+    assert!(
+        scan.invalid.is_empty(),
+        "invalid claims: {:?}",
+        scan.invalid
+    );
+    assert_eq!(scan.claims[0].about, vec!["alpha".to_string()]);
+}
+
+#[test]
+fn interrupted_multi_target_ontology_transition_recovers_consistently() {
+    let fixture = fixture("fault-injection");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000508",
+        "fault-injection-token",
+    );
+    let registry_relative = "ontology/subjects.yaml";
+    let registry_path = workspace_file(&fixture, registry_relative);
+    let registry_before = std::fs::read(&registry_path).unwrap();
+    let registry_after = br#"version: 1
+subjects:
+  alpha:
+    kind: system
+    aliases:
+      - "Recovered"
+"#
+    .to_vec();
+    let claim_path = workspace_file(&fixture, &format!("wiki/{}", claim.path));
+    let claim_relative = format!("wiki/{}", claim.path);
+    let claim_before = std::fs::read(&claim_path).unwrap();
+    let mut edited = claim.clone();
+    edited.about.push("alpha".into());
+    let claim_after = zbrain::claims::render_claim_markdown(&edited).unwrap();
+
+    let mut targets = vec![
+        zbrain::transition::PendingTransitionTarget {
+            path: claim_relative.clone(),
+            preimage_sha256: zbrain::transition::transition_sha256(&claim_before),
+            target_sha256: zbrain::transition::transition_sha256(&claim_after),
+            target_bytes: claim_after.clone(),
+        },
+        zbrain::transition::PendingTransitionTarget {
+            path: registry_relative.into(),
+            preimage_sha256: zbrain::transition::transition_sha256(&registry_before),
+            target_sha256: zbrain::transition::transition_sha256(&registry_after),
+            target_bytes: registry_after.clone(),
+        },
+    ];
+    targets.sort_by(|left, right| left.path.cmp(&right.path));
+    zbrain::transition::write_pending_transition(
+        &fixture.paths,
+        "research",
+        zbrain::transition::PendingTransition {
+            operation_id: "txn_ontology_fault_test".into(),
+            kind: "ontology-apply".into(),
+            workspace: "research".into(),
+            targets: targets.clone(),
+        },
+    )
+    .unwrap();
+
+    let first = &targets[0];
+    std::fs::write(workspace_file(&fixture, &first.path), &first.target_bytes).unwrap();
+    zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap();
+    assert_eq!(std::fs::read(&registry_path).unwrap(), registry_after);
+    assert_eq!(std::fs::read(&claim_path).unwrap(), claim_after);
+    assert!(!workspace_file(&fixture, ".zbrain/pending-transition.json").exists());
+}
+
+#[test]
+fn cli_owner_review_approve_apply_and_rollback_are_local_only() {
+    let fixture = fixture("cli-owner-review");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000509",
+        "cli-owner-review-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "cli-owner-review",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "CliAlias".into(),
+        }],
+    );
+    let run_cli = |args: &[String]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_zbrain"))
+            .args(args)
+            .env("ZBRAIN_HOME", fixture.paths.runtime_dir.clone())
+            .env("XDG_CONFIG_HOME", fixture.dir.join("xdg"))
+            .env("HOME", fixture.dir.clone())
+            .output()
+            .unwrap()
+    };
+    let diff = run_cli(&[
+        "ontology".into(),
+        "proposal".into(),
+        "diff".into(),
+        proposal.id.clone(),
+        "--workspace".into(),
+        "research".into(),
+    ]);
+    assert!(
+        diff.status.success(),
+        "diff failed: {}",
+        String::from_utf8_lossy(&diff.stderr)
+    );
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+    assert_eq!(diff_json["digest"], proposal.digest());
+    let wrong = run_cli(&[
+        "ontology".into(),
+        "proposal".into(),
+        "approve".into(),
+        proposal.id.clone(),
+        "--confirm-digest".into(),
+        "sha256:wrong".into(),
+        "--workspace".into(),
+        "research".into(),
+    ]);
+    assert!(!wrong.status.success());
+    let approve = run_cli(&[
+        "ontology".into(),
+        "proposal".into(),
+        "approve".into(),
+        proposal.id.clone(),
+        "--confirm-digest".into(),
+        proposal.digest(),
+        "--workspace".into(),
+        "research".into(),
+    ]);
+    assert!(
+        approve.status.success(),
+        "approve failed: {}",
+        String::from_utf8_lossy(&approve.stderr)
+    );
+    let apply = run_cli(&[
+        "ontology".into(),
+        "proposal".into(),
+        "apply".into(),
+        proposal.id.clone(),
+        "--workspace".into(),
+        "research".into(),
+    ]);
+    assert!(
+        apply.status.success(),
+        "apply failed: {}",
+        String::from_utf8_lossy(&apply.stderr)
+    );
+    let applied: serde_json::Value = serde_json::from_slice(&apply.stdout).unwrap();
+    assert_eq!(applied["status"], PROPOSAL_STATUS_APPLIED);
+    let rollback = run_cli(&[
+        "ontology".into(),
+        "proposal".into(),
+        "rollback".into(),
+        proposal.id.clone(),
+        "--workspace".into(),
+        "research".into(),
+    ]);
+    assert!(
+        rollback.status.success(),
+        "rollback failed: {}",
+        String::from_utf8_lossy(&rollback.stderr)
+    );
+}
+
+#[test]
+fn failed_post_apply_rebuild_fails_closed_then_explicit_rebuild_recovers() {
+    let fixture = fixture("rebuild-failure");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000510",
+        "rebuild-failure-token",
+    );
+    zbrain::index::IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let proposal = stage(
+        &fixture,
+        "rebuild-failure",
+        &claim.id,
+        vec![
+            ProposalOperation::AddAlias {
+                subject: "alpha".into(),
+                alias: "RebuildFailure".into(),
+            },
+            ProposalOperation::LinkClaim {
+                claim_id: claim.id.clone(),
+                subject: "alpha".into(),
+            },
+        ],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    let injected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let injected_in_hook = injected.clone();
+    let hook_thread = std::thread::current().id();
+    let registry_path = workspace_file(&fixture, "ontology/subjects.yaml");
+    zbrain::coordination::set_workspace_generation_test_hook(
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_AFTER_SCAN,
+        Some(Box::new(move || {
+            if std::thread::current().id() != hook_thread {
+                return;
+            }
+            if !injected_in_hook.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let mut bytes = std::fs::read(&registry_path).unwrap();
+                bytes.extend_from_slice(b"# injected rebuild race\n");
+                std::fs::write(&registry_path, bytes).unwrap();
+            }
+        })),
+    );
+    let err = apply.apply_proposal("research", &proposal.id).unwrap_err();
+    zbrain::coordination::set_workspace_generation_test_hook(
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_AFTER_SCAN,
+        None,
+    );
+    assert!(err.to_string().contains("index rebuild failed"), "{err}");
+    let blocked = trusted_query(
+        &fixture.paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            query: "RebuildFailure".into(),
+            ..TrustedQueryOptions::default()
+        },
+    );
+    assert!(
+        blocked.is_err(),
+        "stale index must fail closed: {blocked:?}"
+    );
+    zbrain::index::IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let recovered = trusted_query(
+        &fixture.paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            query: "RebuildFailure".into(),
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(recovered.status, "ready", "{recovered:?}");
+}
+
+#[test]
+fn two_approved_proposals_on_same_base_cannot_both_apply_divergent_edits() {
+    let fixture = fixture("same-base-concurrency");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000511",
+        "same-base-token",
+    );
+    let first = stage(
+        &fixture,
+        "same-base-first",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "FirstWriter".into(),
+        }],
+    );
+    let second = stage(
+        &fixture,
+        "same-base-second",
+        &claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "SecondWriter".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    for proposal in [&first, &second] {
+        apply
+            .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+            .unwrap();
+    }
+    apply.apply_proposal("research", &first.id).unwrap();
+    let err = apply.apply_proposal("research", &second.id).unwrap_err();
+    assert!(err.to_string().contains("stale"), "{err}");
+    let registry =
+        std::fs::read_to_string(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
+    assert!(registry.contains("FirstWriter"));
+    assert!(!registry.contains("SecondWriter"));
+}

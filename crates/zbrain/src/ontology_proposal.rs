@@ -468,6 +468,25 @@ pub fn preview_proposal_operations(
     source: &ProposalSource,
     operations: &[ProposalOperation],
 ) -> Result<ProposalPreview, ClaimError> {
+    preview_proposal_operations_inner(paths, workspace, source, operations, true)
+}
+
+pub(crate) fn preview_proposal_operations_for_apply(
+    paths: &Paths,
+    workspace: &str,
+    source: &ProposalSource,
+    operations: &[ProposalOperation],
+) -> Result<ProposalPreview, ClaimError> {
+    preview_proposal_operations_inner(paths, workspace, source, operations, false)
+}
+
+fn preview_proposal_operations_inner(
+    paths: &Paths,
+    workspace: &str,
+    source: &ProposalSource,
+    operations: &[ProposalOperation],
+    reject_acknowledged: bool,
+) -> Result<ProposalPreview, ClaimError> {
     validate_workspace(paths, workspace).map_err(ClaimError::Boundary)?;
     validate_source_shape(source)?;
     for operation in operations {
@@ -482,7 +501,7 @@ pub fn preview_proposal_operations(
             scan.invalid.len()
         )));
     }
-    validate_discovery_source_reference(paths, workspace, source, operations, true)?;
+    validate_discovery_source_reference(paths, workspace, source, operations, reject_acknowledged)?;
     Ok(preview_from_state(
         &registry,
         &profile,
@@ -939,6 +958,13 @@ impl Proposal {
     }
 }
 
+pub(crate) fn encode_proposal_json(proposal: &Proposal) -> Result<Vec<u8>, ClaimError> {
+    let mut encoded = serde_json::to_vec_pretty(proposal)
+        .map_err(|err| message(format!("marshal ontology proposal {}: {err}", proposal.id)))?;
+    encoded.push(b'\n');
+    Ok(encoded)
+}
+
 impl ProposalStore {
     pub fn new(paths: Paths) -> Self {
         Self { paths, now: None }
@@ -1210,9 +1236,7 @@ impl ProposalStore {
             RUNTIME_DIRECTORY_MODE,
         )
         .map_err(|err| message(format!("create ontology proposals directory: {err}")))?;
-        let mut encoded = serde_json::to_vec_pretty(proposal)
-            .map_err(|err| message(format!("marshal ontology proposal {}: {err}", proposal.id)))?;
-        encoded.push(b'\n');
+        let encoded = encode_proposal_json(proposal)?;
         crate::approval::write_atomic_json(&path, &encoded, &proposal.id, "ontology proposal")
     }
 
