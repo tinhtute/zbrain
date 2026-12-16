@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_EVIDENCE, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
 use zbrain::clock::FixedClock;
 use zbrain::config::ensure_config;
@@ -25,6 +25,10 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn at() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 9, 4, 9, 0, 0).unwrap()
+}
+
+fn historical_at() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 9, 1, 9, 0, 0).unwrap()
 }
 
 struct Fixture {
@@ -76,14 +80,15 @@ fn write_registry(fixture: &Fixture) -> PathBuf {
     path
 }
 
-fn write_claim(
+fn write_claim_at(
     fixture: &Fixture,
     id: &str,
     body: &str,
     evidence_id: &str,
     supersedes: Vec<String>,
+    clock_at: DateTime<Utc>,
 ) -> Claim {
-    ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())))
+    ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(clock_at)))
         .write_draft(
             "research",
             Claim {
@@ -93,7 +98,7 @@ fn write_claim(
                 status: CLAIM_STATUS_DRAFT.into(),
                 title: format!("Acceptance source {id}"),
                 basis: CLAIM_BASIS_EVIDENCE.into(),
-                created_at: "2026-09-04T09:00:00Z".into(),
+                created_at: zbrain::clock::rfc3339(clock_at),
                 created_by: "owner".into(),
                 evidence_ids: vec![evidence_id.into()],
                 body: body.into(),
@@ -104,10 +109,30 @@ fn write_claim(
         .unwrap()
 }
 
-fn approved_claim(fixture: &Fixture, id: &str, body: &str, evidence_id: &str) -> Claim {
-    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
-    let draft = write_claim(fixture, id, body, evidence_id, Vec::new());
+fn write_claim(
+    fixture: &Fixture,
+    id: &str,
+    body: &str,
+    evidence_id: &str,
+    supersedes: Vec<String>,
+) -> Claim {
+    write_claim_at(fixture, id, body, evidence_id, supersedes, at())
+}
+
+fn approved_claim_at(
+    fixture: &Fixture,
+    id: &str,
+    body: &str,
+    evidence_id: &str,
+    clock_at: DateTime<Utc>,
+) -> Claim {
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(clock_at)));
+    let draft = write_claim_at(fixture, id, body, evidence_id, Vec::new(), clock_at);
     store.approve("research", &draft.id).unwrap()
+}
+
+fn approved_claim(fixture: &Fixture, id: &str, body: &str, evidence_id: &str) -> Claim {
+    approved_claim_at(fixture, id, body, evidence_id, at())
 }
 
 fn call_json(
@@ -150,11 +175,12 @@ fn auto_ontology_product_flow_end_to_end() {
         .unwrap();
     assert!(evidence.id.starts_with("evd_"));
     assert!(evidence.byte_length > 0);
-    let historical = approved_claim(
+    let historical = approved_claim_at(
         &fixture,
         "clm_a0000000000000000000000000000600",
         "historical ontology discovery token\n",
         &evidence.id,
+        historical_at(),
     );
     let claim = approved_claim(
         &fixture,
@@ -195,6 +221,7 @@ fn auto_ontology_product_flow_end_to_end() {
         ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())))
             .approve("research", &replacement_draft.id)
             .unwrap();
+    assert_ne!(historical.verified_at, claim.verified_at);
     let mcp = registry(&fixture);
 
     let status = call_json(
@@ -232,6 +259,9 @@ fn auto_ontology_product_flow_end_to_end() {
     }
     let batch_claims = batch["claims"].as_array().unwrap();
     assert_eq!(batch_claims.len(), 3);
+    assert!(batch_claims
+        .iter()
+        .any(|found| found["id"] == historical.id));
     assert!(batch_claims.iter().any(|found| found["id"] == claim.id));
     assert!(batch_claims
         .iter()
