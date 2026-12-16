@@ -1112,11 +1112,18 @@ pub(crate) fn write_atomic_json(
             .open(&candidate)
         {
             Ok(mut file) => {
-                file.write_all(encoded)
-                    .map_err(|err| message(format!("write {what} {id}: {err}")))?;
-                file.sync_all()
-                    .map_err(|err| message(format!("sync {what} {id}: {err}")))?;
+                let outcome = file
+                    .write_all(encoded)
+                    .map_err(|err| message(format!("write {what} {id}: {err}")))
+                    .and_then(|()| {
+                        file.sync_all()
+                            .map_err(|err| message(format!("sync {what} {id}: {err}")))
+                    });
                 drop(file);
+                if let Err(err) = outcome {
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(err);
+                }
                 temporary_path = Some(candidate);
                 break;
             }

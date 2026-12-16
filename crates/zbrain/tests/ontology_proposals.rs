@@ -339,6 +339,12 @@ fn staging_is_durable_restricted_replayable_and_does_not_mutate_trust_inputs() {
     assert_eq!(generation_before.current, generation_after.current);
     assert_eq!(generation_before.published, generation_after.published);
 
+    let mut reordered = input.clone();
+    reordered.operations.reverse();
+    let reordered_replay = store.stage_proposal("research", &reordered).unwrap();
+    assert_eq!(reordered_replay.status, STAGE_STATUS_REPLAYED);
+    assert_eq!(reordered_replay.proposal_id, staged.proposal_id);
+
     let mut conflicting = input.clone();
     conflicting.operations.push(ProposalOperation::AddAlias {
         subject: "alpha".into(),
@@ -555,6 +561,208 @@ fn uppercase_subject_slugs_are_rejected_before_staging() {
             )
             .is_err()
     );
+}
+
+#[test]
+fn validation_matches_registry_alias_collision_normalization() {
+    let fixture = fixture("unicode-alias-collision");
+    let ontology = fixture
+        .paths
+        .workspaces_dir
+        .join("research")
+        .join("ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    std::fs::write(
+        ontology.join("subjects.yaml"),
+        "version: 1
+subjects:
+  alpha:
+    kind: system
+    aliases: [red, Đội]
+  beta:
+    kind: component
+",
+    )
+    .unwrap();
+    let preview = preview_proposal_operations(
+        &fixture.paths,
+        "research",
+        &ProposalSource::default(),
+        &[
+            ProposalOperation::AddSubject {
+                slug: "red".into(),
+                kind: "component".into(),
+                aliases: vec![],
+            },
+            ProposalOperation::AddAlias {
+                subject: "beta".into(),
+                alias: "ĐỘI".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert!(!preview.valid);
+    assert!(preview
+        .issues
+        .iter()
+        .any(|issue| issue.code == "subject_alias_collision"));
+    assert!(preview
+        .issues
+        .iter()
+        .any(|issue| issue.code == "alias_collision"));
+}
+
+#[test]
+fn semantic_duplicate_claim_links_are_noops_and_alias_chains_are_order_independent() {
+    let fixture = fixture("semantic-links-alias-chains");
+    let ontology = fixture
+        .paths
+        .workspaces_dir
+        .join("research")
+        .join("ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    std::fs::write(
+        ontology.join("subjects.yaml"),
+        "version: 1
+subjects:
+  alpha:
+    kind: system
+    aliases: [red]
+  beta:
+    kind: component
+",
+    )
+    .unwrap();
+    let claim = approved_claim(&fixture, "clm_a0000000000000000000000000000211", &[]);
+    let preview = preview_proposal_operations(
+        &fixture.paths,
+        "research",
+        &source(&claim.id),
+        &[
+            ProposalOperation::LinkClaim {
+                claim_id: claim.id.clone(),
+                subject: "alpha".into(),
+            },
+            ProposalOperation::LinkClaim {
+                claim_id: claim.id.clone(),
+                subject: "red".into(),
+            },
+            ProposalOperation::AddAlias {
+                subject: "beta".into(),
+                alias: "aardvark".into(),
+            },
+            ProposalOperation::AddAlias {
+                subject: "aardvark".into(),
+                alias: "final".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert!(preview.valid, "{:?}", preview.issues);
+    let link_changes = preview
+        .changes
+        .iter()
+        .filter(|change| change.operation == "link_claim")
+        .count();
+    assert_eq!(link_changes, 1, "{:?}", preview.changes);
+    assert!(preview
+        .noops
+        .iter()
+        .any(|change| change.operation == "link_claim"));
+    for alias in ["aardvark", "final"] {
+        assert!(preview.changes.iter().any(|change| {
+            change.operation == "add_alias" && change.subject == "beta" && change.value == alias
+        }));
+    }
+}
+
+#[test]
+fn replay_returns_the_stored_preview_even_after_workspace_input_changes() {
+    let fixture = fixture("replay-stored-preview");
+    write_registry(&fixture, "");
+    let claim = approved_claim(&fixture, "clm_a0000000000000000000000000000212", &[]);
+    let input = submission(
+        &fixture,
+        "replay-preview",
+        source(&claim.id),
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    let store = ProposalStore::new(fixture.paths.clone());
+    let staged = store.stage_proposal("research", &input).unwrap();
+    assert_eq!(staged.status, STAGE_STATUS_STAGED);
+    assert!(staged
+        .preview
+        .changes
+        .iter()
+        .any(|change| change.operation == "link_claim"));
+
+    let tagged = Claim {
+        about: vec!["alpha".into()],
+        ..claim.clone()
+    };
+    let claim_path = fixture
+        .paths
+        .workspaces_dir
+        .join("research/wiki")
+        .join(&claim.path);
+    write_claim_atomic(&claim_path, &tagged).unwrap();
+    let replay = store.stage_proposal("research", &input).unwrap();
+    assert_eq!(replay.status, STAGE_STATUS_REPLAYED);
+    assert_eq!(replay.preview, staged.preview);
+
+    let mut fresh_key = input.clone();
+    fresh_key.submission_key = "fresh-key-after-about-change".into();
+    let stale = store.stage_proposal("research", &fresh_key).unwrap();
+    assert_eq!(stale.status, STAGE_STATUS_STALE);
+}
+
+#[test]
+fn stored_illegal_transition_edges_fail_closed() {
+    let fixture = fixture("illegal-stored-transition");
+    write_registry(&fixture, "");
+    let input = submission(
+        &fixture,
+        "illegal-transition",
+        ProposalSource::default(),
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "alpha-illegal".into(),
+        }],
+    );
+    let store = ProposalStore::new(fixture.paths.clone());
+    let staged = store.stage_proposal("research", &input).unwrap();
+    let path = fixture
+        .paths
+        .workspaces_dir
+        .join("research/ontology/proposals")
+        .join(format!("{}.json", staged.proposal_id));
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["status"] = serde_json::json!(PROPOSAL_STATUS_APPLIED);
+    value["transitions"] = serde_json::json!([{
+        "from": PROPOSAL_STATUS_PENDING,
+        "to": PROPOSAL_STATUS_APPLIED,
+        "at": "2026-09-02T09:01:00Z",
+        "by": "owner"
+    }]);
+    std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let err = store
+        .read_proposal("research", &staged.proposal_id)
+        .unwrap_err();
+    assert!(err.to_string().contains("legal lifecycle edge"), "{err}");
+}
+
+#[test]
+fn proposal_base_digest_is_workspace_scoped() {
+    let fixture = fixture("workspace-scoped-base");
+    write_registry(&fixture, "");
+    create_workspace(&fixture.paths, "other", &FixedClock::new(at())).unwrap();
+    let research = proposal_base_digest(&fixture.paths, "research").unwrap();
+    let other = proposal_base_digest(&fixture.paths, "other").unwrap();
+    assert_ne!(research, other);
 }
 
 #[test]

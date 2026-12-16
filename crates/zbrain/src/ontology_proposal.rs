@@ -31,6 +31,17 @@ pub const STAGE_STATUS_REPLAYED: &str = "replayed";
 pub const STAGE_STATUS_REJECTED: &str = "rejected";
 pub const STAGE_STATUS_STALE: &str = "stale";
 
+fn is_legal_transition(from: &str, to: &str) -> bool {
+    matches!(
+        (from, to),
+        (PROPOSAL_STATUS_PENDING, PROPOSAL_STATUS_REJECTED)
+            | (PROPOSAL_STATUS_PENDING, PROPOSAL_STATUS_APPROVED)
+            | (PROPOSAL_STATUS_APPROVED, PROPOSAL_STATUS_REJECTED)
+            | (PROPOSAL_STATUS_APPROVED, PROPOSAL_STATUS_APPLIED)
+            | (PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_ROLLED_BACK)
+    )
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProposalSource {
@@ -99,6 +110,7 @@ pub struct Proposal {
     pub status: String,
     pub source: ProposalSource,
     pub operations: Vec<ProposalOperation>,
+    pub preview: ProposalPreview,
     pub transitions: Vec<ProposalTransition>,
 }
 
@@ -118,7 +130,7 @@ pub struct ProposalChange {
     pub claim_id: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProposalPreview {
     pub valid: bool,
     pub issues: Vec<ValidationIssue>,
@@ -161,7 +173,7 @@ fn proposal_message(err: impl std::fmt::Display) -> ClaimError {
 }
 
 fn normalize(value: &str) -> String {
-    value.trim().to_ascii_lowercase()
+    value.trim().to_lowercase()
 }
 
 fn is_submission_key(value: &str) -> bool {
@@ -340,12 +352,14 @@ pub fn proposal_base_digest(paths: &Paths, workspace: &str) -> Result<String, Cl
     #[derive(Serialize)]
     struct BaseDigestInput<'a> {
         schema: &'a str,
+        workspace: &'a str,
         trust_manifest_digest: &'a str,
         profile_present: bool,
         profile_digest: &'a str,
     }
     let encoded = serde_json::to_vec(&BaseDigestInput {
         schema: "zbrain.ontology-proposal-base/v1",
+        workspace,
         trust_manifest_digest: &manifest.digest,
         profile_present,
         profile_digest: &profile_digest,
@@ -430,6 +444,12 @@ fn preview_from_state(
 
     let operations = canonical_operations(operations);
     let mut subjects = registry.subjects.clone();
+    let mut alias_owners: BTreeMap<String, String> = BTreeMap::new();
+    for subject in subjects.values() {
+        for alias in &subject.aliases {
+            alias_owners.insert(normalize(alias), subject.slug.clone());
+        }
+    }
     let mut add_subjects: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     let mut alias_additions: BTreeSet<(String, String)> = BTreeSet::new();
     let mut relations: BTreeSet<(String, String, String)> = BTreeSet::new();
@@ -456,6 +476,15 @@ fn preview_from_state(
                             format!("subject {slug} is added more than once with different fields"),
                         );
                     }
+                    continue;
+                }
+                if alias_owners.contains_key(&slug) {
+                    issue(
+                        &mut issues,
+                        "subject_alias_collision",
+                        slug.clone(),
+                        format!("subject slug {slug} collides with an existing alias"),
+                    );
                     continue;
                 }
                 if subjects.contains_key(&slug) {
@@ -527,60 +556,70 @@ fn preview_from_state(
         changes.push(change);
     }
 
-    let mut alias_owners: BTreeMap<String, String> = BTreeMap::new();
-    for subject in subjects.values() {
-        for alias in &subject.aliases {
-            alias_owners.insert(normalize(alias), subject.slug.clone());
-        }
-    }
-    for (subject_input, alias) in alias_additions {
-        let Some(subject) = resolve_subject(&subjects, &alias_owners, &subject_input) else {
-            issue(
-                &mut issues,
-                "unknown_subject",
-                subject_input.clone(),
-                format!("alias target subject {subject_input:?} does not exist"),
-            );
-            continue;
-        };
-        let mut change = empty_change("add_alias");
-        change.subject = subject.clone();
-        change.field = "aliases".into();
-        change.value = alias.clone();
-        if alias == subject {
-            noops.push(change);
-            continue;
-        }
-        if subjects.contains_key(&alias) && alias != subject {
-            issue(
-                &mut issues,
-                "alias_collision",
-                alias.clone(),
-                format!("alias {alias:?} collides with subject slug {alias}"),
-            );
-            continue;
-        }
-        match alias_owners.get(&alias) {
-            Some(owner) if *owner == subject => {
+    let mut remaining_aliases = alias_additions;
+    loop {
+        let mut deferred_aliases = BTreeSet::new();
+        let mut consumed_any = false;
+        for (subject_input, alias) in remaining_aliases {
+            let Some(subject) = resolve_subject(&subjects, &alias_owners, &subject_input) else {
+                deferred_aliases.insert((subject_input, alias));
+                continue;
+            };
+            consumed_any = true;
+            let mut change = empty_change("add_alias");
+            change.subject = subject.clone();
+            change.field = "aliases".into();
+            change.value = alias.clone();
+            if alias == subject {
                 noops.push(change);
+                continue;
             }
-            Some(owner) => {
+            if subjects.contains_key(&alias) && alias != subject {
                 issue(
                     &mut issues,
                     "alias_collision",
                     alias.clone(),
-                    format!("alias {alias:?} is already owned by subject {owner}"),
+                    format!("alias {alias:?} collides with subject slug {alias}"),
                 );
+                continue;
             }
-            None => {
-                alias_owners.insert(alias.clone(), subject.clone());
-                if let Some(entry) = subjects.get_mut(&subject) {
-                    entry.aliases.push(alias);
-                    sorted_unique(&mut entry.aliases);
+            match alias_owners.get(&alias) {
+                Some(owner) if *owner == subject => {
+                    noops.push(change);
                 }
-                changes.push(change);
+                Some(owner) => {
+                    issue(
+                        &mut issues,
+                        "alias_collision",
+                        alias.clone(),
+                        format!("alias {alias:?} is already owned by subject {owner}"),
+                    );
+                }
+                None => {
+                    alias_owners.insert(alias.clone(), subject.clone());
+                    if let Some(entry) = subjects.get_mut(&subject) {
+                        entry.aliases.push(alias);
+                        sorted_unique(&mut entry.aliases);
+                    }
+                    changes.push(change);
+                }
             }
         }
+        if deferred_aliases.is_empty() {
+            break;
+        }
+        if !consumed_any {
+            for (subject_input, _alias) in deferred_aliases {
+                issue(
+                    &mut issues,
+                    "unknown_subject",
+                    subject_input.clone(),
+                    format!("alias target subject {subject_input:?} does not exist"),
+                );
+            }
+            break;
+        }
+        remaining_aliases = deferred_aliases;
     }
 
     for (subject_input, relation, target_input) in relations {
@@ -639,6 +678,7 @@ fn preview_from_state(
         );
     }
 
+    let mut linked_claim_subjects = BTreeSet::new();
     for (claim_id, subject_input) in claim_links {
         let Some(subject) = resolve_subject(&subjects, &alias_owners, &subject_input) else {
             issue(
@@ -663,6 +703,10 @@ fn preview_from_state(
             );
             continue;
         };
+        if !linked_claim_subjects.insert((claim_id.clone(), subject.clone())) {
+            noops.push(change);
+            continue;
+        }
         let already_linked = about.iter().any(|existing| {
             resolve_subject(&subjects, &alias_owners, &normalize(existing))
                 .is_some_and(|resolved| resolved == subject)
@@ -768,13 +812,14 @@ pub fn proposal_digest(
     source: &ProposalSource,
     operations: &[ProposalOperation],
 ) -> String {
+    let canonical = canonical_operations(operations);
     let encoded = serde_json::to_vec(&ProposalDigestInput {
         schema: PROPOSAL_SCHEMA_VERSION,
         workspace,
         submission_key,
         base_digest,
         source,
-        operations,
+        operations: &canonical,
     })
     .unwrap_or_default();
     hex_digest(&encoded)
@@ -862,12 +907,7 @@ impl ProposalStore {
                     proposal_id: existing.id.clone(),
                     digest: submission_digest,
                     base_digest: existing.base_digest.clone(),
-                    preview: preview_proposal_operations(
-                        &self.paths,
-                        workspace,
-                        &existing.source,
-                        &existing.operations,
-                    )?,
+                    preview: existing.preview.clone(),
                 });
             }
             return Err(message(format!(
@@ -915,6 +955,7 @@ impl ProposalStore {
             status: PROPOSAL_STATUS_PENDING.into(),
             source: submission.source.clone(),
             operations: submission.operations.clone(),
+            preview: preview.clone(),
             transitions: Vec::new(),
         };
         self.write_proposal_unlocked(workspace, &proposal)?;
@@ -955,14 +996,7 @@ impl ProposalStore {
         let _lock =
             acquire_workspace_lock(&self.paths, workspace, true).map_err(proposal_message)?;
         let mut proposal = self.read_proposal_unlocked(workspace, proposal_id)?;
-        let allowed = matches!(
-            (proposal.status.as_str(), to),
-            (PROPOSAL_STATUS_PENDING, PROPOSAL_STATUS_REJECTED)
-                | (PROPOSAL_STATUS_PENDING, PROPOSAL_STATUS_APPROVED)
-                | (PROPOSAL_STATUS_APPROVED, PROPOSAL_STATUS_REJECTED)
-                | (PROPOSAL_STATUS_APPROVED, PROPOSAL_STATUS_APPLIED)
-                | (PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_ROLLED_BACK)
-        );
+        let allowed = is_legal_transition(proposal.status.as_str(), to);
         if !allowed {
             return Err(message(format!(
                 "proposal {proposal_id} cannot transition from {} to {to}",
@@ -1166,6 +1200,18 @@ fn validate_proposal_file(
         )));
     }
     validate_source_shape(&proposal.source)?;
+    if proposal.preview.digest
+        != preview_digest(
+            proposal.preview.valid,
+            &proposal.preview.issues,
+            &proposal.preview.changes,
+            &proposal.preview.noops,
+        )
+    {
+        return Err(message(
+            "preview digest does not match its deterministic contents",
+        ));
+    }
     if proposal.operations.is_empty() {
         return Err(message("proposal must contain at least one operation"));
     }
@@ -1187,6 +1233,12 @@ fn validate_proposal_file(
             return Err(message(format!(
                 "transition target {:?} is not supported",
                 transition.to
+            )));
+        }
+        if !is_legal_transition(&transition.from, &transition.to) {
+            return Err(message(format!(
+                "transition from {} to {} is not a legal lifecycle edge",
+                transition.from, transition.to
             )));
         }
         parse_rfc3339(&transition.at)
