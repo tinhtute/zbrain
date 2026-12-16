@@ -414,12 +414,6 @@ impl DiscoveryStore {
                 "ontology discovery run {run_id} is invalidated; acknowledgements are closed"
             )));
         }
-        let current_source_digest = proposal_base_digest(&self.paths, workspace)?;
-        if current_source_digest != run.source_digest {
-            return Err(message(format!(
-                "ontology discovery run {run_id} source digest is stale; acknowledgements are closed"
-            )));
-        }
         let Some(batch_snapshot) = run
             .batches
             .iter()
@@ -430,6 +424,17 @@ impl DiscoveryStore {
                 "discovery batch {batch_id:?} not found in run {run_id}"
             )));
         };
+        if batch_snapshot.status == DISCOVERY_BATCH_ACKNOWLEDGED
+            && batch_snapshot.proposal_id == proposal_id
+        {
+            return Ok(run);
+        }
+        let current_source_digest = proposal_base_digest(&self.paths, workspace)?;
+        if current_source_digest != run.source_digest {
+            return Err(message(format!(
+                "ontology discovery run {run_id} source digest is stale; acknowledgements are closed"
+            )));
+        }
         self.materialize_batch(workspace, &run, &batch_snapshot, true)?;
         if !proposal_id.is_empty() {
             let proposal = ProposalStore::new(self.paths.clone())

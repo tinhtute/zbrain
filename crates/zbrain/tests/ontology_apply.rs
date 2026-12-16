@@ -354,6 +354,84 @@ fn apply_and_rollback_refuse_workspaces_that_would_publish_rejected_indexes() {
 }
 
 #[test]
+fn rollback_allows_subject_reference_that_predated_subject_creation() {
+    let fixture = fixture("rollback-preexisting-reference");
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000522",
+        "preexisting-reference-token",
+    );
+    let mut linked = claim.clone();
+    linked.about.push("gamma".into());
+    let claim_path = workspace_file(&fixture, &format!("wiki/{}", claim.path));
+    std::fs::write(
+        &claim_path,
+        zbrain::claims::render_claim_markdown(&linked).unwrap(),
+    )
+    .unwrap();
+    zbrain::index::IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let proposal = stage(
+        &fixture,
+        "preexisting-reference-add-subject",
+        &claim.id,
+        vec![ProposalOperation::AddSubject {
+            slug: "gamma".into(),
+            kind: "system".into(),
+            aliases: vec![],
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    apply.rollback_proposal("research", &proposal.id).unwrap();
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(!registry.subjects.contains_key("gamma"));
+}
+
+#[test]
+fn rollback_refuses_when_current_registry_cannot_rebuild() {
+    let fixture = fixture("rollback-unrebuildable-registry");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000523",
+        "unrebuildable-registry-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "unrebuildable-registry-link",
+        &claim.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let registry_path = workspace_file(&fixture, "ontology/subjects.yaml");
+    std::fs::remove_file(&registry_path).unwrap();
+    std::fs::create_dir(&registry_path).unwrap();
+    let err = apply
+        .rollback_proposal("research", &proposal.id)
+        .unwrap_err();
+    assert!(err.to_string().contains("not rebuildable"), "{err}");
+    assert_eq!(
+        ProposalStore::new(fixture.paths.clone())
+            .read_proposal("research", &proposal.id)
+            .unwrap()
+            .status,
+        PROPOSAL_STATUS_APPLIED
+    );
+}
+
+#[test]
 fn rollback_rejects_subject_removal_when_later_applied_links_depend_on_it() {
     let fixture = fixture("rollback-dependent-subject");
     let claim = approved_claim(
@@ -392,7 +470,7 @@ fn rollback_rejects_subject_removal_when_later_applied_links_depend_on_it() {
     apply.apply_proposal("research", &second.id).unwrap();
 
     let err = apply.rollback_proposal("research", &first.id).unwrap_err();
-    assert!(err.to_string().contains("still references"), "{err}");
+    assert!(err.to_string().contains("applied proposal"), "{err}");
     let proposals = ProposalStore::new(fixture.paths.clone());
     assert_eq!(
         proposals
@@ -516,13 +594,7 @@ subjects:
     let rendered =
         std::fs::read_to_string(workspace_file(&fixture, "ontology/subjects.yaml")).unwrap();
     assert!(rendered.contains("alpha"), "{rendered}");
-    assert!(
-        !rendered.contains(
-            "kind: 
-"
-        ),
-        "{rendered}"
-    );
+    assert!(!rendered.contains("kind: \\n"), "{rendered}");
     let registry = Registry::load(&fixture.paths, "research").unwrap();
     assert!(registry.problems.is_empty(), "{:?}", registry.problems);
 }
@@ -611,6 +683,14 @@ fn acknowledged_discovery_proposal_can_be_owner_applied() {
     let replayed = proposals.stage_proposal("research", &submission).unwrap();
     assert_eq!(replayed.status, "replayed");
     assert_eq!(replayed.proposal_id, proposal.id);
+    discovery
+        .acknowledge_batch(
+            "research",
+            &run.run_id,
+            &batch.batch_id,
+            &replayed.proposal_id,
+        )
+        .unwrap();
     let scan = ClaimStore::new(fixture.paths.clone())
         .scan_workspace_trusted("research")
         .unwrap();
