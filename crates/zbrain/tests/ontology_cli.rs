@@ -119,6 +119,39 @@ fn missing_registry_is_empty_and_v1_aliases_keep_resolving() {
 }
 
 #[test]
+fn init_refuses_to_write_while_an_ontology_transition_is_pending() {
+    let dir = cli_workspace("init-pending-transition");
+    let after = b"version: 1\nsubjects: {}\n";
+    zbrain::transition::write_pending_transition(
+        &Paths::resolve(Options {
+            cwd: None,
+            home_dir: Some(dir.clone()),
+            runtime_dir: Some(dir.join("runtime")),
+        })
+        .unwrap(),
+        "research",
+        zbrain::transition::PendingTransition {
+            operation_id: "txn_ontology_init_test".into(),
+            kind: "ontology-apply".into(),
+            workspace: "research".into(),
+            targets: vec![zbrain::transition::PendingTransitionTarget {
+                path: "ontology/subjects.yaml".into(),
+                preimage_sha256: zbrain::transition::TRANSITION_PREIMAGE_MISSING.into(),
+                target_sha256: zbrain::transition::transition_sha256(after),
+                target_bytes: after.to_vec(),
+            }],
+        },
+    )
+    .unwrap();
+    let output = zbrain(&dir, &["ontology", "init"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("pending transition"), "{stderr}");
+    assert!(!workspace_file(&dir, "research", "ontology/subjects.yaml").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn init_is_repeatable_and_status_writes_nothing() {
     let dir = cli_workspace("init-repeatable");
     let first = zbrain_ok(&dir, &["ontology", "init"]);

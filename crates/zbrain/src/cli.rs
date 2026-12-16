@@ -1878,6 +1878,10 @@ impl App {
     fn run_ontology_init(&mut self, workspace: &str) -> Result<(), CliError> {
         let root = crate::boundary::validate_workspace(&self.paths, workspace)
             .map_err(|err| CliError::failure(err.to_string()))?;
+        let _lock = crate::coordination::acquire_workspace_lock(&self.paths, workspace, true)
+            .map_err(|err| CliError::failure(format!("acquire ontology init lock: {err}")))?;
+        crate::transition::check_pending_transition_unlocked(&self.paths, workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
         let ontology_dir = root.join("ontology");
         crate::paths::mkdir_all(&ontology_dir, crate::paths::RUNTIME_DIRECTORY_MODE)
             .map_err(|err| CliError::failure(err.to_string()))?;
