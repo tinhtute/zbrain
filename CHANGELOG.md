@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.8.0 (2026-12-16) — knowledge reader
+
+The viewer is rebuilt as a reader for approved claims, with search and a graph
+of their recorded relations. It now shows only the default workspace unless
+`--workspace` names others.
+
 ### Added
 - `zbrain view` is now a knowledge reader: a workspace sidebar, a searchable
   claim list, a reader with source excerpts and review details, and an
