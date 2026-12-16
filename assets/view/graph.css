@@ -1,0 +1,157 @@
+/* The graph page. Without a script it is a readable document of every node
+   and its relations; `html.js` turns the same markup into the graph. */
+:root {
+  color-scheme: light;
+  --paper: #eaeae8;
+  --panel: #f2f2f0;
+  --surface: #e2e2e0;
+  --ink: #1a1a19;
+  --soft: #5a5a57;
+  --line: #1a1a1924;
+  --edge: #1a1a1947;
+  --alert: #a0281e;
+  --glide: cubic-bezier(.19, 1, .22, 1);
+  --sans: "Geist", "Inter", "Helvetica Neue", Helvetica, Arial, "Liberation Sans", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--paper); -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: var(--ink); font: 16px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, ol, ul, dl, dd { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+a { color: inherit; text-underline-offset: 3px; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.i { width: 18px; height: 18px; display: block; flex: none; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+[hidden] { display: none !important; }
+
+/* The document */
+#canvas, #intro { display: none; }
+body > header, #nodes, #empty { max-width: 720px; margin: 0 auto; padding: 56px 24px 0; }
+h1 { font-size: 34px; line-height: 1.1; letter-spacing: -.03em; font-weight: 600; }
+body > header p { margin-top: 12px; color: var(--soft); }
+#nodes { padding-bottom: 96px; }
+#nodes > li { padding: 40px 0; border-top: 1px solid var(--line); scroll-margin-top: 24px; }
+.where { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--line); font: 600 11px/1.4 var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+.where b { font-size: 15px; letter-spacing: 0; color: var(--ink); white-space: nowrap; }
+.where i { font-style: normal; font-weight: 400; font-size: 12px; color: var(--soft); }
+#nodes h2 { margin-top: 14px; font-size: 32px; line-height: 1.04; letter-spacing: -.035em; font-weight: 600; overflow-wrap: anywhere; text-wrap: balance; }
+#nodes h2:focus { outline: none; }
+.lead { margin-top: 14px; text-wrap: pretty; }
+.origin { font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+#nodes h3 { margin: 24px 0 10px; padding-top: 14px; border-top: 1px solid var(--line); font: 600 10.5px/1.4 var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+.prose { font-size: 15px; line-height: 1.6; color: #3a3a38; }
+.prose > * + * { margin-top: 12px; }
+.prose ul, .prose ol { padding-left: 20px; list-style: disc; }
+.prose ol { list-style: decimal; }
+.prose h3, .prose h4, .prose h5, .prose h6 { margin: 20px 0 0 !important; padding: 0 !important; border: 0 !important; font: 600 16px/1.4 var(--sans) !important; letter-spacing: 0 !important; text-transform: none !important; color: var(--ink) !important; }
+.prose code { font: 13.5px/1.5 var(--mono); }
+.prose :not(pre) > code { padding: 1px 5px; border-radius: 5px; background: var(--surface); }
+.prose pre { padding: 12px 14px; border-radius: 10px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips a { padding: 2px 10px; border: 1px solid var(--edge); border-radius: 99px; font-size: 13px; line-height: 18px; text-decoration: none; transition: background .2s, color .2s; }
+.chips a:hover { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.chips a[data-relation=conflicts] { border: 1px dashed var(--alert); color: var(--alert); }
+.chips a[data-relation=conflicts]:hover { background: var(--alert); color: var(--panel); }
+p.open { margin-top: 28px; font-size: 14px; }
+
+/* The graph */
+.js:not(.list), .js:not(.list) body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.js:not(.list) #canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.js:not(.list) body > header { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+.entering #intro, .js #intro { display: grid; place-items: center; position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .8s; }
+.entering #intro { opacity: 1; }
+.js.list #intro { display: none; }
+#intro p { padding: 0 24px; font-size: clamp(44px, 8vw, 112px); font-weight: 600; line-height: 1; letter-spacing: -.05em; overflow-wrap: anywhere; text-align: center; }
+
+.js:not(.list) #nodes { position: fixed; inset: 0 0 0 auto; width: 480px; max-width: none; margin: 0; padding: 0 32px 122px; overflow-y: auto; overscroll-behavior: contain; background: var(--panel); border-left: 1px solid var(--line); transform: translateX(100%); visibility: hidden; transition: transform .8s var(--glide), visibility 0s .8s; }
+.js.open:not(.list) #nodes { transform: none; visibility: visible; transition: transform .8s var(--glide), visibility 0s; }
+.js:not(.list) #nodes > li { display: none; padding: 51px 0 0; border: 0; }
+.js:not(.list) #nodes > li.on { display: block; }
+.js:not(.list) .on > article { animation: arrive .8s var(--glide); }
+@keyframes arrive { from { opacity: 0; transform: translateY(14px); } }
+.js:not(.list) .where b { margin-right: 38px; }
+.js:not(.list) #nodes h2 { margin-top: 36px; font-size: clamp(40px, 4.5vw, 64px); line-height: .96; letter-spacing: -.05em; }
+.js:not(.list) .lead { margin-top: 22px; max-width: 23em; }
+.js:not(.list) #nodes h3 { margin: 34px 0 14px; padding-top: 14px; }
+
+#chrome button:not(#prev, #next), #find { border: 1px solid var(--edge); border-radius: 99px; background: var(--paper); }
+#chrome button { display: grid; place-items: center; transition: background .2s, color .2s; }
+#chrome button:hover { background: var(--surface); }
+#chrome > button, #find-open { width: 38px; height: 38px; padding: 0; }
+#find, #info-open, #info, #home, #as-list, #pause { position: fixed; z-index: 2; }
+#find { top: 28px; left: 32px; width: 38px; height: 38px; display: flex; transition: width .6s var(--glide); }
+#find.on { width: min(360px, calc(100vw - 108px)); }
+#chrome #find-open { margin: -1px 0 0 -1px; flex: none; background: none; }
+#find.on #find-open { border-color: transparent; }
+#term { flex: 1; min-width: 0; height: 36px; padding: 0 16px 0 4px; border: 0; background: none; outline: none; opacity: 0; appearance: none; }
+#term::placeholder { color: var(--soft); opacity: 1; }
+#term::-webkit-search-cancel-button { display: none; }
+#find:not(.on) #term { visibility: hidden; padding: 0; }
+#find.on #term { opacity: 1; transition: opacity .3s .15s; }
+#find:focus-within:has(#term:focus-visible) { outline: 2px solid var(--ink); outline-offset: 3px; }
+#found { position: absolute; top: 46px; left: 14px; font: 500 11px/1.4 var(--mono); text-transform: uppercase; white-space: nowrap; color: var(--soft); opacity: 0; }
+#find.on #found { opacity: 1; transition: opacity .3s .2s; }
+#info-open, #as-list, #pause { right: 32px; transition: right .8s var(--glide), background .2s; }
+#info-open { top: 28px; }
+#as-list { bottom: 28px; }
+#pause { bottom: 28px; right: 78px; }
+#chrome #pause[aria-pressed=true], #chrome #as-list[aria-pressed=true] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.open #info-open, .open #as-list { right: 512px; }
+.open #pause { right: 558px; }
+#info { top: 78px; right: 32px; width: 320px; max-width: calc(100vw - 32px); padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); font-size: 14px; }
+.open #info { right: 512px; }
+#info h2 { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+#info p { margin-top: 6px; color: var(--soft); text-wrap: pretty; }
+#info ul, #info dl { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+#info li { display: flex; align-items: center; gap: 12px; }
+#info li::before { content: ""; width: 22px; height: 14px; flex: none; background: radial-gradient(circle, var(--ink) 6px, transparent 6.5px); }
+#info .k-source::before { background: radial-gradient(circle, var(--panel) 2px, var(--ink) 2.5px 6px, transparent 6.5px); }
+#info .k-line::before { height: 0; background: none; border-top: 1px solid var(--soft); }
+#info .k-conflict::before { height: 0; background: none; border-top: 1px dashed var(--alert); }
+#info dl div { display: flex; justify-content: space-between; gap: 16px; }
+#info dt { color: var(--soft); }
+#home { bottom: 34px; left: 32px; font-size: 15px; letter-spacing: -.01em; }
+#home a { text-decoration: none; }
+#home b { font-weight: 600; margin-right: 4px; }
+#home a:hover { text-decoration: underline; }
+#chrome #close { position: fixed; z-index: 3; top: 24px; right: 28px; width: 42px; height: 42px; background: var(--panel); }
+#chrome #close:hover { background: var(--surface); }
+#pager { position: fixed; z-index: 3; right: 0; bottom: 0; width: 479px; height: 90px; display: flex; background: var(--panel); border-top: 1px solid var(--line); }
+#pager button { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 0 24px; border: 0; background: none; text-align: left; }
+#pager button + button { justify-content: flex-end; text-align: right; border-left: 1px solid var(--line); }
+#pager button:focus-visible { outline-offset: -4px; }
+#pager .i { width: 38px; height: 38px; padding: 10px; border: 1px solid var(--edge); border-radius: 99px; }
+#pager span { min-width: 0; font: 600 10.5px/1.5 var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+#pager b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 14px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); }
+
+/* The same list, asked for with the button */
+.list #find, .list #info-open, .list #pause, .list #pager, .list #close, .list #home { display: none; }
+.list #as-list { right: 32px; }
+
+@media (max-width: 899px) {
+  .js:not(.list) #nodes { inset: 380px 0 0; width: auto; padding: 0 20px 96px; border: 0; border-top: 1px solid var(--line); border-radius: 22px 22px 0 0; transform: translateY(100%); }
+  .js:not(.list) #nodes > li { padding-top: 30px; }
+  .js:not(.list) .where b { margin-right: 52px; }
+  .js:not(.list) #nodes h2 { margin-top: 18px; font-size: 32px; line-height: 1; }
+  .js:not(.list) .lead { margin-top: 14px; }
+  #find, #info-open { top: 16px; }
+  #find { left: 16px; }
+  #info-open, .open #info-open { right: 16px; }
+  #as-list, .list #as-list { right: 16px; bottom: 20px; }
+  #pause { right: 62px; bottom: 20px; }
+  .open #as-list, .open #pause, .open #home { display: none; }
+  .open.list #as-list { display: grid; }
+  #info, .open #info { top: 64px; right: 16px; }
+  #home { left: 16px; bottom: 26px; }
+  #chrome #close { top: 396px; right: 16px; width: 38px; height: 38px; }
+  #pager { width: auto; left: 0; height: 72px; }
+  #pager button { padding: 0 16px; }
+}
+@media (pointer: coarse) { #term { font-size: 16px; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before { transition-duration: 0s !important; transition-delay: 0s !important; animation: none !important; }
+}
+@media (forced-colors: active) { #chrome button, #find { border-color: ButtonText; } }

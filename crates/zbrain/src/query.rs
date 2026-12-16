@@ -1225,7 +1225,7 @@ struct TemporalFilter {
 
 /// A claim is stale at `at` once its `stale_after` is at or before `at`. An
 /// unparseable `stale_after` fails closed as stale.
-fn claim_stale_at(canonical: &Claim, at: DateTime<Utc>) -> bool {
+pub(crate) fn claim_stale_at(canonical: &Claim, at: DateTime<Utc>) -> bool {
     if canonical.stale_after.is_empty() {
         return false;
     }

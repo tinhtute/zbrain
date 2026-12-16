@@ -550,11 +550,18 @@ impl App {
             self.print_view_help();
             return Ok(());
         }
-        let parsed = parse_flags(args, NO_FLAGS)?;
+        let parsed = parse_flags(args, &["workspace"])?;
         if !parsed.rest.is_empty() {
-            return Err(CliError::usage("usage: zbrain view"));
+            return Err(CliError::usage(
+                "usage: zbrain view [--workspace <name>]...",
+            ));
         }
-        let mut server = crate::view::Server::new(self.paths.clone());
+        let mut server = crate::view::Server::with_workspaces(
+            self.paths.clone(),
+            &parsed.all("workspace"),
+            std::sync::Arc::clone(&self.clock),
+        )
+        .map_err(|err| CliError::failure(err.to_string()))?;
         let url = server
             .listen()
             .map_err(|err| CliError::failure(err.to_string()))?;
@@ -2062,7 +2069,7 @@ impl App {
     fn print_view_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain view\n\nServe the embedded read-only viewer over loopback (127.0.0.1).\n\nThe viewer binds loopback only, accepts only Host 127.0.0.1:<port> or\nlocalhost:<port>, sends strict CSP and nosniff headers, has no CORS, and\nreturns 405 for every method other than GET and HEAD.\n"
+            "Usage: zbrain view [--workspace <name>]...\n\nServe the embedded read-only viewer over loopback (127.0.0.1).\n\nIt shows only the default workspace, as configured when it starts. Name one or\nmore workspaces with --workspace to show exactly those instead; the first one\nopens at /. Expired, revoked and unverified claims are never shown, and drafts\nhave their own page, marked as not approved.\n\nThe viewer binds loopback only, accepts only Host 127.0.0.1:<port> or\nlocalhost:<port>, sends strict CSP and nosniff headers, has no CORS, and\nreturns 405 for every method other than GET and HEAD.\n"
         );
     }
 

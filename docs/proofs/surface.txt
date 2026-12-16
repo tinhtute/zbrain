@@ -116,9 +116,14 @@ Usage: zbrain mcp serve
 Serve the trusted-agent MCP gateway over stdio.
 
 === zbrain view --help ===
-Usage: zbrain view
+Usage: zbrain view [--workspace <name>]...
 
 Serve the embedded read-only viewer over loopback (127.0.0.1).
+
+It shows only the default workspace, as configured when it starts. Name one or
+more workspaces with --workspace to show exactly those instead; the first one
+opens at /. Expired, revoked and unverified claims are never shown, and drafts
+have their own page, marked as not approved.
 
 The viewer binds loopback only, accepts only Host 127.0.0.1:<port> or
 localhost:<port>, sends strict CSP and nosniff headers, has no CORS, and

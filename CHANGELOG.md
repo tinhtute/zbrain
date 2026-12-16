@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Added
+- `zbrain view` is now a knowledge reader: a workspace sidebar, a searchable
+  claim list, a reader with source excerpts and review details, and an
+  interactive graph of the recorded relations (support, sources, conflicts).
+- Viewer search. It is off while the index is missing, stale or broken, with
+  the command that repairs it; verified claims can still be read. Searches are
+  never written to the gap ledger.
+- `zbrain view --workspace <name>` (repeatable) chooses the workspaces to show.
+
+### Changed
+- `zbrain view` shows only the default workspace unless `--workspace` names
+  others, and the choice is fixed at launch.
+
+### Security
+- The viewer API no longer serves drafts, expired, revoked or unverified claims,
+  or evidence that no shown claim cites. Drafts have their own marked page.
+- A workspace that cannot be read is now an error, not an empty list. Files that
+  fail verification or cannot be parsed are counted, also in the
+  `X-Zbrain-Failed-Files` header of `/api/claims`.
+- The graph page runs one embedded script, pinned by hash in its CSP. Every
+  other page keeps `script-src 'none'`.
+
 ## 0.7.0 (2026-12-09) — signed termination head
 
 Revoke and supersede are now recorded in an owner-signed termination head, so
