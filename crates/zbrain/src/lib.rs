@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod map;
 pub mod mcp;
 pub mod ontology;
+pub mod ontology_proposal;
 pub mod paths;
 pub mod query;
 pub mod search;
