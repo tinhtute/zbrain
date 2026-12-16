@@ -280,6 +280,58 @@ fn stale_approved_proposal_is_rejected_without_mutation() {
 }
 
 #[test]
+fn rollback_rejects_subject_removal_when_later_applied_links_depend_on_it() {
+    let fixture = fixture("rollback-dependent-subject");
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000520",
+        "dependent-subject-token",
+    );
+    let first = stage(
+        &fixture,
+        "dependent-subject-add",
+        &claim.id,
+        vec![ProposalOperation::AddSubject {
+            slug: "beta".into(),
+            kind: "concept".into(),
+            aliases: vec![],
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &first.id, &first.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &first.id).unwrap();
+
+    let second = stage(
+        &fixture,
+        "dependent-subject-link",
+        &claim.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "beta".into(),
+        }],
+    );
+    apply
+        .approve_proposal("research", &second.id, &second.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &second.id).unwrap();
+
+    let err = apply.rollback_proposal("research", &first.id).unwrap_err();
+    assert!(err.to_string().contains("still references"), "{err}");
+    let proposals = ProposalStore::new(fixture.paths.clone());
+    assert_eq!(
+        proposals
+            .read_proposal("research", &second.id)
+            .unwrap()
+            .status,
+        PROPOSAL_STATUS_APPLIED
+    );
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(registry.subjects.contains_key("beta"));
+}
+
+#[test]
 fn intervening_change_blocks_blind_rollback() {
     let fixture = fixture("rollback-conflict");
     write_registry(&fixture);
