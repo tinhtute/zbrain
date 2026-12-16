@@ -31,6 +31,10 @@ use crate::mcp::protocol::{
 };
 use crate::mcp::server::{ToolRegistry, MCP_MAX_INPUT_BYTES};
 use crate::mcp::transport::SafeStderr;
+use crate::ontology_discovery::{DiscoveryStore, DEFAULT_BATCH_BYTE_LIMIT};
+use crate::ontology_proposal::{
+    ProposalStore, ProposalSubmission, STAGE_STATUS_REPLAYED, STAGE_STATUS_STAGED,
+};
 use crate::paths::Paths;
 use crate::query::{
     trusted_query, QueryClaim, QueryClaimSource, QueryContradiction, QueryEvidenceSpan,
@@ -68,6 +72,8 @@ enum PropertyKind {
     StringArray,
     /// `campaign_begin` specs: nullable array of draft-spec objects.
     SpecArray,
+    /// A free-form JSON object whose nested shape is validated by the handler.
+    Object,
 }
 
 /// A tool's inferred input schema as `jsonschema.ForType` renders the Go
@@ -848,6 +854,209 @@ impl ZbrainRegistry {
         })
     }
 
+    /// Reports workspace-local ontology configuration without exposing any
+    /// owner approval or application capability through MCP.
+    fn run_ontology_status(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
+        self.run_tool(arguments, &ONTOLOGY_STATUS_INPUT, |arguments| {
+            let workspace = match self.resolve_workspace(
+                arguments
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let registry = match crate::ontology::Registry::load(&self.paths, &workspace) {
+                Ok(registry) => registry,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let profile = match crate::ontology::WorkspaceProfile::load(&self.paths, &workspace) {
+                Ok(profile) => profile,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let competency =
+                match crate::ontology::CompetencyQuestions::load(&self.paths, &workspace) {
+                    Ok(competency) => competency,
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                };
+            let registry_path = match crate::boundary::resolve_workspace_path(
+                &self.paths,
+                &workspace,
+                crate::ontology::SUBJECTS_PATH,
+            ) {
+                Ok(path) => path,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let alias_count = registry
+                .subjects
+                .values()
+                .map(|subject| subject.aliases.len())
+                .sum::<usize>();
+            let output = serde_json::json!({
+                "schema_version": 1,
+                "workspace": workspace,
+                "registry_present": std::fs::symlink_metadata(registry_path).is_ok(),
+                "subject_count": registry.subjects.len(),
+                "alias_count": alias_count,
+                "registry_problems": registry.problems,
+                "profile_present": profile.present,
+                "allowed_kinds": profile.allowed_kinds.into_iter().collect::<Vec<_>>(),
+                "profile_problems": profile.problems,
+                "competency_present": competency.present,
+                "evaluation_count": competency.evaluation.len(),
+                "discovery_input_count": competency.discovery_inputs.len(),
+                "competency_problems": competency.problems,
+            });
+            Ok(serialized_json_result(&output))
+        })
+    }
+
+    /// Starts one resumable ontology discovery run. Only verified approved
+    /// claims from the resolved workspace can appear in later batches.
+    fn run_ontology_begin(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
+        self.run_tool(arguments, &ONTOLOGY_BEGIN_INPUT, |arguments| {
+            let workspace = match self.resolve_workspace(
+                arguments
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let byte_limit = match arguments.get("batch_byte_limit") {
+                None | Some(Value::Null) => DEFAULT_BATCH_BYTE_LIMIT,
+                Some(value) => value.as_u64().unwrap_or_default() as usize,
+            };
+            let run = match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
+                .begin_discovery(&workspace, byte_limit)
+            {
+                Ok(run) => run,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            Ok(serialized_json_result(&run))
+        })
+    }
+
+    /// Returns the next pending discovery batch or terminal state. Run files
+    /// are workspace-bound, so a cursor from another workspace fails closed.
+    fn run_ontology_next(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
+        self.run_tool(arguments, &ONTOLOGY_NEXT_INPUT, |arguments| {
+            let workspace = match self.resolve_workspace(
+                arguments
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let run_id = arguments
+                .get("run_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let next = match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
+                .next_batch(&workspace, run_id)
+            {
+                Ok(next) => next,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            Ok(serialized_json_result(&next))
+        })
+    }
+
+    /// Stages a structured ontology proposal. This is never an apply or
+    /// approval operation; owner review remains local to the CLI.
+    fn run_ontology_submit(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
+        self.run_tool(arguments, &ONTOLOGY_SUBMIT_INPUT, |arguments| {
+            let workspace = match self.resolve_workspace(
+                arguments
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let proposal: ProposalSubmission = match serde_json::from_value(
+                arguments.get("proposal").cloned().unwrap_or(Value::Null),
+            ) {
+                Ok(proposal) => proposal,
+                Err(error) => {
+                    return Ok(is_error_result(&format!(
+                        "proposal must be a zbrain.ontology-proposal/v1 object: {error}"
+                    )))
+                }
+            };
+            let result = match ProposalStore::new(self.paths.clone())
+                .stage_proposal(&workspace, &proposal)
+            {
+                Ok(result) => result,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let mut output = serde_json::to_value(&result).unwrap_or_default();
+            if matches!(
+                result.status.as_str(),
+                STAGE_STATUS_STAGED | STAGE_STATUS_REPLAYED
+            ) && !proposal.source.campaign_id.is_empty()
+                && !proposal.source.batch_id.is_empty()
+            {
+                match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
+                    .acknowledge_batch(
+                        &workspace,
+                        &proposal.source.campaign_id,
+                        &proposal.source.batch_id,
+                        &result.proposal_id,
+                    ) {
+                    Ok(_) => {
+                        output["batch_acknowledged"] = serde_json::json!(true);
+                    }
+                    Err(error) => {
+                        output["batch_acknowledged"] = serde_json::json!(false);
+                        output["batch_acknowledgement_error"] =
+                            serde_json::json!(error.to_string());
+                    }
+                }
+            }
+            Ok(serialized_json_result(&output))
+        })
+    }
+
+    /// Returns the durable deterministic preview for one staged proposal.
+    fn run_ontology_diff(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
+        self.run_tool(arguments, &ONTOLOGY_DIFF_INPUT, |arguments| {
+            let workspace = match self.resolve_workspace(
+                arguments
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let proposal_id = arguments
+                .get("proposal_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let proposal = match ProposalStore::new(self.paths.clone())
+                .read_proposal(&workspace, proposal_id)
+            {
+                Ok(proposal) => proposal,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let output = serde_json::json!({
+                "schema_version": 1,
+                "workspace": workspace,
+                "proposal_id": proposal.id,
+                "status": proposal.status,
+                "base_digest": proposal.base_digest,
+                "preview": proposal.preview,
+            });
+            Ok(serialized_json_result(&output))
+        })
+    }
+
     /// Ports `readClaimResource`: canonical claim JSON text content.
     fn read_claim_resource(
         &self,
@@ -934,6 +1143,31 @@ impl ToolRegistry for ZbrainRegistry {
                 name: "memory_status".to_string(),
             },
             ToolEntry {
+                description: Some("Start a resumable ontology discovery run over verified approved claims in one workspace.".to_string()),
+                input_schema: ontology_begin_input_schema(),
+                name: "ontology_begin".to_string(),
+            },
+            ToolEntry {
+                description: Some("Return the deterministic stored diff for one staged ontology proposal.".to_string()),
+                input_schema: ontology_diff_input_schema(),
+                name: "ontology_diff".to_string(),
+            },
+            ToolEntry {
+                description: Some("Return the next bounded ontology discovery batch and its extraction contract.".to_string()),
+                input_schema: ontology_next_input_schema(),
+                name: "ontology_next".to_string(),
+            },
+            ToolEntry {
+                description: Some("Report workspace-local ontology registry, profile, and competency-question health.".to_string()),
+                input_schema: ontology_status_input_schema(),
+                name: "ontology_status".to_string(),
+            },
+            ToolEntry {
+                description: Some("Stage a structured ontology proposal for local owner review; MCP cannot approve or apply it.".to_string()),
+                input_schema: ontology_submit_input_schema(),
+                name: "ontology_submit".to_string(),
+            },
+            ToolEntry {
                 description: Some("Resolve the current workspace boundary.".to_string()),
                 input_schema: workspace_current_input_schema(),
                 name: "workspace_current".to_string(),
@@ -964,6 +1198,11 @@ impl ToolRegistry for ZbrainRegistry {
             "memory_ask" => self.run_memory_ask(arguments),
             "memory_reindex" => self.run_memory_reindex(arguments),
             "memory_status" => self.run_memory_status(arguments),
+            "ontology_begin" => self.run_ontology_begin(arguments),
+            "ontology_diff" => self.run_ontology_diff(arguments),
+            "ontology_next" => self.run_ontology_next(arguments),
+            "ontology_status" => self.run_ontology_status(arguments),
+            "ontology_submit" => self.run_ontology_submit(arguments),
             "workspace_current" => self.run_workspace_current(arguments),
             _ => return Err(McpError::unknown_tool(name)),
         };
@@ -1050,6 +1289,13 @@ fn text_result(out: OrderedJson) -> CallToolResult {
     }
 }
 
+/// Success result for new ontology tools whose wire shape is serde-native
+/// rather than a legacy Go byte-for-byte fixture.
+fn serialized_json_result<T: serde::Serialize>(value: &T) -> CallToolResult {
+    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".to_string());
+    text_result(OrderedJson::Raw(text))
+}
+
 // ---------------------------------------------------------------------------
 // Tool input schemas, byte-exact against `jsonschema.ForType` of the Go
 // input structs (captured from `go run ./cmd/zbrain mcp serve` tools/list).
@@ -1089,6 +1335,13 @@ fn string_array_property(description: &str) -> OrderedJson {
 fn integer_property(description: &str) -> OrderedJson {
     OrderedJson::object(vec![
         ("type", OrderedJson::string("integer")),
+        ("description", OrderedJson::string(description)),
+    ])
+}
+
+fn object_property(description: &str) -> OrderedJson {
+    OrderedJson::object(vec![
+        ("type", OrderedJson::string("object")),
         ("description", OrderedJson::string(description)),
     ])
 }
@@ -1451,6 +1704,111 @@ fn campaign_submit_input_schema() -> OrderedJson {
     )
 }
 
+const ONTOLOGY_STATUS_INPUT: ToolInput = ToolInput {
+    required: &[],
+    properties: &[("workspace", PropertyKind::String)],
+};
+
+fn ontology_status_input_schema() -> OrderedJson {
+    input_schema(
+        vec![(
+            "workspace",
+            string_property("workspace to inspect; defaults to the current workspace"),
+        )],
+        &[],
+    )
+}
+
+const ONTOLOGY_BEGIN_INPUT: ToolInput = ToolInput {
+    required: &[],
+    properties: &[
+        ("workspace", PropertyKind::String),
+        ("batch_byte_limit", PropertyKind::Integer),
+    ],
+};
+
+fn ontology_begin_input_schema() -> OrderedJson {
+    input_schema(
+        vec![
+            (
+                "workspace",
+                string_property("workspace to scan; defaults to the current workspace"),
+            ),
+            (
+                "batch_byte_limit",
+                integer_property("maximum serialized claim-array bytes per batch"),
+            ),
+        ],
+        &[],
+    )
+}
+
+const ONTOLOGY_NEXT_INPUT: ToolInput = ToolInput {
+    required: &["run_id"],
+    properties: &[
+        ("workspace", PropertyKind::String),
+        ("run_id", PropertyKind::String),
+    ],
+};
+
+fn ontology_next_input_schema() -> OrderedJson {
+    input_schema(
+        vec![
+            (
+                "workspace",
+                string_property("workspace owning the run; defaults to the current workspace"),
+            ),
+            ("run_id", string_property("ontology discovery run ID")),
+        ],
+        &["run_id"],
+    )
+}
+
+const ONTOLOGY_SUBMIT_INPUT: ToolInput = ToolInput {
+    required: &["proposal"],
+    properties: &[
+        ("workspace", PropertyKind::String),
+        ("proposal", PropertyKind::Object),
+    ],
+};
+
+fn ontology_submit_input_schema() -> OrderedJson {
+    input_schema(
+        vec![
+            (
+                "workspace",
+                string_property("target workspace; defaults to the current workspace"),
+            ),
+            (
+                "proposal",
+                object_property("zbrain.ontology-proposal/v1 submission object"),
+            ),
+        ],
+        &["proposal"],
+    )
+}
+
+const ONTOLOGY_DIFF_INPUT: ToolInput = ToolInput {
+    required: &["proposal_id"],
+    properties: &[
+        ("workspace", PropertyKind::String),
+        ("proposal_id", PropertyKind::String),
+    ],
+};
+
+fn ontology_diff_input_schema() -> OrderedJson {
+    input_schema(
+        vec![
+            (
+                "workspace",
+                string_property("workspace owning the proposal; defaults to the current workspace"),
+            ),
+            ("proposal_id", string_property("ontology proposal ID")),
+        ],
+        &["proposal_id"],
+    )
+}
+
 /// `campaign_begin` spec items: required and properties in Go struct order.
 const CAMPAIGN_SPEC_INPUT: ToolInput = ToolInput {
     required: &["tier", "title", "basis"],
@@ -1588,6 +1946,11 @@ fn validate_value(value: &Value, kind: &PropertyKind, path: &str) -> Result<(), 
                 if let Err(inner) = inner {
                     return Err(format!("validating {path}/items: {inner}"));
                 }
+            }
+        }
+        PropertyKind::Object => {
+            if !value.is_object() {
+                return Err(type_mismatch(value, "object"));
             }
         }
     }
