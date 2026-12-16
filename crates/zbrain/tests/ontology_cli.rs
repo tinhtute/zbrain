@@ -228,8 +228,8 @@ fn library_fixture(name: &str) -> LibraryFixture {
     paths.key_dir = dir.join("xdg/zbrain-keys");
     ensure_config(&paths.config_file).unwrap();
     zbrain::assets::extract_bundled_assets(&paths).unwrap();
-    create_workspace(&paths, "research", &FixedClock::new(at())).unwrap();
     zbrain::signing::KeyStore::init(&paths, at()).unwrap();
+    create_workspace(&paths, "research", &FixedClock::new(at())).unwrap();
     LibraryFixture { dir, paths }
 }
 
@@ -255,12 +255,19 @@ fn competency_fixture_accepts_historical_answer_and_requires_current_gap() {
         )
         .unwrap();
     let approved = store.approve("research", &claim.id).unwrap();
+    let revoke_time = Utc.with_ymd_and_hms(2026, 8, 1, 11, 0, 0).unwrap();
+    ClaimStore::with_clock(
+        fixture.paths.clone(),
+        Arc::new(FixedClock::new(revoke_time)),
+    )
+    .revoke("research", &approved.id, "owner withdrew the canary")
+    .unwrap();
     IndexStore::new(fixture.paths.clone())
         .rebuild("research")
         .unwrap();
 
     let text = format!(
-        "version: 1\nevaluation:\n  - id: historical-canary\n    question: canary gate\n    expect_claims: [{}]\n    as_of: 2026-08-01T10:00:00Z\n  - id: unsupported-current\n    question: impossible zxqvocabulary\n    expect_gap: true\ndiscovery_inputs:\n  - Discover subsystem names.\n",
+        "version: 1\nevaluation:\n  - id: historical-canary\n    question: canary gate\n    expect_claims: [{}]\n    as_of: 2026-08-01T10:00:00Z\n  - id: revoked-current\n    question: canary gate\n    expect_gap: true\ndiscovery_inputs:\n  - Discover subsystem names.\n",
         approved.id
     );
     let questions = CompetencyQuestions::parse(text.as_bytes());
@@ -277,6 +284,112 @@ fn competency_fixture_accepts_historical_answer_and_requires_current_gap() {
     assert_eq!(results[0].status, "ready");
     assert!(results[1].pass, "gap result: {:?}", results[1]);
     assert_eq!(results[1].status, "gap");
+}
+
+#[test]
+fn competency_expected_claims_do_not_pass_when_query_is_blocked() {
+    let fixture = library_fixture("competency-blocked");
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let first_id = "clm_a0000000000000000000000000000101";
+    let second_id = "clm_b0000000000000000000000000000102";
+    for (id, conflicts_with) in [
+        (first_id, Vec::new()),
+        (second_id, vec![first_id.to_string()]),
+    ] {
+        let claim = store
+            .write_draft(
+                "research",
+                Claim {
+                    claim_type: OKF_CLAIM_TYPE.to_string(),
+                    id: id.to_string(),
+                    tier: "projects".to_string(),
+                    status: CLAIM_STATUS_DRAFT.to_string(),
+                    title: format!("Conflict Canary {id}"),
+                    basis: CLAIM_BASIS_OWNER.to_string(),
+                    created_at: "2026-08-01T09:00:00Z".to_string(),
+                    created_by: "owner".to_string(),
+                    body: "shared conflict token memory\n".to_string(),
+                    conflicts_with,
+                    ..Claim::default()
+                },
+            )
+            .unwrap();
+        store.approve("research", &claim.id).unwrap();
+    }
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+
+    let text = format!(
+        "version: 1\nevaluation:\n  - id: blocked-canary\n    question: shared conflict token\n    expect_claims: [{first_id}]\n"
+    );
+    let questions = CompetencyQuestions::parse(text.as_bytes());
+    assert!(questions.problems.is_empty(), "{:?}", questions.problems);
+    let results = zbrain::eval::evaluate_competency_questions(
+        &fixture.paths,
+        "research",
+        &questions.evaluation,
+    )
+    .unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].status, "blocked");
+    assert!(
+        results[0]
+            .returned_claim_ids
+            .iter()
+            .any(|id| id == first_id),
+        "{:?}",
+        results[0]
+    );
+    assert!(!results[0].pass, "{:?}", results[0]);
+}
+
+#[test]
+fn competency_parser_rejects_lowercase_timestamp_and_unknown_fields() {
+    let lowercase = CompetencyQuestions::parse(
+        b"version: 1\nevaluation:\n  - id: lowercase-time\n    question: canary\n    expect_claims: [clm_a0000000000000000000000000000100]\n    as_of: 2026-08-01t10:00:00z\n",
+    );
+    assert!(lowercase.evaluation.is_empty());
+    assert!(
+        lowercase
+            .problems
+            .iter()
+            .any(|problem| problem.contains("RFC3339")),
+        "{:?}",
+        lowercase.problems
+    );
+
+    let unknown = CompetencyQuestions::parse(
+        b"version: 1\nevaluation:\n  - id: unknown-field\n    question: canary\n    expect_claims: [clm_a0000000000000000000000000000100]\n    unexpected: true\n",
+    );
+    assert!(unknown.evaluation.is_empty());
+    assert!(
+        unknown
+            .problems
+            .iter()
+            .any(|problem| problem.contains("unknown field")),
+        "{:?}",
+        unknown.problems
+    );
+}
+
+#[test]
+fn init_fails_closed_when_ontology_path_is_not_a_regular_file() {
+    let dir = cli_workspace("init-directory-conflict");
+    let ontology = workspace_file(&dir, "research", "ontology");
+    std::fs::create_dir_all(ontology.join("profile.yaml")).unwrap();
+    let output = zbrain(&dir, &["ontology", "init"]);
+    assert!(
+        !output.status.success(),
+        "init unexpectedly succeeded: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("not a regular file"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

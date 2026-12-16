@@ -371,10 +371,11 @@ pub fn evaluate_competency_questions(
         let pass = if question.expect_gap {
             response.status == crate::query::QUERY_STATUS_GAP
         } else {
-            question
-                .expect_claim_ids
-                .iter()
-                .all(|expected| returned_claim_ids.iter().any(|actual| actual == expected))
+            response.status == crate::query::QUERY_STATUS_READY
+                && question
+                    .expect_claim_ids
+                    .iter()
+                    .all(|expected| returned_claim_ids.iter().any(|actual| actual == expected))
         };
         results.push(CompetencyQuestionResult {
             id: question.id.clone(),

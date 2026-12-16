@@ -1916,20 +1916,67 @@ struct OntologyStatus {
     competency_problems: Vec<String>,
 }
 
-/// Create `path` without ever replacing an existing ontology file. The mode
-/// is restricted at creation so a racing reader cannot see looser permissions.
+/// Create `path` without ever replacing an existing ontology file. Bytes are
+/// written to a temporary sibling and atomically published with a hard link,
+/// so a failed or interrupted write never leaves a partially written target.
 fn write_new_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<bool> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600);
-    let mut file = match options.open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(err) => return Err(err),
+
+    let parent = path.parent().expect("ontology file path has parent");
+    let file_name = path
+        .file_name()
+        .expect("ontology file path has a name")
+        .to_string_lossy();
+    let mut temporary_path = None;
+    for attempt in 0..64 {
+        let candidate = parent.join(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            attempt
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        match options.open(&candidate) {
+            Ok(mut file) => {
+                let outcome = file.write_all(contents).and_then(|()| file.sync_all());
+                drop(file);
+                if let Err(err) = outcome {
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(err);
+                }
+                temporary_path = Some(candidate);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    let Some(temporary_path) = temporary_path else {
+        return Err(std::io::Error::other(
+            "create ontology temporary file: exhausted attempts",
+        ));
     };
-    file.write_all(contents)?;
-    file.sync_all()?;
-    Ok(true)
+    match std::fs::hard_link(&temporary_path, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&temporary_path);
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&temporary_path);
+            match std::fs::symlink_metadata(path) {
+                Ok(info) if info.is_file() => Ok(false),
+                Ok(_) => Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("{:?} exists and is not a regular file", path.display()),
+                )),
+                Err(err) => Err(err),
+            }
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&temporary_path);
+            Err(err)
+        }
+    }
 }
 
 struct StderrWriter;

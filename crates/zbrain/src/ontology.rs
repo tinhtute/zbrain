@@ -525,7 +525,8 @@ fn parse_evaluation_entries(value: &Yaml, competency: &mut CompetencyQuestions) 
                     }
                 },
                 other => {
-                    competency.problem(format!("evaluation entry has unknown field {other:?}"))
+                    competency.problem(format!("evaluation entry has unknown field {other:?}"));
+                    valid_shape = false;
                 }
             }
         }
@@ -573,7 +574,7 @@ fn parse_evaluation_entries(value: &Yaml, competency: &mut CompetencyQuestions) 
             ));
             continue;
         }
-        if !as_of.is_empty() && chrono::DateTime::parse_from_rfc3339(&as_of).is_err() {
+        if !as_of.is_empty() && crate::query::parse_rfc3339_go(&as_of).is_err() {
             competency.problem(format!(
                 "evaluation {id:?} as_of must be an RFC3339 timestamp"
             ));
@@ -652,7 +653,7 @@ fn describe(value: &Yaml) -> String {
 }
 
 /// Slugs on a `part_of` cycle, sorted.
-fn part_of_cycle_members(subjects: &BTreeMap<String, Subject>) -> BTreeSet<String> {
+pub(crate) fn part_of_cycle_members(subjects: &BTreeMap<String, Subject>) -> BTreeSet<String> {
     let mut members = BTreeSet::new();
     for start in subjects.keys() {
         // Walk every part_of path from `start`; reaching `start` again
