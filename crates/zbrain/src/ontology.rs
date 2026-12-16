@@ -574,7 +574,7 @@ fn parse_evaluation_entries(value: &Yaml, competency: &mut CompetencyQuestions) 
             ));
             continue;
         }
-        if !as_of.is_empty() && crate::query::parse_rfc3339_go(&as_of).is_err() {
+        if !as_of.is_empty() && !is_competency_timestamp(&as_of) {
             competency.problem(format!(
                 "evaluation {id:?} as_of must be an RFC3339 timestamp"
             ));
@@ -588,6 +588,16 @@ fn parse_evaluation_entries(value: &Yaml, competency: &mut CompetencyQuestions) 
             as_of,
         });
     }
+}
+
+/// Competency timestamps use the strict RFC3339 shape accepted by trusted
+/// query temporal filters. Chrono validates calendar and offset ranges; the
+/// extra byte check rejects the lowercase `t`/`z` forms Chrono otherwise
+/// accepts but the query parser intentionally rejects.
+fn is_competency_timestamp(value: &str) -> bool {
+    value.as_bytes().get(10) == Some(&b'T')
+        && !value.bytes().any(|byte| byte == b't' || byte == b'z')
+        && chrono::DateTime::parse_from_rfc3339(value).is_ok()
 }
 
 fn read_bounded_file(

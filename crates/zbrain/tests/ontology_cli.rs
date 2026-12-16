@@ -359,6 +359,26 @@ fn competency_parser_rejects_lowercase_timestamp_and_unknown_fields() {
         lowercase.problems
     );
 
+    for invalid_as_of in ["2026-08-01T10:00:00+00:60", "2026-08-01T10:00:00.Z"] {
+        let text = format!(
+            "version: 1\nevaluation:\n  - id: invalid-time\n    question: canary\n    expect_claims: [clm_a0000000000000000000000000000100]\n    as_of: {invalid_as_of}\n"
+        );
+        let parsed = CompetencyQuestions::parse(text.as_bytes());
+        assert!(
+            parsed.evaluation.is_empty(),
+            "{invalid_as_of}: {:?}",
+            parsed.evaluation
+        );
+        assert!(
+            parsed
+                .problems
+                .iter()
+                .any(|problem| problem.contains("RFC3339")),
+            "{invalid_as_of}: {:?}",
+            parsed.problems
+        );
+    }
+
     let unknown = CompetencyQuestions::parse(
         b"version: 1\nevaluation:\n  - id: unknown-field\n    question: canary\n    expect_claims: [clm_a0000000000000000000000000000100]\n    unexpected: true\n",
     );

@@ -1245,7 +1245,7 @@ fn parse_rfc3339(value: &str) -> Result<DateTime<Utc>, IndexError> {
 /// messages (`parsing time "x" as "2006-01-02T15:04:05Z07:00": cannot parse
 /// ... as "2006"`, `month out of range`, `extra text: ...`), so user-facing
 /// error text matches the Go oracle byte-for-byte.
-pub(crate) fn parse_rfc3339_go(value: &str) -> Result<DateTime<Utc>, String> {
+fn parse_rfc3339_go(value: &str) -> Result<DateTime<Utc>, String> {
     const LAYOUT: &str = "2006-01-02T15:04:05Z07:00";
 
     struct Cursor<'a> {
