@@ -927,7 +927,7 @@ impl ZbrainRegistry {
             };
             let byte_limit = match arguments.get("batch_byte_limit") {
                 None | Some(Value::Null) => DEFAULT_BATCH_BYTE_LIMIT,
-                Some(value) => value.as_u64().unwrap_or_default() as usize,
+                Some(value) => value.as_f64().unwrap_or_default() as usize,
             };
             let run = match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
                 .begin_discovery(&workspace, byte_limit)
@@ -989,6 +989,53 @@ impl ZbrainRegistry {
                     )))
                 }
             };
+            if proposal.operations.is_empty() {
+                if proposal.source.campaign_id.is_empty() || proposal.source.batch_id.is_empty() {
+                    return Ok(is_error_result(
+                        "an empty ontology submission requires discovery source campaign_id and batch_id",
+                    ));
+                }
+                if proposal.submission_key
+                    != crate::ontology_discovery::discovery_submission_key(
+                        &proposal.source.campaign_id,
+                        &proposal.source.batch_id,
+                    )
+                {
+                    return Ok(is_error_result(
+                        "an empty discovery submission must use the canonical batch submission key",
+                    ));
+                }
+                let current_base = match crate::ontology_proposal::proposal_base_digest(
+                    &self.paths,
+                    &workspace,
+                ) {
+                    Ok(digest) => digest,
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                };
+                if current_base != proposal.base_digest {
+                    return Ok(is_error_result(
+                        "empty discovery submission base digest is stale",
+                    ));
+                }
+                match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
+                    .acknowledge_batch(
+                        &workspace,
+                        &proposal.source.campaign_id,
+                        &proposal.source.batch_id,
+                        "",
+                    ) {
+                    Ok(run) => {
+                        return Ok(serialized_json_result(&serde_json::json!({
+                            "status": "acknowledged",
+                            "workspace": workspace,
+                            "run_id": proposal.source.campaign_id,
+                            "batch_id": proposal.source.batch_id,
+                            "run": run,
+                        })));
+                    }
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                }
+            }
             let result = match ProposalStore::new(self.paths.clone())
                 .stage_proposal(&workspace, &proposal)
             {
@@ -1292,8 +1339,8 @@ fn text_result(out: OrderedJson) -> CallToolResult {
 /// Success result for new ontology tools whose wire shape is serde-native
 /// rather than a legacy Go byte-for-byte fixture.
 fn serialized_json_result<T: serde::Serialize>(value: &T) -> CallToolResult {
-    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".to_string());
-    text_result(OrderedJson::Raw(text))
+    let compact = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+    text_result(OrderedJson::Raw(compact))
 }
 
 // ---------------------------------------------------------------------------
@@ -3171,7 +3218,7 @@ mod tests {
     fn evidence_capture_is_the_registered_tool_with_exact_schema() {
         let fix = fixture("tool-schema");
         let tools = registry(&fix).tools();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 15);
         assert_eq!(
             tools
                 .iter()
@@ -3187,6 +3234,11 @@ mod tests {
                 "memory_ask",
                 "memory_reindex",
                 "memory_status",
+                "ontology_begin",
+                "ontology_diff",
+                "ontology_next",
+                "ontology_status",
+                "ontology_submit",
                 "workspace_current",
             ]
         );

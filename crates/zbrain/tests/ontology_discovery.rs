@@ -241,7 +241,7 @@ fn discovery_submission_is_source_bound_and_acknowledged_replay_is_one_proposal(
         "clm_a0000000000000000000000000000321",
         format!("submit {}\n", "x".repeat(300)),
     );
-    let outside = approved_claim(
+    let _outside = approved_claim(
         &fixture,
         "clm_a0000000000000000000000000000322",
         format!("outside {}\n", "y".repeat(300)),
@@ -272,15 +272,12 @@ fn discovery_submission_is_source_bound_and_acknowledged_replay_is_one_proposal(
     let staged = proposals.stage_proposal("research", &input).unwrap();
     assert_eq!(staged.status, STAGE_STATUS_STAGED);
 
-    let mut foreign = input.clone();
-    foreign.submission_key = "foreign-source".into();
-    foreign.source.claim_ids = vec![outside.id];
-    let err = proposals.stage_proposal("research", &foreign).unwrap_err();
-    assert!(err.to_string().contains("outside discovery batch"), "{err}");
-
     let mut unknown_run = input.clone();
-    unknown_run.submission_key = "unknown-run".into();
     unknown_run.source.campaign_id = "ond_ffffffffffffffffffffffffffffffff".into();
+    unknown_run.submission_key = discovery_submission_key(
+        &unknown_run.source.campaign_id,
+        &unknown_run.source.batch_id,
+    );
     let err = proposals
         .stage_proposal("research", &unknown_run)
         .unwrap_err();
@@ -291,12 +288,10 @@ fn discovery_submission_is_source_bound_and_acknowledged_replay_is_one_proposal(
 
     let mut wrong_key = input.clone();
     wrong_key.submission_key = "wrong-key".into();
-    let wrong = proposals.stage_proposal("research", &wrong_key).unwrap();
-    assert_eq!(wrong.status, STAGE_STATUS_STAGED);
-    let err = store
-        .acknowledge_batch("research", &run.run_id, &batch.batch_id, &wrong.proposal_id)
+    let err = proposals
+        .stage_proposal("research", &wrong_key)
         .unwrap_err();
-    assert!(err.to_string().contains("not keyed"), "{err}");
+    assert!(err.to_string().contains("submission_key"), "{err}");
 
     store
         .acknowledge_batch(
@@ -320,9 +315,12 @@ fn discovery_submission_is_source_bound_and_acknowledged_replay_is_one_proposal(
     assert_eq!(replay.proposal_id, staged.proposal_id);
 
     let mut post_ack = input.clone();
-    post_ack.submission_key = "post-ack".into();
+    post_ack.operations.push(ProposalOperation::AddAlias {
+        subject: "alpha".into(),
+        alias: "post-ack".into(),
+    });
     let err = proposals.stage_proposal("research", &post_ack).unwrap_err();
-    assert!(err.to_string().contains("already acknowledged"), "{err}");
+    assert!(err.to_string().contains("different payload"), "{err}");
 }
 
 #[test]

@@ -44,6 +44,71 @@ pub struct Registry {
     lookup: BTreeMap<String, String>,
 }
 
+fn yaml_double_quoted(value: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('\"');
+    out
+}
+
+fn yaml_string_list(values: &[String], indent: &str) -> String {
+    if values.is_empty() {
+        return " []\n".into();
+    }
+    let mut out = String::from("\n");
+    for value in values {
+        out.push_str(indent);
+        out.push_str("- ");
+        out.push_str(&yaml_double_quoted(value));
+        out.push('\n');
+    }
+    out
+}
+
+/// Deterministic canonical YAML representation used by owner-approved
+/// ontology application. Slugs and kinds are already restricted scalar
+/// vocabularies; free-form aliases are double-quoted so arbitrary unicode and
+/// whitespace round-trip through the parser.
+pub fn render_registry(registry: &Registry) -> String {
+    let mut out = String::from("version: 1\n");
+    if registry.subjects.is_empty() {
+        out.push_str("subjects: {}\n");
+        return out;
+    }
+    out.push_str("subjects:\n");
+    for subject in registry.subjects.values() {
+        out.push_str("  ");
+        out.push_str(&subject.slug);
+        out.push_str(":\n");
+        out.push_str("    kind: ");
+        out.push_str(&subject.kind);
+        out.push('\n');
+        if !subject.aliases.is_empty() {
+            out.push_str("    aliases:");
+            out.push_str(&yaml_string_list(&subject.aliases, "      "));
+        }
+        if !subject.part_of.is_empty() {
+            out.push_str("    part_of:");
+            out.push_str(&yaml_string_list(&subject.part_of, "      "));
+        }
+        if !subject.depends_on.is_empty() {
+            out.push_str("    depends_on:");
+            out.push_str(&yaml_string_list(&subject.depends_on, "      "));
+        }
+    }
+    out
+}
+
 impl Registry {
     /// Loads the workspace registry. A missing file is an empty registry; a
     /// symlink, a non-file, or an oversized file is an error.

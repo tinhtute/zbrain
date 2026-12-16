@@ -17,7 +17,7 @@ use crate::ontology::{
     is_subject_slug, part_of_cycle_members, Registry, Subject, WorkspaceProfile, PROFILE_PATH,
     SUBJECT_KINDS,
 };
-use crate::ontology_discovery::{is_discovery_run_id, DiscoveryStore};
+use crate::ontology_discovery::{discovery_submission_key, is_discovery_run_id, DiscoveryStore};
 use crate::paths::{ensure_directory_mode, Paths, RUNTIME_DIRECTORY_MODE};
 
 pub const PROPOSAL_SCHEMA_VERSION: &str = "zbrain.ontology-proposal/v1";
@@ -100,6 +100,22 @@ pub struct ProposalTransition {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct OntologyRevisionTarget {
+    pub path: String,
+    pub before_sha256: String,
+    pub before_bytes_base64: String,
+    pub after_sha256: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OntologyRevision {
+    pub applied_at: String,
+    pub targets: Vec<OntologyRevisionTarget>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Proposal {
     pub schema: String,
     pub id: String,
@@ -113,6 +129,7 @@ pub struct Proposal {
     pub source: ProposalSource,
     pub operations: Vec<ProposalOperation>,
     pub preview: ProposalPreview,
+    pub revision: Option<OntologyRevision>,
     pub transitions: Vec<ProposalTransition>,
 }
 
@@ -384,6 +401,13 @@ fn validate_discovery_source_reference(
     if run.status == crate::ontology_discovery::DISCOVERY_STATUS_INVALIDATED {
         return Err(message(format!(
             "ontology discovery run {} is invalidated",
+            source.campaign_id
+        )));
+    }
+    let current_source_digest = proposal_base_digest(paths, workspace)?;
+    if current_source_digest != run.source_digest {
+        return Err(message(format!(
+            "ontology discovery run {} source digest is stale",
             source.campaign_id
         )));
     }
@@ -963,6 +987,25 @@ impl ProposalStore {
             return Err(message("proposal requires at least one operation"));
         }
         validate_source_shape(&submission.source)?;
+        let discovery_key_prefix = "ontology-discovery:";
+        if submission.source.campaign_id.is_empty()
+            && submission.submission_key.starts_with(discovery_key_prefix)
+        {
+            return Err(message(
+                "ontology-discovery submission keys require discovery source references",
+            ));
+        }
+        if !submission.source.campaign_id.is_empty()
+            && submission.submission_key
+                != discovery_submission_key(
+                    &submission.source.campaign_id,
+                    &submission.source.batch_id,
+                )
+        {
+            return Err(message(
+                "discovery proposal submission_key must be ontology-discovery:<run_id>:<batch_id>",
+            ));
+        }
         for operation in &submission.operations {
             validate_operation_shape(operation)?;
         }
@@ -1042,6 +1085,7 @@ impl ProposalStore {
             source: submission.source.clone(),
             operations: submission.operations.clone(),
             preview: preview.clone(),
+            revision: None,
             transitions: Vec::new(),
         };
         self.write_proposal_unlocked(workspace, &proposal)?;

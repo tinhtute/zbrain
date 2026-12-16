@@ -235,6 +235,15 @@ fn valid_submission_returns_stable_diff_and_malformed_input_preserves_registry_b
         serde_json::json!({"workspace":"research","proposal":proposal}),
     );
     assert_eq!(submitted["status"], "staged");
+    let raw_result = registry
+        .call_tool(
+            "ontology_diff",
+            Some(
+                &serde_json::json!({"workspace":"research","proposal_id":submitted["proposal_id"]}),
+            ),
+        )
+        .unwrap();
+    assert!(!raw_result.content[0].text.contains('\n'));
     assert_eq!(submitted["batch_acknowledged"], true);
     assert!(submitted["preview"]["valid"].as_bool().unwrap());
     let digest = submitted["preview"]["digest"].clone();
@@ -283,4 +292,54 @@ fn schema_invalid_inputs_are_tool_errors_before_store_mutation() {
         serde_json::json!({"unexpected":true}),
     );
     assert!(unknown.contains("additional properties"), "{unknown}");
+}
+
+#[test]
+fn empty_discovery_submission_acknowledges_no_suggestion_batch() {
+    let fixture = fixture("empty-submission-ack");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000403",
+        "no suggestion token\n",
+    );
+    let registry = registry(&fixture);
+    let run = call_json(
+        &registry,
+        "ontology_begin",
+        serde_json::json!({"workspace":"research"}),
+    );
+    let next = call_json(
+        &registry,
+        "ontology_next",
+        serde_json::json!({"workspace":"research","run_id":run["run_id"]}),
+    );
+    let batch = &next["batch"];
+    let proposal = serde_json::json!({
+        "schema": "zbrain.ontology-proposal/v1",
+        "submission_key": discovery_submission_key(
+            run["run_id"].as_str().unwrap(),
+            batch["batch_id"].as_str().unwrap()
+        ),
+        "base_digest": proposal_base_digest(&fixture.paths, "research").unwrap(),
+        "source": {
+            "campaign_id": run["run_id"],
+            "batch_id": batch["batch_id"],
+            "agent": "mcp-test",
+            "claim_ids": [claim.id],
+        },
+        "operations": []
+    });
+    let acknowledged = call_json(
+        &registry,
+        "ontology_submit",
+        serde_json::json!({"workspace":"research","proposal":proposal}),
+    );
+    assert_eq!(acknowledged["status"], "acknowledged");
+    let finished = call_json(
+        &registry,
+        "ontology_next",
+        serde_json::json!({"workspace":"research","run_id":run["run_id"]}),
+    );
+    assert_eq!(finished["status"], "finished");
 }

@@ -54,6 +54,7 @@ pub struct DiscoveryRun {
     pub created_at: String,
     pub updated_at: String,
     pub source_digest: String,
+    pub snapshot_digest: String,
     pub batch_byte_limit: usize,
     pub next_index: usize,
     pub claim_ids: Vec<String>,
@@ -135,6 +136,18 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(bytes);
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn discovery_snapshot_digest(source_digest: &str, claim_ids: &[String]) -> String {
+    sha256_hex(
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "zbrain.ontology-discovery-snapshot/v1",
+            "source_digest": source_digest,
+            "claim_ids": claim_ids,
+        }))
+        .unwrap_or_default()
+        .as_slice(),
+    )
 }
 
 pub fn extraction_contract() -> serde_json::Value {
@@ -222,6 +235,7 @@ impl DiscoveryStore {
         claim_ids.sort();
         claim_ids.dedup();
         let source_digest = proposal_base_digest(&self.paths, workspace)?;
+        let snapshot_digest = discovery_snapshot_digest(&source_digest, &claim_ids);
         let now = rfc3339(self.now());
         let run = DiscoveryRun {
             schema: DISCOVERY_SCHEMA_VERSION.into(),
@@ -231,6 +245,7 @@ impl DiscoveryStore {
             created_at: now.clone(),
             updated_at: now,
             source_digest,
+            snapshot_digest,
             batch_byte_limit,
             next_index: 0,
             claim_ids,
@@ -553,6 +568,49 @@ impl DiscoveryStore {
         let run: DiscoveryRun =
             serde_json::from_slice(&contents).map_err(|err| malformed(err.to_string()))?;
         validate_run_file(&run, workspace, run_id).map_err(|err| malformed(err.to_string()))?;
+        for batch in &run.batches {
+            if batch.status != DISCOVERY_BATCH_ACKNOWLEDGED {
+                continue;
+            }
+            let submission_key = discovery_submission_key(run_id, &batch.batch_id);
+            let proposals = ProposalStore::new(self.paths.clone())
+                .list_proposals_unlocked(workspace)
+                .map_err(|err| malformed(err.to_string()))?;
+            let canonical = proposals
+                .iter()
+                .find(|proposal| proposal.submission_key == submission_key);
+            match (batch.proposal_id.is_empty(), canonical) {
+                (true, Some(_)) => {
+                    return Err(malformed(format!(
+                        "batch {} is blank-acknowledged despite a canonical durable proposal",
+                        batch.batch_id
+                    )))
+                }
+                (false, Some(proposal)) if proposal.id == batch.proposal_id => {
+                    if proposal.source.campaign_id != run_id
+                        || proposal.source.batch_id != batch.batch_id
+                        || proposal.source.claim_ids.is_empty()
+                        || proposal
+                            .source
+                            .claim_ids
+                            .iter()
+                            .any(|claim_id| !batch.claim_ids.contains(claim_id))
+                    {
+                        return Err(malformed(format!(
+                            "acknowledged proposal {} does not match batch {}",
+                            proposal.id, batch.batch_id
+                        )));
+                    }
+                }
+                (false, _) => {
+                    return Err(malformed(format!(
+                        "acknowledged proposal {:?} for batch {} is missing or non-canonical",
+                        batch.proposal_id, batch.batch_id
+                    )))
+                }
+                (true, None) => {}
+            }
+        }
         Ok(run)
     }
 
@@ -621,6 +679,7 @@ fn discovery_claim_record(
     record.byte_length = serde_json::to_vec(&record)
         .map_err(|err| message(format!("marshal discovery claim {}: {err}", claim.id)))?
         .len();
+    record.oversized = record.byte_length > byte_limit;
     for _ in 0..4 {
         let measured = serde_json::to_vec(&record)
             .map_err(|err| message(format!("marshal discovery claim {}: {err}", claim.id)))?
@@ -735,6 +794,11 @@ fn validate_run_file(
             "source_digest must be a 64-character lowercase hex digest",
         ));
     }
+    if run.snapshot_digest != discovery_snapshot_digest(&run.source_digest, &run.claim_ids) {
+        return Err(message(
+            "snapshot_digest does not match the checkpointed source and claim IDs",
+        ));
+    }
     if !(1024..=MAX_BATCH_BYTE_LIMIT).contains(&run.batch_byte_limit) {
         return Err(message("batch_byte_limit is outside the supported range"));
     }
@@ -771,6 +835,11 @@ fn validate_run_file(
                 "batch status {:?} is not supported",
                 batch.status
             )));
+        }
+        if batch.status == DISCOVERY_BATCH_PENDING && index + 1 != run.batches.len() {
+            return Err(message(
+                "a pending discovery batch must be the final checkpointed batch",
+            ));
         }
         parse_rfc3339(&batch.created_at)
             .map_err(|err| message(format!("batch created_at must be RFC3339: {err}")))?;

@@ -14,7 +14,13 @@ use crate::coordination::{
 };
 use crate::paths::{ensure_file_mode, Paths, RUNTIME_METADATA_MODE};
 
-pub const CLAIM_TRANSITION_KINDS: [&str; 3] = ["approve", "supersede", "revoke"];
+pub const CLAIM_TRANSITION_KINDS: [&str; 5] = [
+    "approve",
+    "supersede",
+    "revoke",
+    "ontology-apply",
+    "ontology-rollback",
+];
 
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
