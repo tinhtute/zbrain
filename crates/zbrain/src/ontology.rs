@@ -590,14 +590,15 @@ fn parse_evaluation_entries(value: &Yaml, competency: &mut CompetencyQuestions) 
     }
 }
 
-/// Competency timestamps use the strict RFC3339 shape accepted by trusted
-/// query temporal filters. Chrono validates calendar and offset ranges; the
-/// extra byte check rejects the lowercase `t`/`z` forms Chrono otherwise
-/// accepts but the query parser intentionally rejects.
+/// Competency timestamps must be both valid RFC3339 and accepted by the
+/// trusted query temporal parser. Chrono validates calendar and offset ranges;
+/// the uppercase check and query parse reject lowercase `t`/`z`, empty
+/// fractions and leap seconds that retrieval itself cannot evaluate.
 fn is_competency_timestamp(value: &str) -> bool {
     value.as_bytes().get(10) == Some(&b'T')
         && !value.bytes().any(|byte| byte == b't' || byte == b'z')
         && chrono::DateTime::parse_from_rfc3339(value).is_ok()
+        && crate::query::parse_rfc3339_go(value).is_ok()
 }
 
 fn read_bounded_file(

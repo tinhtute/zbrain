@@ -359,7 +359,11 @@ fn competency_parser_rejects_lowercase_timestamp_and_unknown_fields() {
         lowercase.problems
     );
 
-    for invalid_as_of in ["2026-08-01T10:00:00+00:60", "2026-08-01T10:00:00.Z"] {
+    for invalid_as_of in [
+        "2026-08-01T10:00:00+00:60",
+        "2026-08-01T10:00:00.Z",
+        "2016-12-31T23:59:60Z",
+    ] {
         let text = format!(
             "version: 1\nevaluation:\n  - id: invalid-time\n    question: canary\n    expect_claims: [clm_a0000000000000000000000000000100]\n    as_of: {invalid_as_of}\n"
         );
