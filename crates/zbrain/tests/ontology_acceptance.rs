@@ -5,9 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
-use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
+use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_EVIDENCE, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
 use zbrain::clock::FixedClock;
 use zbrain::config::ensure_config;
+use zbrain::evidence::EvidenceStore;
 use zbrain::mcp::gateway::ZbrainRegistry;
 use zbrain::mcp::server::ToolRegistry;
 use zbrain::ontology::Registry;
@@ -69,15 +70,20 @@ fn write_registry(fixture: &Fixture) -> PathBuf {
     let path = ontology.join("subjects.yaml");
     std::fs::write(
         &path,
-        "version: 1\nsubjects:\n  alpha:\n    kind: system\n    aliases: [Red]\n",
+        "version: 1\nsubjects:\n  alpha:\n    kind: system\n    aliases: [Red, Crimson]\n",
     )
     .unwrap();
     path
 }
 
-fn approved_claim(fixture: &Fixture, id: &str, body: &str) -> Claim {
-    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
-    let draft = store
+fn write_claim(
+    fixture: &Fixture,
+    id: &str,
+    body: &str,
+    evidence_id: &str,
+    supersedes: Vec<String>,
+) -> Claim {
+    ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())))
         .write_draft(
             "research",
             Claim {
@@ -86,14 +92,21 @@ fn approved_claim(fixture: &Fixture, id: &str, body: &str) -> Claim {
                 tier: "projects".into(),
                 status: CLAIM_STATUS_DRAFT.into(),
                 title: format!("Acceptance source {id}"),
-                basis: CLAIM_BASIS_OWNER.into(),
+                basis: CLAIM_BASIS_EVIDENCE.into(),
                 created_at: "2026-09-04T09:00:00Z".into(),
                 created_by: "owner".into(),
+                evidence_ids: vec![evidence_id.into()],
                 body: body.into(),
+                supersedes,
                 ..Claim::default()
             },
         )
-        .unwrap();
+        .unwrap()
+}
+
+fn approved_claim(fixture: &Fixture, id: &str, body: &str, evidence_id: &str) -> Claim {
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let draft = write_claim(fixture, id, body, evidence_id, Vec::new());
     store.approve("research", &draft.id).unwrap()
 }
 
@@ -124,11 +137,64 @@ fn auto_ontology_product_flow_end_to_end() {
     let fixture = fixture("product-flow");
     let registry_path = write_registry(&fixture);
     let registry_before = std::fs::read(&registry_path).unwrap();
+    let source_path = fixture.dir.join("acceptance-source.txt");
+    std::fs::write(&source_path, "synthetic ontology research source\n").unwrap();
+    let evidence = EvidenceStore::new(fixture.paths.clone())
+        .add_file(
+            "research",
+            &source_path,
+            "file://acceptance-source.txt",
+            "text/plain",
+            &FixedClock::new(at()),
+        )
+        .unwrap();
+    assert!(evidence.id.starts_with("evd_"));
+    assert!(evidence.byte_length > 0);
+    let historical = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000600",
+        "historical ontology discovery token\n",
+        &evidence.id,
+    );
     let claim = approved_claim(
         &fixture,
         "clm_a0000000000000000000000000000601",
         "end-to-end ontology discovery token\n",
+        &evidence.id,
     );
+    let draft = write_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000602",
+        "draft ontology discovery token\n",
+        &evidence.id,
+        Vec::new(),
+    );
+    let revoked = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000603",
+        "revoked ontology discovery token\n",
+        &evidence.id,
+    );
+    ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())))
+        .revoke("research", &revoked.id, "withdrawn")
+        .unwrap();
+    let superseded = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000604",
+        "superseded ontology discovery token\n",
+        &evidence.id,
+    );
+    let replacement_draft = write_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000605",
+        "replacement ontology discovery token\n",
+        &evidence.id,
+        vec![superseded.id.clone()],
+    );
+    let replacement =
+        ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())))
+            .approve("research", &replacement_draft.id)
+            .unwrap();
     let mcp = registry(&fixture);
 
     let status = call_json(
@@ -151,8 +217,25 @@ fn auto_ontology_product_flow_end_to_end() {
     );
     assert_eq!(next["status"], "batch");
     let batch = &next["batch"];
-    assert_eq!(batch["claims"][0]["id"], claim.id);
-    assert_eq!(batch["claims"][0]["status"], "approved");
+    let run_claim_ids = run["claim_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(run_claim_ids.len(), 3);
+    for expected in [&historical.id, &claim.id, &replacement.id] {
+        assert!(run_claim_ids.contains(&expected.as_str()));
+    }
+    for excluded in [&draft.id, &revoked.id, &superseded.id] {
+        assert!(!run_claim_ids.contains(&excluded.as_str()));
+    }
+    let batch_claims = batch["claims"].as_array().unwrap();
+    assert_eq!(batch_claims.len(), 3);
+    assert!(batch_claims.iter().any(|found| found["id"] == claim.id));
+    assert!(batch_claims
+        .iter()
+        .all(|found| found["status"] == "approved"));
     assert_eq!(
         batch["extraction_contract"]["schema"],
         "zbrain.ontology-extraction/v1"
@@ -172,7 +255,7 @@ fn auto_ontology_product_flow_end_to_end() {
             "claim_ids": [claim.id],
         },
         "operations": [
-            {"op":"add_subject","slug":"beta","kind":"component","aliases":["Blue"]},
+            {"op":"add_subject","slug":"beta","kind":"component","aliases":["Blue","Azure"]},
             {"op":"add_relation","subject":"beta","relation":"part_of","target":"alpha"},
             {"op":"link_claim","claim_id":claim.id,"subject":"beta"}
         ]
@@ -191,7 +274,7 @@ fn auto_ontology_product_flow_end_to_end() {
         serde_json::json!({"workspace":"research","proposal_id":proposal_id}),
     );
     assert_eq!(diff["preview"]["valid"], true);
-    assert_eq!(diff["preview"]["changes"].as_array().unwrap().len(), 4);
+    assert_eq!(diff["preview"]["changes"].as_array().unwrap().len(), 5);
 
     let proposals = ProposalStore::new(fixture.paths.clone());
     let staged = proposals.read_proposal("research", proposal_id).unwrap();
@@ -202,14 +285,16 @@ fn auto_ontology_product_flow_end_to_end() {
     let applied = owner.apply_proposal("research", proposal_id).unwrap();
     assert_eq!(applied.status, PROPOSAL_STATUS_APPLIED);
 
-    let answer = ask(&fixture.paths, "Blue");
-    assert_eq!(answer.status, "ready", "{answer:?}");
-    assert!(answer
-        .claims
-        .as_ref()
-        .unwrap()
-        .iter()
-        .any(|found| found.id == claim.id));
+    for alias in ["Blue", "Azure"] {
+        let answer = ask(&fixture.paths, alias);
+        assert_eq!(answer.status, "ready", "{answer:?}");
+        assert!(answer
+            .claims
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|found| found.id == claim.id));
+    }
     let scan = ClaimStore::new(fixture.paths.clone())
         .scan_workspace_trusted("research")
         .unwrap();
@@ -218,7 +303,12 @@ fn auto_ontology_product_flow_end_to_end() {
         "invalid claims: {:?}",
         scan.invalid
     );
-    assert_eq!(scan.claims[0].about, vec!["beta".to_string()]);
+    let linked = scan
+        .claims
+        .iter()
+        .find(|found| found.id == claim.id)
+        .unwrap();
+    assert_eq!(linked.about, vec!["beta".to_string()]);
 
     let rolled_back = owner.rollback_proposal("research", proposal_id).unwrap();
     assert_eq!(rolled_back.status, PROPOSAL_STATUS_ROLLED_BACK);
@@ -231,9 +321,16 @@ fn auto_ontology_product_flow_end_to_end() {
         "invalid after rollback: {:?}",
         scan.invalid
     );
-    assert!(scan.claims[0].about.is_empty());
-    let gone = ask(&fixture.paths, "Blue");
-    assert_eq!(gone.status, "gap", "{gone:?}");
+    let linked = scan
+        .claims
+        .iter()
+        .find(|found| found.id == claim.id)
+        .unwrap();
+    assert!(linked.about.is_empty());
+    for alias in ["Blue", "Azure"] {
+        let gone = ask(&fixture.paths, alias);
+        assert_eq!(gone.status, "gap", "{gone:?}");
+    }
 }
 
 #[test]
