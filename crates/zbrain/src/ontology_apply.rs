@@ -551,7 +551,14 @@ fn build_application_plan(
         let before = if let Some((_, before, _)) = edited_claims.get(claim_id) {
             before.clone()
         } else {
-            read_required(store.claim_file_path(workspace, original)?, &original.path)?
+            let bytes = read_required(store.claim_file_path(workspace, original)?, &original.path)?;
+            let canonical = render_claim_markdown(original)?;
+            if bytes != canonical {
+                return Err(message(format!(
+                    "claim {claim_id} is not byte-canonical; refusing to rewrite signed claim content"
+                )));
+            }
+            bytes
         };
         let after = render_claim_markdown(&edited)?;
         edited_claims.insert(claim_id.clone(), (edited, before, after));

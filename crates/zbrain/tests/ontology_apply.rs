@@ -316,6 +316,47 @@ fn intervening_change_blocks_blind_rollback() {
 }
 
 #[test]
+fn link_application_rejects_noncanonical_claim_bytes_instead_of_erasing_fields() {
+    let fixture = fixture("noncanonical-claim-link");
+    write_registry(&fixture);
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000519",
+        "noncanonical-claim-token",
+    );
+    let path = workspace_file(&fixture, &format!("wiki/{}", claim.path));
+    let original = std::fs::read(&path).unwrap();
+    let mut with_custom = String::from_utf8(original.clone()).unwrap();
+    with_custom = with_custom.replace(
+        "type: zbrain.claim
+",
+        "type: zbrain.claim
+custom_owner_field: keep me
+",
+    );
+    std::fs::write(&path, with_custom.as_bytes()).unwrap();
+    zbrain::index::IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let proposal = stage(
+        &fixture,
+        "noncanonical-claim-link",
+        &claim.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "alpha".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    let err = apply.apply_proposal("research", &proposal.id).unwrap_err();
+    assert!(err.to_string().contains("byte-canonical"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), with_custom.as_bytes());
+}
+
+#[test]
 fn apply_preserves_existing_subjects_that_omit_kind() {
     let fixture = fixture("missing-kind-roundtrip");
     std::fs::create_dir_all(workspace_file(&fixture, "ontology")).unwrap();
