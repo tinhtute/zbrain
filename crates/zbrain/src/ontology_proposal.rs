@@ -1060,13 +1060,6 @@ impl ProposalStore {
             &submission.source,
             &submission.operations,
         );
-        validate_discovery_source_reference(
-            &self.paths,
-            workspace,
-            &submission.source,
-            &submission.operations,
-            false,
-        )?;
         if let Some(existing) =
             self.find_by_submission_key_unlocked(workspace, &submission.submission_key)?
         {
@@ -1084,6 +1077,13 @@ impl ProposalStore {
                 submission.submission_key
             )));
         }
+        validate_discovery_source_reference(
+            &self.paths,
+            workspace,
+            &submission.source,
+            &submission.operations,
+            false,
+        )?;
 
         let current_base_digest = proposal_base_digest(&self.paths, workspace)?;
         if current_base_digest != submission.base_digest {

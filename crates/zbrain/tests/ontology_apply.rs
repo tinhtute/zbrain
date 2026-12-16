@@ -482,6 +482,9 @@ fn acknowledged_discovery_proposal_can_be_owner_applied() {
         .unwrap();
     let applied = apply.apply_proposal("research", &proposal.id).unwrap();
     assert_eq!(applied.status, PROPOSAL_STATUS_APPLIED);
+    let replayed = proposals.stage_proposal("research", &submission).unwrap();
+    assert_eq!(replayed.status, "replayed");
+    assert_eq!(replayed.proposal_id, proposal.id);
     let scan = ClaimStore::new(fixture.paths.clone())
         .scan_workspace_trusted("research")
         .unwrap();
