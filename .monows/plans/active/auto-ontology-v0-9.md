@@ -1,0 +1,112 @@
+---
+zhrn-plan: 1
+lane: high-risk
+base: 23b8014c7f51ae3842e597eb07d8180e1edf7397 rc=1
+phase: wave1-foundation
+phase: wave2-proposals
+after: wave2-proposals wave1-foundation
+phase: wave3-discovery
+after: wave3-discovery wave2-proposals
+phase: wave4-mcp
+after: wave4-mcp wave3-discovery
+phase: wave5-apply
+after: wave5-apply wave4-mcp
+phase: wave6-index
+after: wave6-index wave5-apply
+phase: wave7-acceptance
+after: wave7-acceptance wave6-index
+p: wave1-foundation 1 output,integration	test -f crates/zbrain/tests/ontology_cli.rs && cargo test -p zbrain --test ontology_cli
+p: wave2-proposals 1 output,integration	test -f crates/zbrain/tests/ontology_proposals.rs && cargo test -p zbrain --test ontology_proposals
+p: wave3-discovery 1 output,integration	test -f crates/zbrain/tests/ontology_discovery.rs && cargo test -p zbrain --test ontology_discovery
+p: wave4-mcp 1 output,integration	test -f crates/zbrain/tests/ontology_mcp.rs && cargo test -p zbrain --test ontology_mcp
+p: wave5-apply 1 output,integration	test -f crates/zbrain/tests/ontology_apply.rs && cargo test -p zbrain --test ontology_apply
+p: wave6-index 1 output,integration	test -f crates/zbrain/tests/ontology_index_recovery.rs && cargo test -p zbrain --test ontology_index_recovery
+p: wave7-acceptance 1 output,integration	test -f crates/zbrain/tests/ontology_acceptance.rs && cargo test -p zbrain --test ontology_acceptance
+---
+# Auto Ontology v0.9
+
+## Goal
+- outcome: implement the Auto Ontology MVP end-to-end on branch `feat/auto-ontology-v0.9`: local ontology inspection, durable proposal lifecycle, verified discovery batches, five MCP endpoints, owner review, recoverable application, reindex publication, rollback, fixtures and documentation.
+- success_signal: roadmap in-scope issues #48-#61, #63-#67 and #73 have executable acceptance evidence; the mission's synthetic end-to-end flow passes in isolated `ZBRAIN_HOME`; quality gates pass or pre-existing failures are explicitly distinguished.
+- authority: user mission attached in root session `631c15228eb9487c8f2311c783fd359a`; user selected “Triển khai toàn bộ và được phép push branch/PR” on 2026-12-16. Roadmap #47 and specification PRs #76-#89/#91-#95/#101 are requirements/specifications, not implementation evidence.
+- actors: workspace owner, external AI agents using MCP, Lead/integration agent, Scout/Verifier child agents.
+- requirements:
+  - R1 Foundation: registry v1 compatibility, optional workspace profiles, competency questions, ontology CLI inspection (ONT-01..04).
+  - R2 Proposal engine: versioned proposal format, deterministic diff, validation/conflicts, durable workspace-local storage (ONT-05..08).
+  - R3 Discovery: verified snapshots, deterministic bounded batches, agent extraction contract, resumable idempotent campaign state (ONT-09..12).
+  - R4 MCP: `ontology_status`, `ontology_begin`, `ontology_next`, `ontology_submit`, `ontology_diff` with schemas and workspace validation; never approval/apply through MCP (ONT-13..14).
+  - R5 Owner review/recovery: local digest-bound confirmation, concurrency/stale protection, recovery journal, safe application, revision history and rollback (ONT-16..19).
+  - R6 Index integration: publish/rebuild after application, recover interrupted apply/reindex, prevent stale trusted reads, alias retrieval (ONT-20).
+  - R7 Regression/acceptance: isolated synthetic fixtures, trust-boundary and crash tests, complete end-to-end demo, documentation and quality gates (ONT-26).
+- non-goals: exactly the v0.9.0 mission non-goals: no hosted inference, automatic approval/trust promotion, cross-workspace federation, external graph database, OWL/RDF reasoner, mandatory embeddings, background scheduling, production deployment, release/tag/merge, or unrelated refactor.
+
+## Phases and Verification
+- approach: implement serially in dependency order on `feat/auto-ontology-v0.9`, using small coherent commits per wave. Delegate only independent read-only scouting/review or clearly owned fixture/docs work; integrate in the root worktree. Keep draft spec PRs intact. Use isolated temp `ZBRAIN_HOME` and temp `XDG_CONFIG_HOME` for every runtime test.
+- constraints:
+  - Rust-native core; no Bun/Node/TypeScript in zbrain runtime.
+  - Workspace isolation is hard; reject foreign IDs and invalid paths.
+  - Proposals and ontology metadata never become trusted evidence; signed claim content is never silently rewritten.
+  - MCP must not expose approval or application.
+  - No force push, no merge into master, no release/tag/deploy, no automatic issue close.
+- risks:
+  - Existing registry is a trust input; any new file read by `reindex` must update `manifest.rs`, `index_state.rs`, `index.rs` trust-input logic and staleness tests.
+  - Claim `zbrain.about` edits can affect canonical signed/digest behavior; implementation must preserve verified signatures or avoid rewriting signed content.
+  - Recovery/journal semantics touch trust and indexing and need focused fault-injection tests.
+- recovery: revert branch commits; master remains unchanged.
+- phase_slug: `wave1-foundation`
+  status: planned
+  - goal: R1 | depends_on: none
+  - surfaces: `crates/zbrain/src/ontology.rs`, `eval.rs`, `cli.rs`, `lint.rs`, ontology tests/docs | avoided: trusted claim mutation paths beyond read/validation
+  - escalate_when: requirements force schema migration or global preferences, both explicitly out of scope
+  - tasks: implement profile parser/defaults; competency fixture parser/evaluator; `zbrain ontology status|init|validate`; compatibility tests and docs.
+  - phase check: `test -f crates/zbrain/tests/ontology_cli.rs && cargo test -p zbrain --test ontology_cli`
+- phase_slug: `wave2-proposals`
+  status: planned
+  - goal: R2 | depends_on: wave1-foundation
+  - surfaces: new proposal module(s), `ontology.rs`, `coordination.rs`, proposal storage/tests | avoided: canonical wiki writes and reindex publication
+  - escalate_when: proposal semantics require changing signed claim bodies automatically, which mission forbids
+  - tasks: proposal schema/parser; deterministic diff/preview; combined-registry validation; durable lifecycle storage; stale/duplicate input handling.
+  - phase check: `test -f crates/zbrain/tests/ontology_proposals.rs && cargo test -p zbrain --test ontology_proposals`
+- phase_slug: `wave3-discovery`
+  status: planned
+  - goal: R3 | depends_on: wave2-proposals
+  - surfaces: `campaign.rs`, trust scan/verification seams, discovery state/tests | avoided: raw evidence export and model-provider integration
+  - escalate_when: verified snapshots cannot reuse trust scan without weakening verification
+  - tasks: verified snapshot; deterministic cursors and byte limits; structured extraction contract; checkpoints/retry/idempotency/change detection.
+  - phase check: `test -f crates/zbrain/tests/ontology_discovery.rs && cargo test -p zbrain --test ontology_discovery`
+- phase_slug: `wave4-mcp`
+  status: planned
+  - goal: R4 | depends_on: wave3-discovery
+  - surfaces: `mcp/gateway.rs`, `mcp/protocol.rs`, protocol tests/docs | avoided: approval/apply tools
+  - escalate_when: MCP protocol changes would break existing clients or stateless revision behavior
+  - tasks: implement five tool schemas/handlers, structured errors, workspace/cursor ownership validation, protocol tests, example workflow.
+  - phase check: `test -f crates/zbrain/tests/ontology_mcp.rs && cargo test -p zbrain --test ontology_mcp`
+- phase_slug: `wave5-apply`
+  status: planned
+  - goal: R5 | depends_on: wave4-mcp
+  - surfaces: CLI proposal review/apply/rollback, coordination locking, recovery journal/history, tests | avoided: MCP apply or unattended approval
+  - escalate_when: owner confirmation cannot remain local/explicit or journal recovery conflicts with existing lifecycle locking
+  - tasks: implement ONT-19 concurrency first, then owner review, recoverable application, revision history/rollback.
+  - phase check: `test -f crates/zbrain/tests/ontology_apply.rs && cargo test -p zbrain --test ontology_apply`
+- phase_slug: `wave6-index`
+  status: planned
+  - goal: R6 | depends_on: wave5-apply
+  - surfaces: `index.rs`, `index_state.rs`, `manifest.rs`, `map.rs`, index recovery tests | avoided: embedding migration
+  - escalate_when: a new index trust input cannot be represented without changing the existing fail-closed contract
+  - tasks: publish reindex after apply, recover interrupted apply/reindex, prevent stale results, verify alias retrieval and rollback behavior.
+  - phase check: `test -f crates/zbrain/tests/ontology_index_recovery.rs && cargo test -p zbrain --test ontology_index_recovery`
+- phase_slug: `wave7-acceptance`
+  status: planned
+  - goal: R7 | depends_on: wave6-index
+  - surfaces: regression fixtures, end-to-end acceptance test, user docs, final quality-gate evidence | avoided: real user workspaces
+  - escalate_when: quality gates expose pre-existing failures that cannot be separated from regressions
+  - tasks: synthetic fixture matrix, crash/trust/cross-workspace/MCP coverage, end-to-end scenario, docs, final verification, independent verifier, Vietnamese report.
+  - phase check: `test -f crates/zbrain/tests/ontology_acceptance.rs && cargo test -p zbrain --test ontology_acceptance`
+
+## Log
+
+## Current State and Next Action
+- lifecycle_status: planned
+- blockers: none
+- open_items: create zhrn plan block and baseline; implement wave1-foundation.
+- exact_next_action: work full phase wave1-foundation
