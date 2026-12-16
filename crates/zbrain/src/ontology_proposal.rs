@@ -112,6 +112,9 @@ pub struct OntologyRevisionTarget {
 pub struct OntologyRevision {
     pub applied_at: String,
     pub targets: Vec<OntologyRevisionTarget>,
+    /// Raw canonical digests of unaffected approved claims that already
+    /// referenced newly added subjects when the proposal was applied.
+    pub subject_reference_digests: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

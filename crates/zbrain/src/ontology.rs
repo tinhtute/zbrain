@@ -698,7 +698,7 @@ pub fn is_subject_slug(value: &str) -> bool {
         })
 }
 
-fn normalize(value: &str) -> String {
+pub(crate) fn normalize(value: &str) -> String {
     value.trim().to_lowercase()
 }
 

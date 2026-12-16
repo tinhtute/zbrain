@@ -286,9 +286,11 @@ impl OntologyApplyStore {
                 if target.path == crate::ontology::SUBJECTS_PATH {
                     validate_rollback_subject_references(
                         workspace,
+                        &root,
                         &claim_store,
                         &bytes,
                         if before_missing { &[] } else { &before_bytes },
+                        &revision,
                         proposal_id,
                     )?;
                 }
@@ -353,9 +355,11 @@ impl OntologyApplyStore {
 
 fn validate_rollback_subject_references(
     workspace: &str,
+    root: &std::path::Path,
     claim_store: &ClaimStore,
     after_bytes: &[u8],
     before_bytes: &[u8],
+    revision: &OntologyRevision,
     proposal_id: &str,
 ) -> Result<(), ClaimError> {
     let after_registry = crate::ontology::Registry::parse(after_bytes);
@@ -369,24 +373,44 @@ fn validate_rollback_subject_references(
     if removed.is_empty() {
         return Ok(());
     }
-    let proposals =
-        ProposalStore::new(claim_store.paths.clone()).list_proposals_unlocked(workspace)?;
-    for later in proposals
+    let rollback_paths = revision
+        .targets
         .iter()
-        .filter(|proposal| proposal.id != proposal_id && proposal.status == PROPOSAL_STATUS_APPLIED)
+        .map(|target| target.path.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let scan = claim_store.scan_workspace(workspace)?;
+    for claim in scan
+        .claims
+        .iter()
+        .filter(|claim| claim.status == crate::claims::CLAIM_STATUS_APPROVED)
     {
-        for change in later
-            .preview
-            .changes
-            .iter()
-            .filter(|change| change.operation == "link_claim")
-        {
-            if removed.contains(&change.subject) {
-                return Err(message(format!(
-                    "rollback of ontology proposal {proposal_id} is blocked: applied proposal {} links {} to removed subject {}",
-                    later.id, change.claim_id, change.subject
-                )));
-            }
+        let references_removed = claim.about.iter().any(|value| {
+            after_registry
+                .resolve(value)
+                .is_some_and(|subject| removed.contains(&subject.slug))
+        });
+        if !references_removed {
+            continue;
+        }
+        let path = claim_store.claim_file_path(workspace, claim)?;
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| message(format!("claim {} resolves outside workspace", claim.id)))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rollback_paths.contains(relative.as_str()) {
+            continue;
+        }
+        let current = read_required(path, &claim.path)?;
+        let unchanged_since_application = revision
+            .subject_reference_digests
+            .get(&claim.id)
+            .is_some_and(|digest| *digest == transition_sha256(&current));
+        if !unchanged_since_application {
+            return Err(message(format!(
+                "rollback of ontology proposal {proposal_id} is blocked: claim {} references a removed subject and changed after application",
+                claim.id
+            )));
         }
     }
     Ok(())
@@ -582,6 +606,55 @@ fn build_application_plan(
             "workspace {workspace:?} is not cleanly indexable; refusing ontology application"
         )));
     }
+    let linked_claim_ids = proposal
+        .preview
+        .changes
+        .iter()
+        .filter(|change| change.operation == "link_claim")
+        .map(|change| change.claim_id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut subject_reference_digests = BTreeMap::new();
+    if registry_needed {
+        let before_registry = if registry_before_exists {
+            Registry::parse(&registry_before)
+        } else {
+            Registry::default()
+        };
+        let added = registry
+            .subjects
+            .keys()
+            .filter(|slug| !before_registry.subjects.contains_key(*slug))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        if !added.is_empty() {
+            for claim in scan
+                .claims
+                .iter()
+                .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
+            {
+                if linked_claim_ids.contains(&claim.id) {
+                    continue;
+                }
+                let references_added = claim.about.iter().any(|value| {
+                    let normalized = crate::ontology::normalize(value);
+                    registry.subjects.values().any(|subject| {
+                        added.contains(&subject.slug)
+                            && (subject.slug == normalized
+                                || subject
+                                    .aliases
+                                    .iter()
+                                    .any(|alias| crate::ontology::normalize(alias) == normalized))
+                    })
+                });
+                if !references_added {
+                    continue;
+                }
+                let path = store.claim_file_path(workspace, claim)?;
+                let bytes = read_required(path, &claim.path)?;
+                subject_reference_digests.insert(claim.id.clone(), transition_sha256(&bytes));
+            }
+        }
+    }
     let mut claims = BTreeMap::<String, Claim>::new();
     for claim in scan.claims {
         if claim.status == CLAIM_STATUS_APPROVED {
@@ -653,6 +726,7 @@ fn build_application_plan(
         revision: OntologyRevision {
             applied_at: at.into(),
             targets: revision_targets,
+            subject_reference_digests,
         },
     })
 }

@@ -432,6 +432,109 @@ fn rollback_refuses_when_current_registry_cannot_rebuild() {
 }
 
 #[test]
+fn rollback_allows_unchanged_older_link_when_subject_is_recreated() {
+    let fixture = fixture("rollback-older-link-recreated-subject");
+    std::fs::create_dir_all(workspace_file(&fixture, "ontology")).unwrap();
+    std::fs::write(
+        workspace_file(&fixture, "ontology/subjects.yaml"),
+        b"version: 1
+subjects:
+  gamma:
+    kind: system
+",
+    )
+    .unwrap();
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000524",
+        "older-link-recreated-token",
+    );
+    let link = stage(
+        &fixture,
+        "older-link-before-removal",
+        &claim.id,
+        vec![ProposalOperation::LinkClaim {
+            claim_id: claim.id.clone(),
+            subject: "gamma".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &link.id, &link.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &link.id).unwrap();
+    std::fs::write(
+        workspace_file(&fixture, "ontology/subjects.yaml"),
+        b"version: 1
+subjects: {}
+",
+    )
+    .unwrap();
+    zbrain::index::IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+
+    let recreate = stage(
+        &fixture,
+        "recreate-gamma-after-older-link",
+        &claim.id,
+        vec![ProposalOperation::AddSubject {
+            slug: "gamma".into(),
+            kind: "system".into(),
+            aliases: vec![],
+        }],
+    );
+    apply
+        .approve_proposal("research", &recreate.id, &recreate.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &recreate.id).unwrap();
+    apply.rollback_proposal("research", &recreate.id).unwrap();
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(!registry.subjects.contains_key("gamma"));
+}
+
+#[test]
+fn rollback_blocks_reference_added_after_subject_creation() {
+    let fixture = fixture("rollback-manual-reference-after-create");
+    let claim = approved_claim(
+        &fixture,
+        "clm_a0000000000000000000000000000525",
+        "manual-reference-after-create-token",
+    );
+    let proposal = stage(
+        &fixture,
+        "manual-reference-add-subject",
+        &claim.id,
+        vec![ProposalOperation::AddSubject {
+            slug: "gamma".into(),
+            kind: "system".into(),
+            aliases: vec![],
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal("research", &proposal.id).unwrap();
+    let mut linked = claim.clone();
+    linked.about.push("gamma".into());
+    std::fs::write(
+        workspace_file(&fixture, &format!("wiki/{}", claim.path)),
+        zbrain::claims::render_claim_markdown(&linked).unwrap(),
+    )
+    .unwrap();
+    let err = apply
+        .rollback_proposal("research", &proposal.id)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("changed after application"),
+        "{err}"
+    );
+    let registry = Registry::load(&fixture.paths, "research").unwrap();
+    assert!(registry.subjects.contains_key("gamma"));
+}
+
+#[test]
 fn rollback_rejects_subject_removal_when_later_applied_links_depend_on_it() {
     let fixture = fixture("rollback-dependent-subject");
     let claim = approved_claim(
@@ -470,7 +573,10 @@ fn rollback_rejects_subject_removal_when_later_applied_links_depend_on_it() {
     apply.apply_proposal("research", &second.id).unwrap();
 
     let err = apply.rollback_proposal("research", &first.id).unwrap_err();
-    assert!(err.to_string().contains("applied proposal"), "{err}");
+    assert!(
+        err.to_string().contains("changed after application"),
+        "{err}"
+    );
     let proposals = ProposalStore::new(fixture.paths.clone());
     assert_eq!(
         proposals
@@ -683,6 +789,16 @@ fn acknowledged_discovery_proposal_can_be_owner_applied() {
     let replayed = proposals.stage_proposal("research", &submission).unwrap();
     assert_eq!(replayed.status, "replayed");
     assert_eq!(replayed.proposal_id, proposal.id);
+    discovery
+        .acknowledge_batch(
+            "research",
+            &run.run_id,
+            &batch.batch_id,
+            &replayed.proposal_id,
+        )
+        .unwrap();
+    let invalidated = discovery.next_batch("research", &run.run_id).unwrap();
+    assert_eq!(invalidated.status, "invalidated");
     discovery
         .acknowledge_batch(
             "research",

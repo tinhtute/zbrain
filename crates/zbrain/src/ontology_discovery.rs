@@ -409,11 +409,6 @@ impl DiscoveryStore {
             acquire_workspace_lock(&self.paths, workspace, true).map_err(discovery_message)?;
         self.fail_if_transition_pending(workspace)?;
         let mut run = self.read_run_unlocked(workspace, run_id)?;
-        if run.status == DISCOVERY_STATUS_INVALIDATED {
-            return Err(message(format!(
-                "ontology discovery run {run_id} is invalidated; acknowledgements are closed"
-            )));
-        }
         let Some(batch_snapshot) = run
             .batches
             .iter()
@@ -428,6 +423,11 @@ impl DiscoveryStore {
             && batch_snapshot.proposal_id == proposal_id
         {
             return Ok(run);
+        }
+        if run.status == DISCOVERY_STATUS_INVALIDATED {
+            return Err(message(format!(
+                "ontology discovery run {run_id} is invalidated; acknowledgements are closed"
+            )));
         }
         let current_source_digest = proposal_base_digest(&self.paths, workspace)?;
         if current_source_digest != run.source_digest {
