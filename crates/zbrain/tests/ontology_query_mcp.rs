@@ -288,3 +288,155 @@ fn ontology_query_schema_and_workspace_boundary_are_explicit() {
         .to_string()
         .contains("clm_b0000000000000000000000000000102"));
 }
+
+#[test]
+fn exact_punctuation_aliases_and_collision_decisions_are_respected() {
+    let fixture = fixture("punctuation");
+    let dir = fixture.paths.workspaces_dir.join("research/ontology");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("subjects.yaml"),
+        r#"version: 1
+subjects:
+  plus:
+    kind: concept
+    aliases: [C++]
+  sharp:
+    kind: concept
+    aliases: [C#]
+  marker:
+    kind: concept
+    aliases: [++]
+  alpha:
+    kind: concept
+  harbor:
+    kind: concept
+    depends_on: [alpha]
+  pier:
+    kind: concept
+    aliases: [harbor]
+"#,
+    )
+    .unwrap();
+    approve(
+        &fixture,
+        "research",
+        "clm_a0000000000000000000000000000201",
+        "Plus Fact",
+        &["C++"],
+        "",
+    );
+    approve(
+        &fixture,
+        "research",
+        "clm_a0000000000000000000000000000202",
+        "Sharp Fact",
+        &["C#"],
+        "",
+    );
+    approve(
+        &fixture,
+        "research",
+        "clm_a0000000000000000000000000000203",
+        "Marker Fact",
+        &["++"],
+        "",
+    );
+    approve(
+        &fixture,
+        "research",
+        "clm_a0000000000000000000000000000204",
+        "Alpha Fact",
+        &["alpha"],
+        "",
+    );
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let registry = registry(&fixture);
+
+    let plus = call(
+        &registry,
+        serde_json::json!({"workspace":"research","subject":"C++"}),
+    );
+    assert_eq!(plus["matches"], serde_json::json!(["plus"]));
+    assert!(plus
+        .to_string()
+        .contains("clm_a0000000000000000000000000000201"));
+    assert!(!plus
+        .to_string()
+        .contains("clm_a0000000000000000000000000000202"));
+
+    let sharp = call(
+        &registry,
+        serde_json::json!({"workspace":"research","subject":"C#"}),
+    );
+    assert_eq!(sharp["matches"], serde_json::json!(["sharp"]));
+    assert!(sharp
+        .to_string()
+        .contains("clm_a0000000000000000000000000000202"));
+
+    let marker = call(
+        &registry,
+        serde_json::json!({"workspace":"research","subject":"++"}),
+    );
+    assert_eq!(marker["matches"], serde_json::json!(["marker"]));
+    assert!(marker
+        .to_string()
+        .contains("clm_a0000000000000000000000000000203"));
+
+    let collided = call(
+        &registry,
+        serde_json::json!({"workspace":"research","subject":"harbor"}),
+    );
+    assert_eq!(collided["matches"], serde_json::json!([]));
+    assert_eq!(collided["subjects"], serde_json::json!([]));
+    assert!(!collided
+        .to_string()
+        .contains("clm_a0000000000000000000000000000204"));
+}
+
+#[test]
+fn unindexed_probe_and_numeric_bounds_do_not_write_or_misread_schema() {
+    let fixture = prepare("numeric-lock");
+    zbrain::workspace::create_workspace(&fixture.paths, "virgin", &FixedClock::new(at())).unwrap();
+    let registry = registry(&fixture);
+
+    let missing = registry
+        .call_tool(
+            "ontology_query",
+            Some(&serde_json::json!({"workspace":"virgin","subject":"abc"})),
+        )
+        .unwrap();
+    assert!(missing.is_error);
+    let dot_zbrain = fixture.paths.workspaces_dir.join("virgin").join(".zbrain");
+    assert!(!dot_zbrain.join("coordination.lock").exists());
+    assert!(!dot_zbrain.exists());
+
+    let float_integer = call(
+        &registry,
+        serde_json::json!({"workspace":"research","subject":"root-system","max_depth":1.0}),
+    );
+    assert_eq!(float_integer["max_depth"], 1);
+    let huge = call(
+        &registry,
+        serde_json::json!({
+            "workspace":"research",
+            "subject":"root-system",
+            "max_fanout":9223372036854775808u64
+        }),
+    );
+    assert_eq!(huge["max_fanout"], 64);
+
+    let fractional = registry
+        .call_tool(
+            "ontology_query",
+            Some(&serde_json::json!({
+                "workspace":"research",
+                "subject":"root-system",
+                "max_depth":1.5
+            })),
+        )
+        .unwrap();
+    assert!(fractional.is_error);
+}

@@ -945,13 +945,25 @@ impl ZbrainRegistry {
                 let Some(value) = arguments.get(name) else {
                     return Ok(default);
                 };
-                let Some(value) = value.as_i64() else {
+                let magnitude = if let Some(value) = value.as_u64() {
+                    value as u128
+                } else if let Some(value) = value.as_i64() {
+                    if value < 1 {
+                        return Err(format!("{name} must be positive"));
+                    }
+                    value as u128
+                } else if let Some(value) = value.as_f64() {
+                    if !value.is_finite() || value.fract() != 0.0 {
+                        return Err(format!("{name} must be an integer"));
+                    }
+                    if value < 1.0 {
+                        return Err(format!("{name} must be positive"));
+                    }
+                    value as u128
+                } else {
                     return Err(format!("{name} must be an integer"));
                 };
-                if value < 1 {
-                    return Err(format!("{name} must be positive"));
-                }
-                usize::try_from(value).map_err(|_| format!("{name} is too large"))
+                Ok(usize::try_from(magnitude).unwrap_or(usize::MAX))
             };
             let max_depth = match numeric("max_depth", crate::ontology_graph::DEFAULT_MAX_DEPTH) {
                 Ok(value) => value,
@@ -965,6 +977,18 @@ impl ZbrainRegistry {
             let options = crate::ontology_graph::TraversalOptions::bounded(max_depth, max_fanout);
 
             let idx = IndexStore::new(self.paths.clone());
+            // Read-only inspection must not create workspace state merely by
+            // probing a workspace that was never indexed.
+            let lock_path =
+                match crate::coordination::coordination_lock_path(&self.paths, &workspace) {
+                    Ok(path) => path,
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                };
+            if lock_path.symlink_metadata().is_err() {
+                return Ok(is_error_result(&format!(
+                    "workspace {workspace:?} index does not exist; run zbrain reindex"
+                )));
+            }
             let _lock =
                 match crate::coordination::acquire_workspace_lock(&self.paths, &workspace, false) {
                     Ok(lock) => lock,
@@ -1603,6 +1627,14 @@ fn integer_property(description: &str) -> OrderedJson {
     ])
 }
 
+fn positive_integer_property(description: &str) -> OrderedJson {
+    OrderedJson::object(vec![
+        ("type", OrderedJson::string("integer")),
+        ("description", OrderedJson::string(description)),
+        ("minimum", OrderedJson::Int(1)),
+    ])
+}
+
 fn object_property(description: &str) -> OrderedJson {
     OrderedJson::object(vec![
         ("type", OrderedJson::string("object")),
@@ -1996,11 +2028,11 @@ fn ontology_query_input_schema() -> OrderedJson {
             ),
             (
                 "max_depth",
-                integer_property("maximum traversal depth; server-capped"),
+                positive_integer_property("maximum traversal depth; server-capped"),
             ),
             (
                 "max_fanout",
-                integer_property("maximum per-subject fan-out; server-capped"),
+                positive_integer_property("maximum per-subject fan-out; server-capped"),
             ),
         ],
         &["subject"],
@@ -3568,6 +3600,18 @@ mod tests {
             capture.input_schema.compact(),
             r#"{"type":"object","properties":{"workspace":{"type":"string","description":"target workspace; defaults to the current workspace"},"file":{"type":"string","description":"local source file to snapshot"},"origin":{"type":"string","description":"origin URI or path recorded in the evidence metadata"},"media_type":{"type":"string","description":"optional media type"}},"required":["file","origin"],"additionalProperties":false}"#
         );
+        let query = tools
+            .iter()
+            .find(|tool| tool.name == "ontology_query")
+            .expect("ontology_query tool");
+        assert!(query
+            .input_schema
+            .compact()
+            .contains(r#""max_depth":{"type":"integer","description":"maximum traversal depth; server-capped","minimum":1}"#));
+        assert!(query
+            .input_schema
+            .compact()
+            .contains(r#""max_fanout":{"type":"integer","description":"maximum per-subject fan-out; server-capped","minimum":1}"#));
     }
 
     #[test]

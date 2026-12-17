@@ -208,6 +208,9 @@ pub fn traverse_subject_graph(
 /// sequence in the query. This is deterministic lexical matching only; it is
 /// not semantic inference and never involves a model.
 pub fn subject_seeds_for_query(registry: &Registry, query: &str) -> Vec<String> {
+    if let Some(subject) = registry.resolve(query) {
+        return vec![subject.slug.clone()];
+    }
     let query_words = normalized_words(query);
     if query_words.is_empty() {
         return Vec::new();
@@ -216,11 +219,13 @@ pub fn subject_seeds_for_query(registry: &Registry, query: &str) -> Vec<String> 
         .subjects
         .values()
         .filter(|subject| {
-            contains_word_sequence(&query_words, &normalized_words(&subject.slug))
-                || subject
-                    .aliases
-                    .iter()
-                    .any(|alias| contains_word_sequence(&query_words, &normalized_words(alias)))
+            // Collision decisions are authoritative: a slug dropped by the
+            // registry cannot become a seed again through loose word matching.
+            registry.resolve(&subject.slug).is_some()
+                && (contains_word_sequence(&query_words, &normalized_words(&subject.slug))
+                    || subject.aliases.iter().any(|alias| {
+                        contains_word_sequence(&query_words, &normalized_words(alias))
+                    }))
         })
         .map(|subject| subject.slug.clone())
         .collect()
