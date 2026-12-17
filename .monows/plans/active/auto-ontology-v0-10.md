@@ -21,6 +21,7 @@ p: wave5-retrieval-comparison 1 output,integration	test -f crates/zbrain/tests/o
 p: wave6-recovery-gate 1 output,integration	cargo test --workspace	make smoke
 v: wave1-traversal 1 APPROVED gate independent gpt-6-3-astra b871a398d5c0a8c5682e3913ea06dface4f9b01e c446d0913109
 v: wave2-coverage-directory 1 APPROVED gate independent gpt-6-3-astra e357344422df847773a3d1e62346d6670bb020bc 07307e69b940
+v: wave3-mcp-query 1 APPROVED gate independent gpt-6-3-astra d983b447c83738291c9dfbe42671f0bb1a50f4a6 094fd1808150
 ---
 # Auto Ontology v0.10
 
@@ -71,6 +72,7 @@ v: wave2-coverage-directory 1 APPROVED gate independent gpt-6-3-astra e357344422
 - 2026-12-17T02:59:35Z — wave2-coverage-directory — start — implement ONT-22 coverage diagnostics and ONT-23 subject directory
 - 2026-12-17T02:59:35Z — wave2-coverage-directory — done — implemented at fc8ac23; ontology_coverage 2/2, ontology_cli 10/10, view_ontology_directory 3/3, view_trust 18/18, ontology_mcp 6/6, slim_graph 13/13, clippy/fmt/diff pass
 - 2026-12-17T03:09:26Z — wave2-coverage-directory — done — independent verifier PASS at e357344422df847773a3d1e62346d6670bb020bc; coverage warnings no longer abort doctor or displace termination recovery; directory read-only and navigable; 195 verifier tests plus focused suites pass
+- 2026-12-17T03:21:33Z — wave3-mcp-query — done — independent verifier PASS at d983b447c83738291c9dfbe42671f0bb1a50f4a6; punctuation aliases exact and collision-safe, never-indexed probes write nothing, positive numeric bounds enforced; 168/168 focused tests pass
 
 ## Current State and Next Action
 - lifecycle_status: in-progress
