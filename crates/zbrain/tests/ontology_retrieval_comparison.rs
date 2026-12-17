@@ -220,6 +220,7 @@ fn identical_heldout_questions_report_recall_gaps_and_per_question_deltas() {
     assert!(q2.baseline_gap);
     assert!(!q2.ontology_gap);
     assert_eq!(q2.ontology_rank_first, 1);
+    assert_eq!(q2.precision_delta, 1.0);
     let q3 = comparison
         .questions
         .iter()

@@ -183,6 +183,9 @@ pub fn summarize(
 pub struct OntologyQuestionComparison {
     pub id: String,
     pub text: String,
+    pub baseline_precision: f64,
+    pub ontology_precision: f64,
+    pub precision_delta: f64,
     pub baseline_recall: f64,
     pub ontology_recall: f64,
     pub recall_delta: f64,
@@ -196,6 +199,7 @@ pub struct OntologyQuestionComparison {
     pub ontology_blocked: bool,
     pub baseline_rank_first: usize,
     pub ontology_rank_first: usize,
+    pub rank_first_delta: i64,
     pub baseline_unsupported: bool,
     pub ontology_unsupported: bool,
     pub new_unsupported_trusted_answer: bool,
@@ -207,6 +211,9 @@ pub struct OntologyRetrievalComparison {
     pub total_questions: usize,
     pub aligned: bool,
     pub passed: bool,
+    pub baseline_precision_at_k: f64,
+    pub ontology_precision_at_k: f64,
+    pub precision_delta: f64,
     pub baseline_recall_at_k: f64,
     pub ontology_recall_at_k: f64,
     pub recall_delta: f64,
@@ -264,6 +271,9 @@ pub fn compare_ontology_retrieval(
             questions.push(OntologyQuestionComparison {
                 id: before.id.clone(),
                 text: before.text.clone(),
+                baseline_precision: before.precision,
+                ontology_precision: after.precision,
+                precision_delta: after.precision - before.precision,
                 baseline_recall: before.recall,
                 ontology_recall: after.recall,
                 recall_delta: after.recall - before.recall,
@@ -277,6 +287,11 @@ pub fn compare_ontology_retrieval(
                 ontology_blocked: after.blocked,
                 baseline_rank_first: before.rank_first,
                 ontology_rank_first: after.rank_first,
+                rank_first_delta: if before.rank_first > 0 && after.rank_first > 0 {
+                    after.rank_first as i64 - before.rank_first as i64
+                } else {
+                    0
+                },
                 baseline_unsupported,
                 ontology_unsupported,
                 new_unsupported_trusted_answer: new_unsupported,
@@ -299,6 +314,9 @@ pub fn compare_ontology_retrieval(
         total_questions: questions.len(),
         aligned,
         passed,
+        baseline_precision_at_k: baseline.precision_at_k,
+        ontology_precision_at_k: ontology.precision_at_k,
+        precision_delta: ontology.precision_at_k - baseline.precision_at_k,
         baseline_recall_at_k: baseline.recall_at_k,
         ontology_recall_at_k: ontology.recall_at_k,
         recall_delta: ontology.recall_at_k - baseline.recall_at_k,
