@@ -224,9 +224,12 @@ pub(super) fn subject_directory(
             approved_claim_count: counts.get(&subject.slug).copied().unwrap_or(0),
         })
         .collect();
-    let index_fresh = IndexStore::new(viewer.paths.clone())
-        .check_fresh(&library.workspace)
-        .is_ok();
+    let locked = coordination_lock_path(&viewer.paths, &library.workspace)
+        .is_ok_and(|path| path.symlink_metadata().is_ok());
+    let index_fresh = locked
+        && IndexStore::new(viewer.paths.clone())
+            .check_fresh(&library.workspace)
+            .is_ok();
     Ok(SubjectDirectory {
         registry_present: registry_path.symlink_metadata().is_ok(),
         index_fresh,

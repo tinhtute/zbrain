@@ -104,19 +104,30 @@ pub fn structural_findings_at(
                     }
                 }
             }
-            let trusted = ClaimStore::new(paths.clone()).scan_workspace_trusted(workspace)?;
-            let coverage = crate::ontology_coverage::compute(&trusted.claims, &registry, 0);
-            if coverage.approved_claims_without_subject_count > 0 {
-                findings.push(format!(
-                    "warning: {} approved claims have no resolved ontology subject",
-                    coverage.approved_claims_without_subject_count
-                ));
-            }
-            if coverage.unused_subject_count > 0 {
-                findings.push(format!(
-                    "warning: {} ontology subjects are not used by any approved claim",
-                    coverage.unused_subject_count
-                ));
+            // Coverage lint is advisory only after a workspace opts in by
+            // creating a registry. A trusted-scan failure is already reported
+            // by doctor's trust/head checks; it must not abort diagnostics.
+            let registry_present =
+                resolve_workspace_path(paths, workspace, crate::ontology::SUBJECTS_PATH)
+                    .is_ok_and(|path| path.symlink_metadata().is_ok());
+            if registry_present {
+                if let Ok(trusted) =
+                    ClaimStore::new(paths.clone()).scan_workspace_trusted(workspace)
+                {
+                    let coverage = crate::ontology_coverage::compute(&trusted.claims, &registry, 0);
+                    if coverage.approved_claims_without_subject_count > 0 {
+                        findings.push(format!(
+                            "warning: {} approved claims have no resolved ontology subject",
+                            coverage.approved_claims_without_subject_count
+                        ));
+                    }
+                    if coverage.unused_subject_count > 0 {
+                        findings.push(format!(
+                            "warning: {} ontology subjects are not used by any approved claim",
+                            coverage.unused_subject_count
+                        ));
+                    }
+                }
             }
         }
     }

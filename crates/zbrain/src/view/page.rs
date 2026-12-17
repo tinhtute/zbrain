@@ -141,7 +141,7 @@ impl View<'_> {
             list.push_str("<ul class=\"items\">\n");
             for subject in &directory.subjects {
                 list.push_str(&item(
-                    &format!("#{}", item_id(&subject.slug)),
+                    &format!("#subject-detail-{}", esc(&subject.slug)),
                     &subject.slug,
                     "",
                     &subject.slug,
@@ -218,10 +218,11 @@ impl View<'_> {
                     .map(|slug| esc(slug))
                     .collect::<Vec<_>>()
                     .join(", ");
+                let detail_id = format!("subject-detail-{}", esc(&subject.slug));
                 let _ = writeln!(
                     document,
                     "<section class=\"card\" id=\"{}\">\n<div class=\"card-head\"><div><strong>{}</strong><span>{} · {}</span></div></div>\n<div class=\"card-note\"><b>Aliases:</b> {}<br><b>Part of:</b> {}<br><b>Depends on:</b> {}</div>\n</section>",
-                    item_id(&subject.slug),
+                    detail_id,
                     esc(&subject.slug),
                     esc(&subject.kind),
                     count(
@@ -243,7 +244,7 @@ impl View<'_> {
         self.shell(
             "Ontology subjects",
             Section::Ontology,
-            first_view(directory.subjects.is_empty()),
+            Focus::Document,
             &list,
             &document,
         )
@@ -421,13 +422,15 @@ impl View<'_> {
         let here = |on: bool| if on { " aria-current=\"page\"" } else { "" };
         let _ = write!(
             out,
-            "<li><a href=\"{base}/\"{}>{}<span>Approved claims</span><b>{}</b></a></li>\n<li><a href=\"{base}/drafts\"{}>{}<span>Drafts</span><b>{}</b></a></li>\n<li><a href=\"{base}/graph\">{}<span>Graph</span></a></li>\n</ul>\n",
+            "<li><a href=\"{base}/\"{}>{}<span>Approved claims</span><b>{}</b></a></li>\n<li><a href=\"{base}/drafts\"{}>{}<span>Drafts</span><b>{}</b></a></li>\n<li><a href=\"{base}/ontology\"{}>{}<span>Ontology</span></a></li>\n<li><a href=\"{base}/graph\">{}<span>Graph</span></a></li>\n</ul>\n",
             here(section == Section::Claims),
             icon("claim"),
             self.library.claims.len(),
             here(section == Section::Drafts),
             icon("draft"),
             self.library.drafts.len(),
+            here(section == Section::Ontology),
+            icon("graph"),
             icon("graph"),
         );
         out.push_str(&self.health());

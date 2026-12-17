@@ -132,6 +132,15 @@ fn empty_subject_directory_is_visible_and_scoped() {
 
         let write = send(url, "POST", "/w/research/ontology");
         assert_eq!(write.status, 405);
+
+        let lock = fixture
+            .paths
+            .workspaces_dir
+            .join("research/.zbrain/coordination.lock");
+        assert!(!lock.symlink_metadata().is_ok());
+        let head = send(url, "HEAD", "/w/research/ontology");
+        assert_eq!(head.status, 200);
+        assert!(!lock.symlink_metadata().is_ok());
     });
 }
 
@@ -162,6 +171,21 @@ fn subject_directory_counts_claims_and_escapes_malicious_labels() {
         assert!(reply.body.contains("0 approved claims"));
         assert!(!reply.body.contains("<script>alert(1)</script>"));
         assert!(reply.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(reply.body.contains("href=\"/w/research/ontology\""));
+        assert!(reply
+            .body
+            .contains("href=\"#subject-detail-deployment-system\""));
+        assert!(reply
+            .body
+            .contains("id=\"subject-detail-deployment-system\""));
+        assert_eq!(
+            reply
+                .body
+                .matches("id=\"in-list-deployment-system\"")
+                .count(),
+            1
+        );
+        assert!(reply.body.contains("class=\"show-document"));
     });
 }
 
