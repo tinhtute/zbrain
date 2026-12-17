@@ -214,7 +214,7 @@ zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidenc
 zbrain claim revoke <id> --reason <text> [--workspace <name>]
 zbrain upgrade [--workspace <name>]
 zbrain reindex [--workspace <name>] [--embed]
-zbrain ask [--workspace <name>] [--include <name>]... [--embed] <query>
+zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] <query>
 zbrain status [--workspace <name>]
 zbrain doctor [--workspace <name>] [--probe-embedder]
 zbrain mcp serve
@@ -313,7 +313,10 @@ Lexical retrieval is the default for both the CLI and the MCP gateway. Pass
 `--embed` to `zbrain ask` to opt into local hybrid retrieval, and use
 `zbrain reindex --embed` to build the local loopback embedding sidecar. The MCP
 `memory_reindex` and `memory_ask` tools expose the same opt-in as
-`embedding: true`; their default is `false`. Embedding work is local-only and
+`embedding: true`; their default is `false`. `zbrain ask --ontology` and
+`memory_ask` `ontology: true` opt into bounded advisory subject-graph
+expansion; direct lexical hits stay first and every expanded candidate is
+revalidated as a trusted claim. Embedding work is local-only and
 never calls a network service. If the sidecar is missing or empty, an embedding
 request falls back to lexical results instead of failing or changing trust
 semantics.

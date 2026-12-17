@@ -706,17 +706,22 @@ impl App {
             return Ok(());
         }
         let mut embed = false;
+        let mut ontology = false;
         let mut filtered: Vec<String> = Vec::with_capacity(args.len());
         for arg in args {
             if arg == "--embed" {
                 embed = true;
                 continue;
             }
+            if arg == "--ontology" {
+                ontology = true;
+                continue;
+            }
             filtered.push(arg.clone());
         }
         let parsed = parse_ask_flags(&filtered)?;
         if parsed.rest.is_empty() {
-            return Err(CliError::usage("usage: zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--after <time>] [--before <time>] [--as-of <time>] <query>"));
+            return Err(CliError::usage("usage: zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] [--after <time>] [--before <time>] [--as-of <time>] <query>"));
         }
         let response = trusted_query(
             &self.paths,
@@ -726,6 +731,7 @@ impl App {
                 query: parsed.rest.join(" "),
                 limit: 10,
                 embedding: embed,
+                ontology,
                 after: parsed.after,
                 before: parsed.before,
                 as_of: parsed.as_of,
@@ -2278,7 +2284,7 @@ impl App {
              \x20 claim revoke <id> --reason <text> [--workspace <name>]\n\
              \x20 upgrade [--workspace <name>]\n\
              \x20 reindex [--workspace <name>] [--embed]\n\
-             \x20 ask [--workspace <name>] [--include <name>]... [--embed] <query>\n\
+             \x20 ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] <query>\n\
              \x20 status [--workspace <name>]\n\
              \x20 doctor [--workspace <name>] [--probe-embedder]\n\
              \x20 mcp serve\n\
@@ -2470,7 +2476,7 @@ impl App {
     fn print_ask_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage: zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--after <time>] [--before <time>] [--as-of <time>] <query>\n\nReturn trusted context JSON without calling an LLM.\n\nOptions:\n  --workspace <name>       Primary workspace; defaults to the current workspace\n  --include <name>         Explicit read-only secondary workspace; repeatable\n  --embed                  Also use local embedding vectors; defaults to lexical-only\n  --after <rfc3339>        Filter claims verified/created at or after timestamp\n  --before <rfc3339>       Filter claims verified/created at or before timestamp\n  --as-of <rfc3339>        Reconstruct active state at point in time\n"
+            "Usage: zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] [--after <time>] [--before <time>] [--as-of <time>] <query>\n\nReturn trusted context JSON without calling an LLM.\n\nOptions:\n  --workspace <name>       Primary workspace; defaults to the current workspace\n  --include <name>         Explicit read-only secondary workspace; repeatable\n  --embed                  Also use local embedding vectors; defaults to lexical-only\n  --ontology               Also use bounded advisory ontology expansion; opt-in\n  --after <rfc3339>        Filter claims verified/created at or after timestamp\n  --before <rfc3339>       Filter claims verified/created at or before timestamp\n  --as-of <rfc3339>        Reconstruct active state at point in time\n"
         );
     }
 

@@ -93,7 +93,9 @@ Resources are read-only:
 - `zbrain://workspace/{workspace}/evidence/{id}`
 
 `memory_reindex` and `memory_ask` accept an explicit `embedding: true` opt-in;
-the default is `false`. The opt-in uses the local loopback embedding sidecar
+the default is `false`. `memory_ask` also accepts `ontology: true` for bounded
+advisory subject-graph expansion; ontology edges never become trusted evidence
+and expanded candidates are revalidated through trusted claim retrieval. The opt-in uses the local loopback embedding sidecar
 and merges vector and lexical retrieval. A missing or empty sidecar falls back
 to lexical retrieval, with no network call and no change to trust validation.
 
@@ -144,7 +146,8 @@ internal failures; embedding probes require an explicit flag.
 
 CLI retrieval remains lexical by default. `zbrain ask --embed` is an explicit
 opt-in to local hybrid retrieval; `zbrain reindex --embed` builds its local
-sidecar. The MCP `embedding: true` fields provide the same opt-in. Missing or
+sidecar. `zbrain ask --ontology` is a separate opt-in to bounded advisory
+subject-graph expansion. The MCP `embedding: true` fields provide the same opt-in. Missing or
 empty vectors always fall back to lexical retrieval.
 
 `view` binds only loopback (`127.0.0.1`), serves embedded HTML/CSS/JS, escapes

@@ -261,6 +261,10 @@ impl ZbrainRegistry {
                         .get("embedding")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    ontology: arguments
+                        .get("ontology")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                     after: arguments
                         .get("after")
                         .and_then(Value::as_str)
@@ -1540,6 +1544,7 @@ const MEMORY_ASK_INPUT: ToolInput = ToolInput {
         ("workspace", PropertyKind::String),
         ("include", PropertyKind::StringArray),
         ("embedding", PropertyKind::Boolean),
+        ("ontology", PropertyKind::Boolean),
         ("after", PropertyKind::String),
         ("before", PropertyKind::String),
         ("as_of", PropertyKind::String),
@@ -1561,6 +1566,10 @@ fn memory_ask_input_schema() -> OrderedJson {
             (
                 "embedding",
                 boolean_property("enable local hybrid embedding retrieval; defaults to false"),
+            ),
+            (
+                "ontology",
+                boolean_property("enable bounded advisory ontology expansion; defaults to false"),
             ),
             (
                 "after",
@@ -2259,7 +2268,7 @@ fn catalog_claim_json(claim: &crate::index::CatalogClaim) -> OrderedJson {
 /// null (`claims`, `gaps`, `promotion_candidates`), empty non-nil as `[]`
 /// (`conflicts`, `index`, `scopes.includes`), omitempty strings dropped.
 fn ask_response_json(response: &TrustedQueryResponse) -> OrderedJson {
-    OrderedJson::object(vec![
+    let mut entries = vec![
         ("schema_version", OrderedJson::Int(response.schema_version)),
         ("status", OrderedJson::string(&response.status)),
         ("query", OrderedJson::string(&response.query)),
@@ -2334,16 +2343,71 @@ fn ask_response_json(response: &TrustedQueryResponse) -> OrderedJson {
                 }
             },
         ),
+    ];
+    if let Some(ontology) = &response.ontology {
+        entries.push(("ontology", ontology_query_metadata_json(ontology)));
+    }
+    entries.push((
+        "index",
+        OrderedJson::Array(
+            response
+                .index
+                .iter()
+                .map(|metadata| {
+                    OrderedJson::object(vec![
+                        ("workspace", OrderedJson::string(&metadata.workspace)),
+                        ("fresh", OrderedJson::Bool(metadata.fresh)),
+                    ])
+                })
+                .collect(),
+        ),
+    ));
+    OrderedJson::object(entries)
+}
+
+fn ontology_query_metadata_json(metadata: &crate::query::QueryOntologyMetadata) -> OrderedJson {
+    OrderedJson::object(vec![
+        ("max_depth", OrderedJson::Int(metadata.max_depth as i64)),
+        ("max_fanout", OrderedJson::Int(metadata.max_fanout as i64)),
         (
-            "index",
+            "expanded_claim_ids",
             OrderedJson::Array(
-                response
-                    .index
+                metadata
+                    .expanded_claim_ids
                     .iter()
-                    .map(|metadata| {
+                    .map(OrderedJson::string)
+                    .collect(),
+            ),
+        ),
+        (
+            "workspaces",
+            OrderedJson::Array(
+                metadata
+                    .workspaces
+                    .iter()
+                    .map(|workspace| {
                         OrderedJson::object(vec![
-                            ("workspace", OrderedJson::string(&metadata.workspace)),
-                            ("fresh", OrderedJson::Bool(metadata.fresh)),
+                            ("workspace", OrderedJson::string(&workspace.workspace)),
+                            (
+                                "seed_subjects",
+                                OrderedJson::Array(
+                                    workspace
+                                        .seed_subjects
+                                        .iter()
+                                        .map(OrderedJson::string)
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "expanded_claim_ids",
+                                OrderedJson::Array(
+                                    workspace
+                                        .expanded_claim_ids
+                                        .iter()
+                                        .map(OrderedJson::string)
+                                        .collect(),
+                                ),
+                            ),
                         ])
                     })
                     .collect(),
@@ -3770,7 +3834,7 @@ mod tests {
         );
         assert_eq!(
             schema("memory_ask"),
-            r#"{"type":"object","properties":{"query":{"type":"string","description":"the trusted-memory query"},"workspace":{"type":"string","description":"workspace to query; defaults to the current workspace"},"include":{"type":["null","array"],"items":{"type":"string"},"description":"read-only secondary workspace to include"},"embedding":{"type":"boolean","description":"enable local hybrid embedding retrieval; defaults to false"},"after":{"type":"string","description":"filter claims verified/created at or after RFC3339 timestamp"},"before":{"type":"string","description":"filter claims verified/created at or before RFC3339 timestamp"},"as_of":{"type":"string","description":"reconstruct active memory state as of RFC3339 timestamp"}},"required":["query"],"additionalProperties":false}"#
+            r#"{"type":"object","properties":{"query":{"type":"string","description":"the trusted-memory query"},"workspace":{"type":"string","description":"workspace to query; defaults to the current workspace"},"include":{"type":["null","array"],"items":{"type":"string"},"description":"read-only secondary workspace to include"},"embedding":{"type":"boolean","description":"enable local hybrid embedding retrieval; defaults to false"},"ontology":{"type":"boolean","description":"enable bounded advisory ontology expansion; defaults to false"},"after":{"type":"string","description":"filter claims verified/created at or after RFC3339 timestamp"},"before":{"type":"string","description":"filter claims verified/created at or before RFC3339 timestamp"},"as_of":{"type":"string","description":"reconstruct active memory state as of RFC3339 timestamp"}},"required":["query"],"additionalProperties":false}"#
         );
         assert_eq!(
             schema("memory_status"),

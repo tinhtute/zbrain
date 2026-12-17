@@ -950,6 +950,17 @@ where status in ({status_placeholders}) and id in ({id_placeholders})"
         Ok(results)
     }
 
+    /// Reads the derived advisory graph from a published index. The caller
+    /// must already hold the workspace lock and have validated freshness.
+    pub(crate) fn graph_unlocked(
+        &self,
+        workspace: &str,
+    ) -> Result<crate::index::graph::Graph, IndexError> {
+        let conn = open_index(&self.database_path(workspace)?)?;
+        integrity_check(&conn)?;
+        Ok(crate::index::graph::Graph::read(&conn)?)
+    }
+
     /// Returns `(declaring, target)` pairs for every indexed claim that
     /// declares `conflicts_with` one of `targets`, whatever its status. The
     /// rows are candidates only: the caller must re-check each declarer
