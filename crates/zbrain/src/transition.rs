@@ -114,7 +114,7 @@ pub fn pending_transition_path(paths: &Paths, workspace: &str) -> Result<PathBuf
     Ok(directory.join(PENDING_TRANSITION_FILE_NAME))
 }
 
-fn ensure_atomic_exchange_supported(
+pub(crate) fn ensure_atomic_exchange_supported(
     paths: &Paths,
     workspace: &str,
     pending: &PendingTransition,

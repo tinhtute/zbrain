@@ -24,9 +24,10 @@ use crate::coordination::{
 use crate::evidence::{validate_claim_evidence, EvidenceStore, EvidenceValidator};
 use crate::termination::{TerminationEntry, TerminationError, KIND_REVOKED, KIND_SUPERSEDED};
 use crate::transition::{
-    new_pending_transition_id, recover_pending_transition_for_mutation_unlocked,
-    recover_pending_transition_unlocked, transition_sha256, write_pending_transition_unlocked,
-    PendingTransition, PendingTransitionTarget,
+    ensure_atomic_exchange_supported, new_pending_transition_id,
+    recover_pending_transition_for_mutation_unlocked, recover_pending_transition_unlocked,
+    transition_sha256, write_pending_transition_unlocked, PendingTransition,
+    PendingTransitionTarget,
 };
 use crate::trust::TrustValidator;
 
@@ -360,6 +361,10 @@ impl ClaimStore {
         workspace: &str,
         plan: ClaimMutationPlan,
     ) -> Result<Claim, ClaimError> {
+        if let Some(pending) = &plan.pending {
+            ensure_atomic_exchange_supported(&self.paths, workspace, pending)
+                .map_err(claim_message)?;
+        }
         self.record_terminations_unlocked(workspace, &plan.terminations)?;
         begin_canonical_mutation_unlocked(&self.paths, workspace).map_err(claim_message)?;
         if let Some(pending) = plan.pending {
