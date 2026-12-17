@@ -758,7 +758,7 @@ fn interrupted_atomic_replacement_does_not_hide_captured_external_edit() {
 #[test]
 fn long_target_names_use_bounded_transition_captures() {
     let fixture = fixture("long-transition-name");
-    let file_name = format!("{}.md", "a".repeat(220));
+    let file_name = format!("{}.md", "a".repeat(240));
     let relative = file_name.as_str();
     let operation = "txn_long_name";
     let target = workspace_file(&fixture, "research", relative);

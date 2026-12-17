@@ -883,6 +883,12 @@ fn create_transition_temp_file(path: &Path, contents: &[u8]) -> Result<PathBuf, 
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .ok_or_else(|| message("target path has no file name"))?;
+    let file_name = if file_name.len() <= 160 {
+        file_name
+    } else {
+        let digest = transition_sha256(file_name.as_bytes());
+        format!("long-name-{}", &digest[7..31])
+    };
     for attempt in 0..64 {
         let candidate = dir.join(format!(
             ".{file_name}.{}.{}.tmp",
