@@ -251,6 +251,8 @@ pub fn compare_ontology_retrieval(
         .map(|query| (query.id.as_str(), query))
         .collect();
     let aligned = baseline.total_queries == ontology.total_queries
+        && baseline.corpus_size == ontology.corpus_size
+        && baseline.limit == ontology.limit
         && baseline.queries.len() == ontology.queries.len()
         && baseline_map.len() == baseline.queries.len()
         && ontology_map.len() == ontology.queries.len()
@@ -258,7 +260,7 @@ pub fn compare_ontology_retrieval(
         && baseline_map.iter().all(|(id, before)| {
             ontology_map
                 .get(id)
-                .is_some_and(|after| before.text == after.text)
+                .is_some_and(|after| before.text == after.text && before.relevant == after.relevant)
         });
     let mut questions = Vec::new();
     let mut baseline_unsupported_count = 0;

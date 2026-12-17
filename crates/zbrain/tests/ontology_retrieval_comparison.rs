@@ -285,4 +285,17 @@ fn misaligned_question_sets_fail_closed_instead_of_comparing_partial_rows() {
     assert!(!comparison.passed);
     assert!(comparison.questions.is_empty());
     assert!(comparison.failure.contains("not identical"));
+
+    let wider_gold = vec!["relevant".to_string(), "other".to_string()];
+    let changed_gold = score_query("q1", "question", &["relevant".into()], &wider_gold, 10);
+    let ontology_gold = summarize(1, 10, &[changed_gold], 0, 1.0);
+    assert!(!compare_ontology_retrieval(&baseline_text, &ontology_gold).aligned);
+
+    let mut changed_corpus = baseline_text.clone();
+    changed_corpus.corpus_size += 1;
+    assert!(!compare_ontology_retrieval(&baseline_text, &changed_corpus).aligned);
+
+    let mut changed_limit = baseline_text.clone();
+    changed_limit.limit += 1;
+    assert!(!compare_ontology_retrieval(&baseline_text, &changed_limit).aligned);
 }
