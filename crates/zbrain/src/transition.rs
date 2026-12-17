@@ -703,16 +703,10 @@ fn deletion_commit_marker_path(
 }
 
 fn write_deletion_commit_marker(path: &Path) -> Result<(), TransitionError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(RUNTIME_METADATA_MODE)
-        .open(path)?;
-    use std::io::Write as _;
-    file.write_all(b"committed\n")?;
-    file.sync_all()?;
-    drop(file);
+    let staging = create_transition_temp_file(path, b"committed\n")?;
+    let result = std::fs::hard_link(&staging, path).map_err(TransitionError::Io);
+    let _ = std::fs::remove_file(&staging);
+    result?;
     if let Some(parent) = path.parent() {
         std::fs::File::open(parent)?.sync_all()?;
     }
