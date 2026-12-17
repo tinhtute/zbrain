@@ -32,20 +32,23 @@ The shipped commands are:
 zbrain setup
 zbrain workspace create <name>
 zbrain workspace current
+zbrain ontology <status|init|validate|proposal> ...
 zbrain evidence add --file <path> --origin <uri-or-path> [--media-type <type>] [--workspace <name>]
+zbrain evidence check [--workspace <name>]
 zbrain claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]
 zbrain claim approve <id> [--workspace <name>]
 zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]
 zbrain claim revoke <id> --reason <text> [--workspace <name>]
 zbrain upgrade [--workspace <name>]
 zbrain reindex [--workspace <name>] [--embed]
-zbrain ask [--workspace <name>] [--include <name>]... [--embed] <query>
+zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] [--after <time>] [--before <time>] [--as-of <time>] <query>
 zbrain status [--workspace <name>]
 zbrain doctor [--workspace <name>] [--probe-embedder]
 zbrain mcp serve
-zbrain view
+zbrain view [--workspace <name>]...
 zbrain approval show <challenge-id>
 zbrain approval grant <challenge-id>
+zbrain key init [--exclude <id>]... | zbrain key init --recover
 zbrain version
 ```
 
@@ -69,7 +72,7 @@ They are now present in `zbrain --help` and are available runtime behavior:
 
 ### Shipped runtime scope
 
-- Standalone Go binary with embedded runtime assets.
+- Standalone Rust binary with embedded runtime assets.
 - Workspace setup and active-workspace resolution.
 - OKF claim concepts in the four workspace wiki tiers.
 - The zbrain trusted-memory profile on top of OKF frontmatter.
@@ -77,6 +80,11 @@ They are now present in `zbrain --help` and are available runtime behavior:
 - Claim lifecycle: `draft -> approved -> superseded|revoked`.
 - Rebuildable per-workspace SQLite FTS5 indexes.
 - Trusted context JSON from `zbrain ask`.
+- Owner-signed approved claims and owner-signed termination heads.
+- Optional local hybrid retrieval through an explicit `--embed` or
+  `embedding: true` opt-in.
+- Owner-gated advisory ontology configuration, discovery, proposal review,
+  bounded navigation, and rollback.
 - Explicit migration from legacy `schema: zbrain.claim/v1` documents to OKF
   claim concepts.
 - Shared read-only trust diagnostics through `zbrain status` and
@@ -96,8 +104,8 @@ behavior.
 
 - LLM or model-provider calls from zbrain core.
 - HTTP or remote MCP transport.
-- Vector databases or semantic search as a required path. Optional hybrid
-  retrieval is a later backward-compatible milestone.
+- Vector databases or semantic search as a required path; optional embeddings
+  are local sidecars rather than a trust or availability requirement.
 - Network crawling or web research.
 - Hosted sync, team authentication, background services, or GUI.
 - Session transcript storage.
@@ -155,9 +163,9 @@ Runtime ownership permissions are part of this boundary contract:
 
 Extracted program assets (`README.md`, `agents/`, `engine/`, `skills/`,
 `templates/`) are non-secret documentation and tooling shipped with the
-binary; they extract world-readable (`0644` files, `0755` directories),
-matching the Go oracle byte-for-byte. Only canonical user data (claims,
-evidence, config, indexes) carries the owner-only modes above.
+binary; they extract world-readable (`0644` files, `0755` directories).
+Only canonical user data (claims, evidence, config, indexes) carries the
+owner-only modes above.
 
 Fresh outputs and normal mutation paths normalize these modes without changing
 canonical claim or evidence content semantics.
@@ -180,9 +188,11 @@ The stable trust identity is `zbrain.id`; the filesystem path is not the
 identity. Approved claims are not edited in place. A correction is a new draft
 that supersedes the approved claim, followed by explicit approval.
 
-Approval records `verified.at`, `verified.by`, and `verified.digest`. The
-approved claim is trusted only while its rendered content still matches that
-digest.
+Approval records `verified.at`, `verified.by`, `verified.digest`, and the
+owner-key signature fields. The approved claim is trusted only while its
+rendered content still matches that digest and the Ed25519 signature over the
+digest verifies under the current owner key. Unsigned or badly signed approved
+claims fail closed everywhere.
 
 Only claims with `status: approved` and a valid document shape may enter the
 trusted answer set. Draft, superseded, revoked, legacy-unindexed, and invalid
@@ -304,6 +314,14 @@ it is a regular file (a symlink or other non-regular entry reads as an empty
 registry). Editing, creating, or deleting it after a rebuild makes `zbrain ask`
 fail closed until `zbrain reindex`.
 
+Ontology profiles, competency questions, discovery runs, proposals, and
+subject-to-subject links are advisory metadata. Proposal staging must never
+mutate canonical claims, immutable evidence, the registry, or the derived
+index. Owner approval, application, and rollback remain local CLI operations;
+MCP can inspect, stage, submit, and preview but cannot approve or apply.
+Applied `zbrain.about` metadata remains outside the claim digest and owner
+signature.
+
 The full trust-input digest check belongs at the index boundary, so normal queries do not
 need to reopen and rehash the entire workspace or every returned owner claim. The
 outside-edit freshness check is a separate invariant: it prevents an already-built
@@ -334,6 +352,12 @@ references, citation spans, and relevance metadata. The query schema is version
 2 while all version-1 fields remain stable. The query layer must not promote drafts,
 raw evidence, invalid claims, or conflicts into trusted context merely to avoid
 a gap.
+
+Lexical retrieval is the default. `--embed`/`embedding: true` and
+`--ontology`/`ontology: true` are independent explicit opt-ins. Ontology graph
+edges are navigation metadata only: expanded candidates must be revalidated as
+trusted approved claims before they can affect the answer, and direct lexical
+hits keep priority.
 
 A declared conflict blocks in both directions. `conflicts_with` is written on
 one claim, but a query returns `blocked` when a returned claim declares a
@@ -373,9 +397,11 @@ The following gateway constraints Shipped 2026-08-13 (see
 11. Owner approval, supersession, and revoke require a short-lived one-time
     challenge grant. Challenge and token hashes are runtime metadata, never
     canonical trust inputs.
-12. Optional hybrid retrieval may add a loopback OpenAI-compatible embedder,
-    same-index vectors, and lexical fallback only in a separately verified
-    milestone.
+12. Optional hybrid retrieval uses a loopback OpenAI-compatible embedder,
+    same-index vectors, and lexical fallback only when explicitly requested.
+13. Advisory ontology retrieval and discovery never promote ontology edges,
+    proposals, raw evidence, or external extraction output into trusted
+    evidence; owner-local review remains the mutation boundary.
 
 ## 11. Release Gate
 
@@ -384,8 +410,11 @@ The trusted-memory slice is releasable only when all of these pass:
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo audit
 make build
 make smoke
+git diff --check
 ```
 
 The 100k-claim query benchmark must keep p95 below two seconds. A failed trust

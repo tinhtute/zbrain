@@ -29,7 +29,7 @@
   </header>
   <main>
     <h1>Architecture</h1>
-    <p>The CLI keeps argument parsing and output at the edge. Durable behavior lives in <code>internal/runtime/</code>; Markdown and evidence are canonical, while SQLite is a derived cache that can be discarded and rebuilt.</p>
+    <p>The CLI keeps argument parsing and output at the edge. Durable behavior lives in <code>crates/zbrain/src/</code>; Markdown and evidence are canonical, while SQLite is a derived cache that can be discarded and rebuilt.</p>
     <p>The shipped runtime keeps canonical OKF-style Markdown claims and immutable local evidence snapshots, builds a disposable SQLite FTS5 index, and returns trusted context JSON. It does not call an LLM or model provider.</p>
 
     <section>
@@ -54,7 +54,11 @@
         </li>
         <li class="specimen__item">
           <p class="specimen__term">Disposable</p>
-          <p class="specimen__desc">The per-workspace SQLite FTS5 lexical index. <code>reindex</code> scans canonical Markdown and evidence, validates trust inputs, and publishes a clean or rejected index without rewriting canonical files.</p>
+          <p class="specimen__desc">The per-workspace SQLite FTS5 lexical index. <code>reindex</code> scans canonical Markdown, evidence, the termination set, and the ontology registry, validates trust inputs, and publishes a clean or rejected index without rewriting canonical files.</p>
+        </li>
+        <li class="specimen__item">
+          <p class="specimen__term">Advisory</p>
+          <p class="specimen__desc">Workspace ontology registries, profiles, competency questions, discovery runs, and proposals guide navigation and evaluation. They never become trusted evidence; only verified signed claims support trusted answers.</p>
         </li>
         <li class="specimen__item">
           <p class="specimen__term">Extracted</p>
@@ -68,8 +72,8 @@
       <ol class="trustflow">
         <li><code>evidence add</code> copies an already-local file into an immutable evidence snapshot and records its metadata.</li>
         <li><code>claim draft</code> writes an OKF claim candidate. The claim body is read from stdin; drafts are never trusted answer material.</li>
-        <li><code>claim approve</code> runs the owner ceremony (confirm the last 16 hex characters of the action digest on a TTY) and validates the claim basis and referenced evidence or supporting claims before recording <code>verified.at</code>, <code>verified.by</code>, and <code>verified.digest</code>.</li>
-        <li><code>reindex</code> scans canonical Markdown and evidence, validates trust inputs, and publishes a clean or rejected disposable index without rewriting canonical files.</li>
+        <li><code>claim approve</code> runs the owner ceremony (confirm the last 16 hex characters of the action digest on a TTY) and validates the claim basis and referenced evidence or supporting claims before signing and recording <code>verified.at</code>, <code>verified.by</code>, and <code>verified.digest</code>.</li>
+        <li><code>reindex</code> scans canonical Markdown, evidence, the termination set, and the ontology registry, validates trust inputs, and publishes a clean or rejected disposable index without rewriting canonical files.</li>
         <li><code>ask</code> checks index freshness and the returned claim's canonical binding and trust dependencies before returning JSON. Conflicts produce <code>blocked</code>; no matching approved claim produces <code>gap</code>.</li>
       </ol>
     </section>
@@ -91,18 +95,20 @@
           <p class="specimen__desc"><code>zbrain view</code> serves a read-only embedded viewer on <code>127.0.0.1</code> only.</p>
         </li>
       </ul>
-      <p>All three surfaces reuse workspace boundaries and fail-closed trust validation; canonical Markdown and immutable evidence remain the trust inputs.</p>
+      <p>All three surfaces reuse workspace boundaries and fail-closed trust validation; canonical Markdown, immutable evidence, the termination set, and the ontology registry remain trust inputs. MCP additionally exposes bounded ontology discovery and query tools, but owner approval, application, and rollback remain CLI-only.</p>
     </section>
 
     <section>
       <h2>Repository structure</h2>
       <p>The repository keeps command handling thin and durable behavior in the runtime package:</p>
-      <pre><code>cmd/zbrain/         CLI binary entrypoint
-internal/cli/       command dispatch and user-facing behavior
-internal/runtime/   paths, config, assets, workspaces, claims, evidence,
-                    trust validation, index, and query
-assets/             embedded runtime content copied by setup
-docs/               current supporting docs, diagrams, and durable plans</code></pre>
+      <pre><code>crates/zbrain/src/main.rs   thin binary entrypoint
+crates/zbrain/src/cli.rs    command dispatch and user-facing behavior
+crates/zbrain/src/          paths, workspaces, claims, evidence, signing,
+                            trust validation, ontology, index, and query
+crates/zbrain/src/mcp/      stdio MCP gateway
+crates/zbrain/src/view.rs   loopback read-only viewer
+assets/                     embedded runtime content copied by setup
+docs/                       current supporting docs, diagrams, and durable plans</code></pre>
       <p><code>assets/</code> is the embedded runtime content source of truth; <code>setup</code> copies it into the runtime root, and <code>docs/</code> holds durable plans and supporting documentation.</p>
     </section>
 
@@ -144,7 +150,7 @@ docs/               current supporting docs, diagrams, and durable plans</code><
   </main>
   <footer class="foot-letter">
     <p class="foot-letter__sign">zbrain — local-first trusted memory for AI agents.</p>
-        <p class="foot-letter__meta">Version 0.3.1 · <a href="https://github.com/therealtinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
+        <p class="foot-letter__meta">Version 0.9.0 · <a href="https://github.com/tinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
   </footer>
 </body>
 </html>

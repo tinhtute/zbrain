@@ -208,6 +208,7 @@ Commands:
 zbrain setup
 zbrain workspace create <name>
 zbrain workspace current
+zbrain ontology <status|init|validate|proposal> ...
 zbrain evidence add --file <path> --origin <uri-or-path> [--media-type <type>] [--workspace <name>]
 zbrain evidence check [--workspace <name>]
 zbrain claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]
@@ -216,7 +217,7 @@ zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidenc
 zbrain claim revoke <id> --reason <text> [--workspace <name>]
 zbrain upgrade [--workspace <name>]
 zbrain reindex [--workspace <name>] [--embed]
-zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] <query>
+zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] [--after <time>] [--before <time>] [--as-of <time>] <query>
 zbrain status [--workspace <name>]
 zbrain doctor [--workspace <name>] [--probe-embedder]
 zbrain mcp serve
@@ -404,7 +405,7 @@ cargo run -q -p zbrain -- --help
 cargo run -q -p zbrain -- workspace --help
 cargo run -q -p zbrain -- evidence --help
 cargo run -q -p zbrain -- claim --help
-cargo run -q -p zbrain -- migrate --help
+cargo run -q -p zbrain -- upgrade --help
 cargo run -q -p zbrain -- reindex --help
 cargo run -q -p zbrain -- ask --help
 cargo run -q -p zbrain -- status --help
@@ -415,6 +416,9 @@ cargo run -q -p zbrain -- view --help
 cargo run -q -p zbrain -- approval --help
 cargo run -q -p zbrain -- approval show --help
 cargo run -q -p zbrain -- approval grant --help
+cargo run -q -p zbrain -- key --help
+cargo run -q -p zbrain -- ontology --help
+cargo run -q -p zbrain -- version --help
 ```
 
 ## Build and deployment

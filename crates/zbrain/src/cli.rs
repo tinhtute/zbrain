@@ -22,7 +22,7 @@ use crate::setup::run_setup;
 use crate::term::{ApprovalPrompt, StdinPrompt};
 use crate::workspace::{create_workspace, marshal_current, resolve_current_workspace};
 
-pub const VERSION: &str = "0.8.0";
+pub const VERSION: &str = "0.9.0";
 
 /// CLI failure modes mirror Go's `commandExitError`: usage problems exit 2,
 /// unknown commands/subcommands and runtime failures exit 1.
@@ -1675,7 +1675,7 @@ impl App {
     fn run_ontology(&mut self, args: &[String]) -> Result<(), CliError> {
         if args.is_empty() {
             return Err(CliError::usage(
-                "ontology requires a subcommand: status, init, or validate",
+                "ontology requires a subcommand: status, init, validate, or proposal",
             ));
         }
         if help_requested(args) {
@@ -2261,7 +2261,7 @@ impl App {
              \x20 setup\n\
              \x20 workspace create <name>\n\
              \x20 workspace current\n\
-             \x20 ontology status|init|validate [--workspace <name>]\n\
+             \x20 ontology <status|init|validate|proposal> ...\n\
              \x20 evidence add --file <path> --origin <uri-or-path> [--media-type <type>] [--workspace <name>]\n\
              \x20 evidence check [--workspace <name>]\n\
              \x20 claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]\n\
@@ -2270,7 +2270,7 @@ impl App {
              \x20 claim revoke <id> --reason <text> [--workspace <name>]\n\
              \x20 upgrade [--workspace <name>]\n\
              \x20 reindex [--workspace <name>] [--embed]\n\
-             \x20 ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] <query>\n\
+             \x20 ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] [--after <time>] [--before <time>] [--as-of <time>] <query>\n\
              \x20 status [--workspace <name>]\n\
              \x20 doctor [--workspace <name>] [--probe-embedder]\n\
              \x20 mcp serve\n\
@@ -2322,7 +2322,7 @@ impl App {
     fn print_ontology_help(&mut self) {
         let _ = write!(
             self.stdout,
-            "Usage:\n  zbrain ontology status [--workspace <name>]\n  zbrain ontology init [--workspace <name>]\n  zbrain ontology validate [--workspace <name>]\n  zbrain ontology proposal <diff|approve|reject|apply|rollback> ...\n\nInspect and initialize the workspace-local advisory ontology configuration.\n"
+            "Usage:\n  zbrain ontology status [--workspace <name>]\n  zbrain ontology init [--workspace <name>]\n  zbrain ontology validate [--workspace <name>]\n  zbrain ontology proposal <diff|approve|reject|apply|rollback> ...\n\nInspect, initialize, and review the workspace-local advisory ontology configuration.\n"
         );
     }
 

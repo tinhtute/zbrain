@@ -41,7 +41,7 @@ zbrain:
   tier: axioms | mental-models | projects | decisions
   basis: owner | evidence | derived
 status: draft | approved | superseded | revoked</code></pre>
-      <p><code>zbrain.id</code> is the stable trust identity; the path is not the identity. Approved claims carry a verification digest over their canonical rendered content.</p>
+      <p><code>zbrain.id</code> is the stable trust identity; the path is not the identity. Approved claims carry a verification digest over their canonical rendered content and an owner Ed25519 signature over that digest. Unsigned or badly signed approved claims are untrusted.</p>
       <h3>Basis</h3>
       <p>Every claim carries a basis, recorded in the frontmatter and passed with <code>--basis &lt;owner|evidence|derived&gt;</code> on <code>claim draft</code>:</p>
       <ul class="specimen">
@@ -77,7 +77,7 @@ status: draft | approved | superseded | revoked</code></pre>
       <p>Every claim follows an explicit lifecycle: <code>draft -&gt; approved -&gt; superseded|revoked</code>.</p>
       <ul>
         <li><code>claim draft</code> writes an OKF claim candidate. The claim body is read from stdin; drafts are never trusted answer material.</li>
-        <li><code>claim approve</code> runs the owner ceremony (confirm the last 16 hex characters of the action digest on a TTY) and validates the claim basis and referenced evidence or supporting claims before recording <code>verified.at</code>, <code>verified.by</code>, and <code>verified.digest</code>.</li>
+        <li><code>claim approve</code> runs the owner ceremony (confirm the last 16 hex characters of the action digest on a TTY) and validates the claim basis and referenced evidence or supporting claims before signing and recording <code>verified.at</code>, <code>verified.by</code>, and <code>verified.digest</code>.</li>
         <li>Approved claims are replaced through supersession, not in-place editing. Only valid <code>approved</code> claims enter trusted results.</li>
       </ul>
       <ul>
@@ -121,6 +121,12 @@ status: draft | approved | superseded | revoked</code></pre>
     </section>
 
     <section>
+      <h2>Advisory ontology</h2>
+      <p>Claims may carry digest-blanked <code>zbrain.about</code> subject links into the workspace-local <code>ontology/subjects.yaml</code> registry. The registry, ontology profile, competency questions, proposals, and discovery run files are advisory metadata: they help navigation and evaluation but never become trusted evidence.</p>
+      <p><code>ask --ontology</code> and MCP <code>memory_ask</code> with <code>ontology: true</code> are explicit opt-ins. Expanded candidates are revalidated as signed approved claims before they can affect a trusted answer. Proposal staging through MCP never edits trusted claims or the registry; owner approval, application, and rollback stay in the local CLI.</p>
+    </section>
+
+    <section>
       <h2>Fail-closed rules</h2>
       <ul class="specimen">
         <li class="specimen__item">
@@ -130,6 +136,10 @@ status: draft | approved | superseded | revoked</code></pre>
         <li class="specimen__item">
           <p class="specimen__term">ask</p>
           <p class="specimen__desc"><code>ask</code> fails closed for dirty, missing, stale, or rejected indexes.</p>
+        </li>
+        <li class="specimen__item">
+          <p class="specimen__term">termination</p>
+          <p class="specimen__desc">Revoked and superseded claims are pinned by the owner-signed termination head; editing a canonical claim file cannot resurrect them.</p>
         </li>
       </ul>
       <p>See the <a href="cli.html">CLI reference</a> for the commands behind these rules, and <a href="getting-started.html">Getting started</a> for the workflow in practice.</p>
@@ -142,7 +152,7 @@ status: draft | approved | superseded | revoked</code></pre>
         <li>Approved claims are replaced through supersession, not in-place editing.</li>
         <li>Only valid <code>approved</code> claims enter trusted results.</li>
         <li>Drafts are returned, when matched, only as <code>promotion_candidates</code>.</li>
-        <li>Approved claims carry a verification digest over their canonical rendered content.</li>
+        <li>Approved claims carry a verification digest over their canonical rendered content and an owner Ed25519 signature over that digest. Unsigned or badly signed approved claims are untrusted.</li>
         <li>Evidence snapshots are immutable local copies; raw evidence is not indexed or treated as trusted instructions.</li>
         <li><code>reindex</code> rejects invalid claims, invalid evidence, broken supporting-claim closures, and stale or legacy-unindexed trust inputs without rewriting them.</li>
         <li><code>ask</code> fails closed for dirty, missing, stale, or rejected indexes.</li>
@@ -152,7 +162,7 @@ status: draft | approved | superseded | revoked</code></pre>
   </main>
   <footer class="foot-letter">
     <p class="foot-letter__sign">zbrain — local-first trusted memory for AI agents.</p>
-        <p class="foot-letter__meta">Version 0.3.1 · <a href="https://github.com/therealtinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
+        <p class="foot-letter__meta">Version 0.9.0 · <a href="https://github.com/tinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
   </footer>
 </body>
 </html>
