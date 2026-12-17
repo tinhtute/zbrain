@@ -1,0 +1,71 @@
+---
+zhrn-plan: 1
+lane: high-risk
+base: 1b07ab381c41001be96dc1bb73312d61f6225ecf rc=1
+phase: wave1-traversal
+phase: wave2-coverage-directory
+after: wave2-coverage-directory wave1-traversal
+phase: wave3-mcp-query
+after: wave3-mcp-query wave1-traversal
+phase: wave4-reader-review
+after: wave4-reader-review wave2-coverage-directory,wave3-mcp-query
+phase: wave5-retrieval-comparison
+after: wave5-retrieval-comparison wave1-traversal
+phase: wave6-recovery-gate
+after: wave6-recovery-gate wave4-reader-review,wave5-retrieval-comparison
+p: wave1-traversal 1 output,unit,integration	test -f crates/zbrain/tests/ontology_traversal.rs && cargo test -p zbrain --test ontology_traversal
+p: wave2-coverage-directory 1 output,unit,integration	test -f crates/zbrain/tests/ontology_coverage.rs && cargo test -p zbrain --test ontology_coverage	test -f crates/zbrain/tests/view_ontology_directory.rs && cargo test -p zbrain --test view_ontology_directory
+p: wave3-mcp-query 1 output,unit,integration	test -f crates/zbrain/tests/ontology_query_mcp.rs && cargo test -p zbrain --test ontology_query_mcp
+p: wave4-reader-review 1 output,unit,integration	test -f crates/zbrain/tests/view_ontology_graph.rs && cargo test -p zbrain --test view_ontology_graph	test -f crates/zbrain/tests/view_ontology_proposals.rs && cargo test -p zbrain --test view_ontology_proposals
+p: wave5-retrieval-comparison 1 output,integration	test -f crates/zbrain/tests/ontology_retrieval_comparison.rs && cargo test -p zbrain --test ontology_retrieval_comparison
+p: wave6-recovery-gate 1 output,integration	cargo test --workspace	make smoke
+---
+# Auto Ontology v0.10
+
+## Goal
+- outcome: implement the remaining v0.10 ontology roadmap on branch `feat/ontology-v0.10`: bounded graph traversal, coverage diagnostics, read-only subject directory and ontology graph/proposal review surfaces, MCP ontology query, retrieval comparison, and the recovery/compatibility gate.
+- success_signal: roadmap issues #62, #68-#72, #74-#75 (ONT-15, ONT-21-25, ONT-27-28) have executable acceptance evidence; default trusted retrieval semantics remain unchanged unless explicitly opted into; full quality gates pass.
+- authority: user selected “Chấp thuận design recommendations và bắt đầu implement v0.10” in root session `631c15228eb9487c8f2311c783fd359a`; approved design decisions are copied below. Roadmap #47 and specification PRs #90/#96-#100/#102-#103 are requirements/specifications, not implementation evidence.
+- actors: workspace owner, external AI agents using MCP, human reader using loopback viewer, Lead/integration agent, independent verifier.
+
+## Approved design decisions
+- D1 retrieval: do not change default `ask`/`memory_ask`; explicit opt-in ontology expansion only. Direct lexical hits stay first; expanded candidates append after direct hits, dedupe by claim id, deterministic order by graph depth then claim id, total capped by limit. Every expanded candidate is revalidated through trusted claim retrieval/termination/temporal validation. Subject traversal is undirected for navigation while edge direction remains visible in output.
+- D2 coverage: extend additive `zbrain ontology status` with structured coverage and read-only lint warnings; no new trusted input. Unresolved questions mean gap-ledger entries unless implementation evidence shows an existing competency failure surface is strictly better.
+- D3 reader separation: do not mix advisory ontology edges into `/w/<ws>/graph`; add read-only `/w/<ws>/ontology`, `/w/<ws>/ontology/graph`, and `/w/<ws>/ontology/proposals` routes.
+- D4 proposal review redaction: reader displays proposal metadata/semantic diffs/status/digests/timestamps only; no mutation controls, no raw linked trusted claim bodies, no evidence content, no cross-workspace proposals.
+
+## Requirements and phase mapping
+- wave1-traversal: ONT-21 bounded graph traversal plus opt-in retrieval integration. Depth/fan-out limits, visited ids, cycles terminate, duplicates removed, unknown subjects no matches, every candidate revalidated through trusted retrieval.
+- wave2-coverage-directory: ONT-22 coverage diagnostics and ONT-23 subject directory. Exact orphan counts, unused subjects, unresolved questions separate from factual claims, empty/stale state handling, malicious label escaping, no browser writes.
+- wave3-mcp-query: ONT-15 `ontology_query` MCP inspection API built on traversal. Bounded traversal, unknown subjects no matches, cycles terminate, advisory output never promotes ontology metadata to trusted evidence.
+- wave4-reader-review: ONT-24 advisory relationship graph and ONT-25 proposal review/history. Distinguish edge types/directions, link only visible verified claims, hide revoked claim content, show redacted conflicts/stale/reverted states, no apply action or cross-workspace proposal.
+- wave5-retrieval-comparison: ONT-27 held-out comparison with/without metadata. Report recall, unsupported answers, gaps, per-question deltas; fail if ontology expansion creates a new unsupported trusted answer.
+- wave6-recovery-gate: ONT-28 concurrent edits, interrupted rebuild/apply, rollback, CLI/MCP/reader regression suites, legacy workspace reads, no cross-workspace leaks.
+
+## Non-goals
+- merging, tagging, releasing, deploying, or installing the application;
+- changing default `ask`/`memory_ask` retrieval semantics;
+- exposing approval/apply/rollback through MCP or viewer;
+- turning ontology registry/proposal metadata into trusted evidence;
+- rewriting signed claim content silently or promoting proposals into approved claims;
+- using real user workspace data in tests.
+
+## Trust invariants
+- workspace isolation remains hard; cross-workspace reads only through existing explicit read-only include mechanisms;
+- all new files read by `reindex` are trust inputs and must be registered in manifest/state/path validation with edit/create/delete fail-closed tests;
+- ontology output is advisory navigation metadata; trusted answers remain backed only by verified approved claims;
+- viewer routes remain loopback, read-only, escaped, and scoped to launch-time workspaces.
+
+## Validation strategy
+- implement focused integration suites named in the plan proofs first, then full `cargo test --workspace`, clippy, fmt, audit, build, smoke, diff-check and release build before handoff;
+- use isolated `ZBRAIN_HOME` and temp `XDG_CONFIG_HOME` for all tests/smoke; never mutate real `~/.zbrain`;
+- independent verifier required by high-risk lane before final handoff.
+
+## Log
+- 2026-12-17T02:42:23Z — wave1-traversal — start — bootstrap v0.10 implementation from approved plan
+
+## Current State and Next Action
+- lifecycle_status: in-progress
+- blockers: none
+- open_items: implement wave1-traversal.
+- exact_next_action: work full phase wave1-traversal
