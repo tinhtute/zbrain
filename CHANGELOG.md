@@ -20,8 +20,8 @@ verified claims remain trusted evidence.
 
 ### Added
 - Workspace ontology configuration: registry v1 compatibility, scoped
-  profiles, competency questions, and read-only `zbrain ontology
-  status|init|validate` inspection.
+  profiles, competency questions, file-preserving `zbrain ontology init`, and
+  read-only `zbrain ontology status|validate` inspection.
 - Versioned ontology proposals with deterministic diffs, validation,
   workspace-local durable storage, local `ontology proposal` review,
   digest-pinned approval, application, rejection, history and rollback.
@@ -59,8 +59,9 @@ verified claims remain trusted evidence.
 - Staging or submitting an ontology proposal never edits trusted claims,
   evidence, the registry, or the derived index. Owner approval, application,
   and rollback remain local CLI operations outside MCP.
-- Signed claim bytes are never rewritten by ontology application; only the
-  digest-blanked advisory `zbrain.about` metadata and registry files change.
+- Ontology application never rewrites the signed claim payload, digest, or
+  signature. Applying `link_claim` may rewrite only the digest-blanked advisory
+  `zbrain.about` field in the claim file, plus the advisory registry.
 - Workspace isolation remains fail-closed for foreign cursors, proposal ids,
   claim ids, cross-workspace includes, and proposal review.
 - Transition recovery preserves concurrent external edits and refuses
