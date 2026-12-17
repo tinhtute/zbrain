@@ -95,14 +95,21 @@ pub(crate) fn create_sibling_temp(
             Err(err) => return Err(err),
         }
     }
-    Err(std::io::Error::other(
-        "create atomic temporary file: exhausted attempts",
-    ))
+    Err(std::io::Error::other("exhausted attempts"))
 }
 
 pub(crate) fn write_sibling_temp(temp: &mut SiblingTemp, contents: &[u8]) -> std::io::Result<()> {
-    temp.file.write_all(contents)?;
-    temp.file.sync_all()
+    write_sibling_temp_split(temp, contents, |err| err, |err| err)
+}
+
+pub(crate) fn write_sibling_temp_split<E>(
+    temp: &mut SiblingTemp,
+    contents: &[u8],
+    write_error: impl FnOnce(std::io::Error) -> E,
+    sync_error: impl FnOnce(std::io::Error) -> E,
+) -> Result<(), E> {
+    temp.file.write_all(contents).map_err(write_error)?;
+    temp.file.sync_all().map_err(sync_error)
 }
 
 pub(crate) fn cleanup_sibling_temp(temp: SiblingTemp) {

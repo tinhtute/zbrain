@@ -39,6 +39,9 @@ cargo run -q -p zbrain -- reindex --help
 cargo run -q -p zbrain -- ask --help
 cargo run -q -p zbrain -- status --help
 cargo run -q -p zbrain -- doctor --help
+cargo run -q -p zbrain -- key --help
+cargo run -q -p zbrain -- ontology --help
+cargo run -q -p zbrain -- version --help
 ```
 
 Run the isolated smoke target:

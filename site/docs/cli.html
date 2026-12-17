@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="The complete zbrain command reference: setup, workspace, evidence, claim, migrate, reindex, ask, status, doctor, mcp, view, and approval.">
+  <meta name="description" content="The complete zbrain command reference: setup, workspace, ontology, evidence, claim, upgrade, reindex, ask, status, doctor, mcp, view, approval, key, and version.">
   <title>CLI reference · zbrain</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -80,7 +80,21 @@ zbrain &lt;command&gt; --help</code></pre>
         </li>
         <li class="specimen__item">
           <p class="specimen__term">ask</p>
-          <p class="specimen__desc"><code>Usage: zbrain ask [--workspace &lt;name&gt;] [--include &lt;name&gt;]... [--embed] &lt;query&gt;</code><br>Return trusted context JSON without calling an LLM. Options: <code>--workspace &lt;name&gt;</code> primary workspace; defaults to the current workspace; <code>--include &lt;name&gt;</code> explicit read-only secondary workspace, repeatable; <code>--embed</code> also use local embedding vectors; defaults to lexical-only.</p>
+          <p class="specimen__desc"><code>Usage: zbrain ask [--workspace &lt;name&gt;] [--include &lt;name&gt;]... [--embed] [--ontology] [--after &lt;time&gt;] [--before &lt;time&gt;] [--as-of &lt;time&gt;] &lt;query&gt;</code><br>Return trusted context JSON without calling an LLM. Options: <code>--workspace &lt;name&gt;</code> primary workspace; <code>--include &lt;name&gt;</code> explicit read-only secondary workspace; <code>--embed</code> local embedding vectors; <code>--ontology</code> bounded advisory subject-graph expansion; time filters for point-in-time retrieval.</p>
+        </li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Ontology</h2>
+      <ul class="specimen">
+        <li class="specimen__item">
+          <p class="specimen__term">ontology</p>
+          <p class="specimen__desc"><code>Usage:</code><br><code>zbrain ontology status [--workspace &lt;name&gt;]</code><br><code>zbrain ontology init [--workspace &lt;name&gt;]</code><br><code>zbrain ontology validate [--workspace &lt;name&gt;]</code><br><code>zbrain ontology proposal &lt;diff|approve|reject|apply|rollback&gt; ...</code><br>Inspect, initialize, and review the workspace-local advisory ontology configuration.</p>
+        </li>
+        <li class="specimen__item">
+          <p class="specimen__term">Owner gate</p>
+          <p class="specimen__desc">Proposal review, digest-pinned approval, application, rejection, and rollback are local CLI operations. MCP can stage and preview proposals but cannot approve or apply them.</p>
         </li>
       </ul>
     </section>
@@ -112,7 +126,7 @@ zbrain &lt;command&gt; --help</code></pre>
         </li>
         <li class="specimen__item">
           <p class="specimen__term">view</p>
-          <p class="specimen__desc"><code>Usage: zbrain view</code><br>Serve the embedded read-only viewer over loopback (127.0.0.1). The viewer binds loopback only, accepts only Host 127.0.0.1:&lt;port&gt; or localhost:&lt;port&gt;, sends strict CSP and nosniff headers, has no CORS, and returns 405 for every method other than GET and HEAD.</p>
+          <p class="specimen__desc"><code>Usage: zbrain view [--workspace &lt;name&gt;]...</code><br>Serve the embedded read-only viewer over loopback (127.0.0.1). The viewer binds loopback only, accepts only Host 127.0.0.1:&lt;port&gt; or localhost:&lt;port&gt;, sends strict CSP and nosniff headers, has no CORS, and returns 405 for every method other than GET and HEAD.</p>
         </li>
         <li class="specimen__item">
           <p class="specimen__term">approval</p>
@@ -125,6 +139,14 @@ zbrain &lt;command&gt; --help</code></pre>
         <li class="specimen__item">
           <p class="specimen__term">approval grant</p>
           <p class="specimen__desc"><code>Usage: zbrain approval grant &lt;challenge-id&gt;</code><br>Confirm the last 16 hex characters of the action digest in an interactive TTY, then verify and print the one-time token as JSON for later apply.</p>
+        </li>
+        <li class="specimen__item">
+          <p class="specimen__term">key</p>
+          <p class="specimen__desc"><code>Usage:</code><br><code>zbrain key init [--exclude &lt;id&gt;]...</code><br><code>zbrain key init --recover</code><br>Manage the owner approval key.</p>
+        </li>
+        <li class="specimen__item">
+          <p class="specimen__term">version</p>
+          <p class="specimen__desc"><code>Usage: zbrain version</code><br>Print the CLI version.</p>
         </li>
       </ul>
       <p>See <a href="mcp.html">MCP gateway</a> for how the gateway, approval ceremony, and viewer fit together.</p>
@@ -143,6 +165,7 @@ Commands:
   setup
   workspace create &lt;name&gt;
   workspace current
+  ontology &lt;status|init|validate|proposal&gt; ...
   evidence add --file &lt;path&gt; --origin &lt;uri-or-path&gt; [--media-type &lt;type&gt;] [--workspace &lt;name&gt;]
   evidence check [--workspace &lt;name&gt;]
   claim draft --tier &lt;tier&gt; --title &lt;title&gt; --basis &lt;owner|evidence|derived&gt; [--evidence &lt;id&gt;]... [--support &lt;id&gt;]... [--conflicts-with &lt;id&gt;]... [--workspace &lt;name&gt;]
@@ -151,7 +174,7 @@ Commands:
   claim revoke &lt;id&gt; --reason &lt;text&gt; [--workspace &lt;name&gt;]
   upgrade [--workspace &lt;name&gt;]
   reindex [--workspace &lt;name&gt;] [--embed]
-  ask [--workspace &lt;name&gt;] [--include &lt;name&gt;]... [--embed] &lt;query&gt;
+  ask [--workspace &lt;name&gt;] [--include &lt;name&gt;]... [--embed] [--ontology] [--after &lt;time&gt;] [--before &lt;time&gt;] [--as-of &lt;time&gt;] &lt;query&gt;
   status [--workspace &lt;name&gt;]
   doctor [--workspace &lt;name&gt;] [--probe-embedder]
   mcp serve
@@ -167,7 +190,7 @@ Use `zbrain &lt;command&gt; --help` for command-specific help.</code></pre>
   </main>
   <footer class="foot-letter">
     <p class="foot-letter__sign">zbrain — local-first trusted memory for AI agents.</p>
-        <p class="foot-letter__meta">Version 0.3.1 · <a href="https://github.com/therealtinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
+        <p class="foot-letter__meta">Version 0.9.0 · <a href="https://github.com/tinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
   </footer>
 </body>
 </html>

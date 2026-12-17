@@ -2,6 +2,80 @@
 
 ## Unreleased
 
+## 0.9.0 (2026-12-17) — advisory ontology
+
+Auto Ontology is now end-to-end: an external agent can inspect verified
+claims in bounded batches, stage ontology proposals through MCP, and the
+workspace owner can review, apply, rebuild, evaluate, or roll them back
+locally. Ontology links remain advisory navigation metadata; only signed,
+verified claims remain trusted evidence.
+
+### Upgrade
+- No claim, key, termination, or index schema migration is required. Run
+  `zbrain reindex` after upgrading if you want existing workspaces to refresh
+  derived ontology navigation immediately.
+- Run `zbrain ontology init [--workspace <name>]` to create the optional
+  registry, profile, and competency-question files without overwriting any
+  existing bytes.
+
+### Added
+- Workspace ontology configuration: registry v1 compatibility, scoped
+  profiles, competency questions, file-preserving `zbrain ontology init`, and
+  read-only `zbrain ontology status|validate` inspection.
+- Versioned ontology proposals with deterministic diffs, validation,
+  workspace-local durable storage, local `ontology proposal` review,
+  digest-pinned approval, application, rejection, history and rollback.
+- Resumable discovery campaigns over verified approved claims. MCP exposes
+  `ontology_status`, `ontology_begin`, `ontology_next`, `ontology_submit`,
+  `ontology_diff`, and `ontology_query`; MCP cannot approve or apply a
+  proposal.
+- Bounded advisory ontology retrieval. `zbrain ask --ontology` and MCP
+  `memory_ask` with `ontology: true` are explicit opt-ins; direct lexical hits
+  stay first and every expanded candidate is revalidated as a trusted claim.
+- Ontology coverage diagnostics in `zbrain ontology status` and lint output:
+  claims without subjects, unused subjects, and unanswered competency
+  questions are reported as advisory warnings.
+- Read-only viewer ontology surfaces: subject directory, directional
+  relationship graph, and redacted proposal review/history under
+  `/w/<workspace>/ontology…`, separate from the evidence graph.
+- Held-out retrieval-comparison and recovery regression coverage for alias
+  navigation, unsupported answers, concurrent edits, interrupted apply,
+  rebuild recovery, and rollback.
+
+### Changed
+- Atomic trusted-file publication is centralized. Canonical claims, approval
+  and discovery metadata, generation state, signing keys, termination state,
+  ontology files, and transition journals use create-new sibling temporary
+  files, full write plus fsync, and atomic replace or create-only publication.
+- File modes are now set on the open temporary descriptor before publication;
+  trusted transition publication no longer performs post-publication pathname
+  chmod, and fixed-name key temporaries were removed.
+- MCP handler plumbing is consolidated without changing tool schemas, output
+  ordering, validation order, error envelopes, or timeout behavior.
+- The measured production LOC baseline is reduced from 34,569 after the
+  ontology rollout to 34,234, with the docs-drift metric restored to zero.
+
+### Security
+- Staging or submitting an ontology proposal never edits trusted claims,
+  evidence, the registry, or the derived index. Owner approval, application,
+  and rollback remain local CLI operations outside MCP.
+- Ontology application never rewrites the signed claim payload, digest, or
+  signature. Applying `link_claim` may rewrite only the digest-blanked advisory
+  `zbrain.about` field in the claim file, plus the advisory registry.
+- Workspace isolation remains fail-closed for foreign cursors, proposal ids,
+  claim ids, cross-workspace includes, and proposal review.
+- Transition recovery preserves concurrent external edits and refuses
+  non-atomic trusted mutation on filesystems without atomic exchange support.
+
+### Fixed
+- Interrupted ontology application, deletion, rebuild, rollback, and
+  multi-file transition recovery now recover consistently without hiding
+  captured concurrent writes.
+- Create-only ontology initialization cannot replace existing files, and
+  temporary-name exhaustion is no longer confused with an existing target.
+- Generation, campaign, discovery, and proposal metadata preserve distinct
+  create/write/sync/publish error text under filesystem failure injection.
+
 ## 0.8.0 (2026-12-16) — knowledge reader
 
 The viewer is rebuilt as a reader for approved claims, with search and a graph

@@ -37,5 +37,5 @@
   (127.0.0.1 only)
 
 ## What are we working on right now?
-- plan: `.monows/plans/active/auto-ontology-v0-10.md` (ontology navigation/retrieval usefulness). Last completed: `.monows/plans/completed/auto-ontology-v0-9.md` (Auto Ontology MVP delivery; merged in #104). `.monows/plans/active/harness-improvement-trust-inputs.md` (retro note, old shape — not a `zhrn plan` block) awaits a fresh rerun.
-- production LOC ceiling (`scripts/lean-baseline.sh`): 23,159. The owner raised it from 23,089 on 2026-12-05 for two-way conflict blocking (#40); later work may only lower it.
+- plan: release `0.9.0` (advisory ontology) after completed Auto Ontology v0.9/v0.10 and lean hardening v0.11. `.monows/plans/active/harness-improvement-trust-inputs.md` (retro note, old shape — not a `zhrn plan` block) awaits a fresh rerun.
+- production LOC baseline (`scripts/lean-baseline.sh`): 34,234 after lean hardening v0.11 (the pre-ontology ceiling was 23,159); later work may only lower it.

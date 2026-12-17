@@ -9,6 +9,7 @@ Commands:
   setup
   workspace create <name>
   workspace current
+  ontology <status|init|validate|proposal> ...
   evidence add --file <path> --origin <uri-or-path> [--media-type <type>] [--workspace <name>]
   evidence check [--workspace <name>]
   claim draft --tier <tier> --title <title> --basis <owner|evidence|derived> [--evidence <id>]... [--support <id>]... [--conflicts-with <id>]... [--workspace <name>]
@@ -17,7 +18,7 @@ Commands:
   claim revoke <id> --reason <text> [--workspace <name>]
   upgrade [--workspace <name>]
   reindex [--workspace <name>] [--embed]
-  ask [--workspace <name>] [--include <name>]... [--embed] <query>
+  ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] [--after <time>] [--before <time>] [--as-of <time>] <query>
   status [--workspace <name>]
   doctor [--workspace <name>] [--probe-embedder]
   mcp serve
@@ -92,7 +93,7 @@ Options:
   --embed        Also compute and store loopback embedding vectors
 
 === zbrain ask --help ===
-Usage: zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--after <time>] [--before <time>] [--as-of <time>] <query>
+Usage: zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] [--after <time>] [--before <time>] [--as-of <time>] <query>
 
 Return trusted context JSON without calling an LLM.
 
@@ -100,6 +101,7 @@ Options:
   --workspace <name>       Primary workspace; defaults to the current workspace
   --include <name>         Explicit read-only secondary workspace; repeatable
   --embed                  Also use local embedding vectors; defaults to lexical-only
+  --ontology               Also use bounded advisory ontology expansion; opt-in
   --after <rfc3339>        Filter claims verified/created at or after timestamp
   --before <rfc3339>       Filter claims verified/created at or before timestamp
   --as-of <rfc3339>        Reconstruct active state at point in time
@@ -135,3 +137,24 @@ Usage:
   zbrain approval grant <challenge-id>
 
 Run the local owner-pinned approval ceremony for a lifecycle challenge.
+
+=== zbrain key --help ===
+Usage:
+  zbrain key init [--exclude <id>]...
+  zbrain key init --recover
+
+Manage the owner approval key (ADR 0002).
+
+=== zbrain ontology --help ===
+Usage:
+  zbrain ontology status [--workspace <name>]
+  zbrain ontology init [--workspace <name>]
+  zbrain ontology validate [--workspace <name>]
+  zbrain ontology proposal <diff|approve|reject|apply|rollback> ...
+
+Inspect, initialize, and review the workspace-local advisory ontology configuration.
+
+=== zbrain version --help ===
+Usage: zbrain version
+
+Print the CLI version.

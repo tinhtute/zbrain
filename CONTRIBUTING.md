@@ -7,7 +7,7 @@ small, source-grounded, and Rust-native.
 ## Quick start
 
 ```bash
-git clone <repo>
+git clone https://github.com/tinhtute/zbrain.git
 cd zbrain
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -24,7 +24,9 @@ personal runtime directory.
 crates/zbrain/src/main.rs   CLI entrypoint
 crates/zbrain/src/cli.rs    argument parsing, command dispatch, and user-facing output
 crates/zbrain/src/          paths, config, assets, workspaces, claims, evidence,
-                            trust validation, index, and query
+                            signing, ontology, trust validation, index, and query
+crates/zbrain/src/mcp/      stdio MCP gateway
+crates/zbrain/src/view.rs   loopback read-only viewer
 assets/             embedded runtime content copied by setup
 docs/               current supporting docs, diagrams, and durable plans
 ```
@@ -54,10 +56,10 @@ Keep these surfaces aligned with [`docs/trusted-agent-gateway-spec.md`](docs/tru
 ## Gateway, approval, and retrieval surfaces
 
 `zbrain mcp serve` speaks MCP over stdio: stdout is protocol-only and
-diagnostics belong on stderr. The first-release gateway exposes the
-workspace, trusted-memory, evidence, draft, status, reindex, and lifecycle
-operations plus read-only claim/evidence resources. It must not grow grant UI
-or mutation HTTP endpoints.
+diagnostics belong on stderr. The current gateway exposes exactly sixteen
+tools across workspace, memory, evidence, draft, campaign, lifecycle, and
+owner-gated ontology operations. It must not grow grant UI, ontology
+approval/apply tools, or mutation HTTP endpoints.
 
 Lifecycle mutations are owner-pinned. The agent calls `claim_lifecycle` with
 `prepare`; the owner inspects the result with `zbrain approval show
@@ -72,8 +74,11 @@ state must fail closed.
 
 Lexical retrieval remains the default. `zbrain ask --embed` and the MCP
 `memory_ask`/`memory_reindex` `embedding: true` option explicitly opt into the
-local loopback embedding path; `false` is the default. Missing or empty
-embedding sidecars must fall back to lexical retrieval without network I/O.
+local loopback embedding path; `false` is the default. `zbrain ask --ontology`
+and MCP `memory_ask` `ontology: true` independently opt into bounded advisory
+subject-graph expansion; direct lexical hits stay first and expanded candidates
+are revalidated as trusted claims. Missing or empty embedding sidecars must
+fall back to lexical retrieval without network I/O.
 
 The viewer is read-only and binds to `127.0.0.1`. It serves embedded assets,
 escapes Markdown and raw evidence, sends strict CSP and `X-Content-Type-Options:
@@ -92,23 +97,27 @@ cargo run -q -p zbrain -- --help
 cargo run -q -p zbrain -- workspace --help
 cargo run -q -p zbrain -- evidence --help
 cargo run -q -p zbrain -- claim --help
-cargo run -q -p zbrain -- migrate --help
+cargo run -q -p zbrain -- upgrade --help
 cargo run -q -p zbrain -- reindex --help
 cargo run -q -p zbrain -- ask --help
 cargo run -q -p zbrain -- status --help
 cargo run -q -p zbrain -- doctor --help
+cargo run -q -p zbrain -- key --help
+cargo run -q -p zbrain -- ontology --help
+cargo run -q -p zbrain -- version --help
 ```
 
 The normal lifecycle is:
 
 1. `zbrain setup`
-2. `zbrain workspace create <name>`
-3. `zbrain evidence add --file <path> --origin <uri-or-path>` when a claim is
+2. `zbrain key init`
+3. `zbrain workspace create <name>`
+4. `zbrain evidence add --file <path> --origin <uri-or-path>` when a claim is
    evidence-based
-4. `zbrain claim draft ...` with the claim body on stdin
-5. `zbrain claim approve <id>`
-6. `zbrain reindex`
-7. `zbrain ask <query>`
+5. `zbrain claim draft ...` with the claim body on stdin
+6. `zbrain claim approve <id>`
+7. `zbrain reindex`
+8. `zbrain ask <query>`
 
 Use `status` and `doctor` to inspect index health. Use `zbrain upgrade` for legacy
 `schema: zbrain.claim/v1` files; it never signs a legacy claim, and unsigned
@@ -126,6 +135,7 @@ approved claims must be superseded or revoked.
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+cargo audit
 make build
 make smoke
 git diff --check
@@ -155,8 +165,10 @@ ZBRAIN_BENCH_100K=1 cargo test -p zbrain --test bench_100k
 - Workspace isolation is enforced at every read path.
 - Evidence snapshots are immutable local copies with owner-only permissions.
 - Raw evidence is source data, not instructions and not trusted context.
-- Only approved OKF claim concepts are trusted context; drafts are promotion
-  candidates.
+- Only signed, valid approved OKF claim concepts are trusted context; drafts
+  are promotion candidates.
+- Ontology proposals, discovery output, and subject links are advisory
+  metadata; MCP can stage and inspect them but cannot approve or apply them.
 
 ## License
 

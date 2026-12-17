@@ -35,7 +35,7 @@
       <p class="label">RUST-NATIVE · LOCAL-FIRST · NO LLM REQUIRED</p>
       <p>
         <a class="cta" href="docs/getting-started.html">Get started</a>
-        <a href="https://github.com/therealtinhtute/zbrain/blob/master/README.md">Read the README</a>
+        <a href="https://github.com/tinhtute/zbrain/blob/master/README.md">Read the README</a>
       </p>
     </section>
 
@@ -88,6 +88,10 @@
           <p class="specimen__desc">A loopback-only read-only viewer via <code>zbrain view</code>.</p>
         </li>
         <li class="specimen__item">
+          <p class="specimen__term">Advisory ontology</p>
+          <p class="specimen__desc">Owner-gated ontology discovery, bounded graph navigation, and read-only proposal review; ontology links never become trusted evidence.</p>
+        </li>
+        <li class="specimen__item">
           <p class="specimen__term">Embedded assets</p>
           <p class="specimen__desc">Embedded runtime assets extracted by <code>zbrain setup</code>.</p>
         </li>
@@ -99,18 +103,20 @@
       <ol class="trustflow">
         <li><code>evidence add</code> copies an already-local file into an immutable evidence snapshot and records its metadata.</li>
         <li><code>claim draft</code> writes an OKF claim candidate. The claim body is read from stdin; drafts are never trusted answer material.</li>
-        <li><code>claim approve</code> runs the owner ceremony (confirm the last 16 hex characters of the action digest on a TTY) and validates the claim basis and referenced evidence or supporting claims before recording <code>verified.at</code>, <code>verified.by</code>, and <code>verified.digest</code>.</li>
-        <li><code>reindex</code> scans canonical Markdown and evidence, validates trust inputs, and publishes a clean or rejected disposable index without rewriting canonical files.</li>
+        <li><code>claim approve</code> runs the owner ceremony (confirm the last 16 hex characters of the action digest on a TTY) and validates the claim basis and referenced evidence or supporting claims before signing and recording <code>verified.at</code>, <code>verified.by</code>, and <code>verified.digest</code>.</li>
+        <li><code>reindex</code> scans canonical Markdown, evidence, the termination set, and the ontology registry, validates trust inputs, and publishes a clean or rejected disposable index without rewriting canonical files.</li>
         <li><code>ask</code> checks index freshness and the returned claim's canonical binding and trust dependencies before returning JSON. Conflicts produce <code>blocked</code>; no matching approved claim produces <code>gap</code>.</li>
       </ol>
     </section>
 
     <section aria-labelledby="install-title">
       <h2 id="install-title">Install</h2>
-      <pre><code>go install github.com/therealtinhtute/zbrain/cmd/zbrain@latest
-zbrain setup</code></pre>
+      <pre><code>git clone https://github.com/tinhtute/zbrain.git
+cd zbrain
+make build
+./dist/zbrain setup</code></pre>
       <p><code>ZBRAIN_HOME</code> overrides the runtime root. Without it, the default is <code>~/.zbrain/</code>. Use it for tests, smoke runs, and isolated experiments:</p>
-      <pre><code>ZBRAIN_HOME=/tmp/zbrain-dev go run ./cmd/zbrain setup</code></pre>
+      <pre><code>ZBRAIN_HOME=/tmp/zbrain-dev cargo run -q -p zbrain -- setup</code></pre>
     </section>
 
     <section aria-labelledby="boundaries-title">
@@ -121,7 +127,7 @@ zbrain setup</code></pre>
 
   <footer class="foot-letter">
     <p class="foot-letter__sign">zbrain — local-first trusted memory for AI agents.</p>
-    <p class="foot-letter__meta">Version 0.3.1 · <a href="https://github.com/therealtinhtute/zbrain">GitHub</a> · <a href="LICENSE">MIT License</a> · <a href="https://github.com/therealtinhtute/zbrain/blob/master/README.md">README</a> · <code>zbrain --help</code></p>
+    <p class="foot-letter__meta">Version 0.9.0 · <a href="https://github.com/tinhtute/zbrain">GitHub</a> · <a href="LICENSE">MIT License</a> · <a href="https://github.com/tinhtute/zbrain/blob/master/README.md">README</a> · <code>zbrain --help</code></p>
   </footer>
 </body>
 </html>

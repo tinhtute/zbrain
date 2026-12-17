@@ -29,7 +29,7 @@
   </header>
   <main>
     <h1>MCP gateway</h1>
-    <p>The shipped binary is standalone and Rust-native. It includes the local integration surfaces described in <code>docs/trusted-agent-gateway-spec.md</code>: the stdio gateway, the local owner ceremony, and the loopback viewer. All three surfaces reuse workspace boundaries and fail-closed trust validation; canonical Markdown and immutable evidence remain the trust inputs.</p>
+    <p>The shipped binary is standalone and Rust-native. It includes the local integration surfaces described in <code>docs/trusted-agent-gateway-spec.md</code>: the stdio gateway, the local owner ceremony, and the loopback viewer. All three surfaces reuse workspace boundaries and fail-closed trust validation; canonical Markdown, immutable evidence, the termination set, and the ontology registry remain trust inputs.</p>
 
     <section>
       <h2>zbrain mcp serve</h2>
@@ -38,25 +38,28 @@
       <pre><code>Usage: zbrain mcp serve
 
 Serve the trusted-agent MCP gateway over stdio.</code></pre>
-      <pre><code>Usage: zbrain mcp serve
-
-Run the MCP stdio gateway. stdout is protocol-only; diagnostics go to stderr.</code></pre>
       <p>The gateway operates on the same workspace boundaries as the CLI: the runtime root configured by <code>ZBRAIN_HOME</code> or the default <code>~/.zbrain/</code>. Canonical Markdown and immutable evidence remain the trust inputs; raw evidence is not indexed or treated as trusted instructions.</p>
-      <p>The gateway exposes these tools:</p>
+      <p>The gateway exposes exactly sixteen tools, grouped by purpose:</p>
       <ul class="specimen">
         <li class="specimen__item">
-          <p class="specimen__term">memory_reindex</p>
-          <p class="specimen__desc">Rebuilds the workspace index over MCP. Exposes the same embedding opt-in as <code>embedding: true</code>; the default is <code>false</code>.</p>
+          <p class="specimen__term">Memory and workspace</p>
+          <p class="specimen__desc"><code>workspace_current</code>, <code>memory_status</code>, <code>memory_reindex</code>, and <code>memory_ask</code>. <code>memory_ask</code> keeps lexical retrieval as the default; <code>embedding: true</code> and <code>ontology: true</code> are explicit independent opt-ins.</p>
         </li>
         <li class="specimen__item">
-          <p class="specimen__term">memory_ask</p>
-          <p class="specimen__desc">Returns trusted context JSON over MCP. Exposes the same embedding opt-in as <code>embedding: true</code>; the default is <code>false</code>.</p>
+          <p class="specimen__term">Evidence and claims</p>
+          <p class="specimen__desc"><code>evidence_capture</code>, <code>claim_draft</code>, and <code>claim_lifecycle</code> with <code>prepare|apply</code>. Campaign tools <code>campaign_begin</code>, <code>campaign_next</code>, and <code>campaign_submit_draft</code> create drafts only; approval remains owner-pinned.</p>
         </li>
         <li class="specimen__item">
-          <p class="specimen__term">claim_lifecycle</p>
-          <p class="specimen__desc">The tool through which an agent requests a lifecycle transition. It applies the mutation itself; no HTTP endpoint does.</p>
+          <p class="specimen__term">Ontology</p>
+          <p class="specimen__desc"><code>ontology_status</code>, <code>ontology_begin</code>, <code>ontology_next</code>, <code>ontology_submit</code>, <code>ontology_diff</code>, and <code>ontology_query</code> stage and inspect advisory ontology metadata. No MCP tool can approve or apply a proposal.</p>
         </li>
       </ul>
+    </section>
+
+    <section>
+      <h2>Agent-assisted ontology discovery</h2>
+      <p>An external agent can inspect registry health, checkpoint verified approved claims into bounded batches, submit a structured proposal, preview its deterministic diff, and inspect bounded subject links. Staging never edits trusted claims, evidence, the registry, or the index.</p>
+      <p>The owner reviews the exact digest and diff locally with <code>zbrain ontology proposal diff</code>, then runs <code>approve --confirm-digest</code>, <code>apply</code>, or <code>rollback</code> in the CLI. A stale base, foreign cursor, malformed run file, or failed rebuild fails closed.</p>
     </section>
 
     <section>
@@ -101,9 +104,14 @@ TTY, then verify and print the one-time token as JSON for later apply.</code></p
     <section>
       <h2>zbrain view</h2>
       <p>The loopback-only read-only viewer via <code>zbrain view</code> serves an embedded viewer on <code>127.0.0.1</code> only. Help output, verbatim:</p>
-      <pre><code>Usage: zbrain view
+      <pre><code>Usage: zbrain view [--workspace &lt;name&gt;]...
 
 Serve the embedded read-only viewer over loopback (127.0.0.1).
+
+It shows only the default workspace, as configured when it starts. Name one or
+more workspaces with --workspace to show exactly those instead; the first one
+opens at /. Expired, revoked and unverified claims are never shown, and drafts
+have their own page, marked as not approved.
 
 The viewer binds loopback only, accepts only Host 127.0.0.1:&lt;port&gt; or
 localhost:&lt;port&gt;, sends strict CSP and nosniff headers, has no CORS, and
@@ -114,15 +122,18 @@ returns 405 for every method other than GET and HEAD.</code></pre>
     <section>
       <h2>Optional hybrid retrieval</h2>
       <p>Lexical retrieval is the default for both the CLI and the MCP gateway. Hybrid retrieval is an explicit opt-in, never the default:</p>
-      <p>The behavior, verbatim from the README:</p>
+      <p>The behavior, adapted from the README:</p>
       <pre><code>Lexical retrieval is the default for both the CLI and the MCP gateway. Pass
 --embed to zbrain ask to opt into local hybrid retrieval, and use
 zbrain reindex --embed to build the local loopback embedding sidecar. The MCP
 memory_reindex and memory_ask tools expose the same opt-in as
-embedding: true; their default is false. Embedding work is local-only and
-never calls a network service. If the sidecar is missing or empty, an
-embedding request falls back to lexical results instead of failing or
-changing trust semantics.</code></pre>
+embedding: true; their default is false. zbrain ask --ontology and
+memory_ask ontology: true opt into bounded advisory subject-graph
+expansion; direct lexical hits stay first and every expanded candidate is
+revalidated as a trusted claim. Embedding work is local-only and never
+calls a network service. If the sidecar is missing or empty, an embedding
+request falls back to lexical results instead of failing or changing
+trust semantics.</code></pre>
       <ul class="specimen">
         <li class="specimen__item">
           <p class="specimen__term">CLI</p>
@@ -143,7 +154,7 @@ changing trust semantics.</code></pre>
   </main>
   <footer class="foot-letter">
     <p class="foot-letter__sign">zbrain — local-first trusted memory for AI agents.</p>
-        <p class="foot-letter__meta">Version 0.3.1 · <a href="https://github.com/therealtinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
+        <p class="foot-letter__meta">Version 0.9.0 · <a href="https://github.com/tinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
   </footer>
 </body>
 </html>

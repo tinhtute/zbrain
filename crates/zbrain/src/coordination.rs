@@ -520,15 +520,36 @@ pub fn write_generation_file(
     let mut encoded = serde_json::to_vec(&state)
         .map_err(|source| GenerationError::Decode(format!("marshal generation state: {source}")))?;
     encoded.push(b'\n');
-    crate::atomic::write_atomic_replace(
-        path,
-        &encoded,
-        crate::atomic::AtomicOptions::metadata(0o600),
-    )
-    .map_err(|source| {
+    let options = crate::atomic::AtomicOptions::metadata(0o600);
+    let mut temp = crate::atomic::create_sibling_temp(path, options).map_err(|source| {
         GenerationError::Io(std::io::Error::new(
             source.kind(),
-            format!("write generation state: {source}"),
+            format!("create generation state temporary file: {source}"),
+        ))
+    })?;
+    if let Err(err) = crate::atomic::write_sibling_temp_split(
+        &mut temp,
+        &encoded,
+        |source| {
+            GenerationError::Io(std::io::Error::new(
+                source.kind(),
+                format!("write generation state: {source}"),
+            ))
+        },
+        |source| {
+            GenerationError::Io(std::io::Error::new(
+                source.kind(),
+                format!("sync generation state: {source}"),
+            ))
+        },
+    ) {
+        crate::atomic::cleanup_sibling_temp(temp);
+        return Err(err);
+    }
+    crate::atomic::publish_replace(temp, path, options).map_err(|source| {
+        GenerationError::Io(std::io::Error::new(
+            source.kind(),
+            format!("publish generation state: {source}"),
         ))
     })
 }
