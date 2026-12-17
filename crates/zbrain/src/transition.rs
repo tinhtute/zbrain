@@ -725,9 +725,7 @@ fn publish_capture_file(
 }
 
 fn restore_capture_no_replace(capture: &Path, target: &Path) -> Result<(), TransitionError> {
-    std::fs::hard_link(capture, target).map_err(TransitionError::Io)?;
-    std::fs::remove_file(capture).map_err(TransitionError::Io)?;
-    Ok(())
+    atomic_rename_noreplace(capture, target)
 }
 
 fn optional_file_sha256(path: &Path) -> Result<Option<String>, TransitionError> {
@@ -965,6 +963,47 @@ fn atomic_exchange_paths(first: &Path, second: &Path) -> Result<(), TransitionEr
 fn atomic_exchange_paths(_first: &Path, _second: &Path) -> Result<(), TransitionError> {
     Err(message(
         "atomic path exchange is unsupported on this platform",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn atomic_rename_noreplace(from: &Path, to: &Path) -> Result<(), TransitionError> {
+    let from = path_cstring(from)?;
+    let to = path_cstring(to)?;
+    // SAFETY: both CStrings live for the duration of the syscall and refer to
+    // paths in the same directory. renameat2 does not retain the pointers.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn atomic_rename_noreplace(from: &Path, to: &Path) -> Result<(), TransitionError> {
+    let from = path_cstring(from)?;
+    let to = path_cstring(to)?;
+    // SAFETY: both CStrings live for the duration of the syscall and refer to
+    // paths in the same directory. renamex_np does not retain the pointers.
+    let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn atomic_rename_noreplace(_from: &Path, _to: &Path) -> Result<(), TransitionError> {
+    Err(message(
+        "atomic no-replace rename is unsupported on this platform",
     ))
 }
 
