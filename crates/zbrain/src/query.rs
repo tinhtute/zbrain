@@ -295,17 +295,23 @@ pub(crate) fn trusted_query_unrecorded(
         let workspace_terminations = terminations
             .get(workspace)
             .expect("terminations captured for workspace");
-        let approved = idx.search_unlocked_internal(
-            workspace,
-            SearchOptions {
-                query: options.query.clone(),
-                statuses: trusted_statuses.clone(),
-                limit,
-            },
-            false,
-            true,
-        )?;
-        let mut approved = approved;
+        let has_lexical_terms = !crate::index::fts5_query(&options.query).is_empty();
+        let mut approved = if has_lexical_terms {
+            idx.search_unlocked_internal(
+                workspace,
+                SearchOptions {
+                    query: options.query.clone(),
+                    statuses: trusted_statuses.clone(),
+                    limit,
+                },
+                false,
+                true,
+            )?
+        } else if options.ontology {
+            Vec::new()
+        } else {
+            return Err(IndexError::Message("query is required".to_string()));
+        };
         if options.embedding {
             approved =
                 merge_vector_results(paths, &idx, workspace, approved, &options.query, limit)?;
@@ -351,16 +357,20 @@ pub(crate) fn trusted_query_unrecorded(
                 expanded_claims.push((depth, query_claim));
             }
         }
-        let drafts = idx.search_unlocked_internal(
-            workspace,
-            SearchOptions {
-                query: options.query.clone(),
-                statuses: vec![crate::claims::CLAIM_STATUS_DRAFT.into()],
-                limit,
-            },
-            false,
-            false,
-        )?;
+        let drafts = if has_lexical_terms {
+            idx.search_unlocked_internal(
+                workspace,
+                SearchOptions {
+                    query: options.query.clone(),
+                    statuses: vec![crate::claims::CLAIM_STATUS_DRAFT.into()],
+                    limit,
+                },
+                false,
+                false,
+            )?
+        } else {
+            Vec::new()
+        };
         for claim in drafts {
             validate_indexed_claim_binding_internal(
                 paths,
@@ -619,7 +629,7 @@ fn ontology_expanded_claims(
     query: &str,
     trusted_statuses: &[String],
 ) -> Result<OntologyExpansion, IndexError> {
-    let registry = crate::ontology::Registry::load(paths, workspace).map_err(|err| {
+    let registry = crate::ontology::Registry::load_indexed(paths, workspace).map_err(|err| {
         IndexError::Message(format!(
             "load ontology registry for {}: {err}",
             crate::ontology::SUBJECTS_PATH

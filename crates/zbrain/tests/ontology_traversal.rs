@@ -83,7 +83,7 @@ subjects:
     part_of: [leaf-system]
   query-root:
     kind: system
-    aliases: ["Query Portal"]
+    aliases: ["Query Portal", "++"]
   query-child:
     kind: component
     part_of: [query-root]
@@ -301,6 +301,29 @@ fn query_subject_seed_does_not_depend_on_a_direct_claim_hit() {
     assert_eq!(plain.status, QUERY_STATUS_GAP);
 
     let expanded = ask(&fixture, "query portal", true);
+    assert_eq!(expanded.status, QUERY_STATUS_READY);
+    assert_eq!(ids(&expanded), ["clm_a0000000000000000000000000000107"]);
+    assert_eq!(
+        expanded.ontology.as_ref().unwrap().workspaces[0].seed_subjects,
+        vec!["query-root".to_string()]
+    );
+}
+
+#[test]
+fn punctuation_only_alias_can_seed_ontology_expansion() {
+    let fixture = two_hop_fixture("punctuation-seed");
+    let lexical = trusted_query(
+        &fixture.paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            query: "++".into(),
+            limit: 10,
+            ..TrustedQueryOptions::default()
+        },
+    );
+    assert!(lexical.is_err());
+
+    let expanded = ask(&fixture, "++", true);
     assert_eq!(expanded.status, QUERY_STATUS_READY);
     assert_eq!(ids(&expanded), ["clm_a0000000000000000000000000000107"]);
     assert_eq!(
@@ -557,4 +580,86 @@ fn ontology_limit_and_depth_order_are_global_across_includes() {
         limited_ids.last().unwrap(),
         "clm_a0000000000000000000000000000302"
     );
+}
+
+#[test]
+fn symlinked_registry_is_ignored_consistently_by_retrieval_and_mcp() {
+    let fixture = fixture("symlinked-registry");
+    let target = fixture.paths.workspaces_dir.join("subjects-elsewhere.yaml");
+    std::fs::write(
+        &target,
+        "version: 1\nsubjects:\n  tide-gauge:\n    kind: system\n    aliases: [harbor]\n",
+    )
+    .unwrap();
+    let dir = fixture.paths.workspaces_dir.join("research/ontology");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&target, dir.join("subjects.yaml")).unwrap();
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000301",
+            "Sensor Calibration",
+            "sensor calibration drifts",
+            &["tide-gauge"],
+            "",
+        ),
+    );
+    reindex(&fixture);
+
+    let response = ask(&fixture, "sensor", true);
+    assert_eq!(response.status, QUERY_STATUS_READY);
+    assert_eq!(ids(&response), ["clm_a0000000000000000000000000000301"]);
+    assert_eq!(
+        response.ontology.as_ref().unwrap().expanded_claim_ids,
+        Vec::<String>::new()
+    );
+
+    let registry = ZbrainRegistry::new(fixture.paths.clone(), Box::new(FixedClock::new(at())));
+    let result = registry
+        .call_tool(
+            "ontology_query",
+            Some(&serde_json::json!({"workspace":"research","subject":"harbor"})),
+        )
+        .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    let mcp: serde_json::Value = serde_json::from_str(&result.content[0].text).unwrap();
+    assert_eq!(mcp["matches"], serde_json::json!([]));
+}
+
+#[test]
+fn temporal_ontology_expansion_reaches_claims_terminal_only_now() {
+    let fixture = two_hop_fixture("temporal-terminal");
+    let claim_id = "clm_a0000000000000000000000000000107";
+    zbrain::termination::create_empty_head(
+        &zbrain::signing::KeyStore::open(&fixture.paths).unwrap(),
+        &fixture.paths.runtime_dir,
+        "research",
+        &fixture.paths.workspaces_dir.join("research"),
+        at(),
+    )
+    .unwrap();
+    let later = Utc.with_ymd_and_hms(2026, 8, 3, 9, 0, 0).unwrap();
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(later)));
+    store
+        .revoke("research", claim_id, "superseded by operations")
+        .unwrap();
+    reindex(&fixture);
+
+    let response = trusted_query(
+        &fixture.paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            query: "query portal".into(),
+            limit: 10,
+            ontology: true,
+            as_of: "2026-08-02T12:00:00Z".into(),
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(response.status, QUERY_STATUS_READY);
+    assert_eq!(ids(&response), [claim_id]);
+
+    let current = ask(&fixture, "query portal", true);
+    assert_eq!(current.status, QUERY_STATUS_GAP);
 }

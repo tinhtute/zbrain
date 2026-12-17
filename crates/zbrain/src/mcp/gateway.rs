@@ -1010,7 +1010,7 @@ impl ZbrainRegistry {
                 Ok(terminations) => terminations,
                 Err(error) => return Ok(is_error_result(&error.to_string())),
             };
-            let registry = match crate::ontology::Registry::load(&self.paths, &workspace) {
+            let registry = match crate::ontology::Registry::load_indexed(&self.paths, &workspace) {
                 Ok(registry) => registry,
                 Err(error) => return Ok(is_error_result(&error.to_string())),
             };

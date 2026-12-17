@@ -737,16 +737,7 @@ impl IndexStore {
             // non-regular or oversized registry files are trust-input failures:
             // fail the rebuild closed rather than publishing an index that
             // silently drops alias results.
-            let workspace_root = validate_workspace(&self.paths, workspace)?;
-            let registry_path = workspace_root.join(crate::ontology::SUBJECTS_PATH);
-            let registry_is_symlink = std::fs::symlink_metadata(&registry_path)
-                .map(|info| info.file_type().is_symlink())
-                .unwrap_or(false);
-            let registry = if registry_is_symlink {
-                Registry::default()
-            } else {
-                Registry::load(&self.paths, workspace)?
-            };
+            let registry = Registry::load_indexed(&self.paths, workspace)?;
             let tx = conn.unchecked_transaction()?;
             for claim in &scan.claims {
                 match claim.status.as_str() {
@@ -756,8 +747,9 @@ impl IndexStore {
                 }
                 insert_indexed_claim(&tx, claim, &about_search_text(claim, &registry))?;
             }
-            let graph = Graph::build(&scan.claims, &registry);
+            let graph = Graph::build_temporal_candidates(&scan.claims, &registry);
             graph.write(&tx)?;
+            let map_graph = Graph::build(&scan.claims, &registry);
             let state = index_state::RebuildState {
                 status: rebuild_status.to_string(),
                 invalid_count,
@@ -787,7 +779,10 @@ impl IndexStore {
             let map_tmp =
                 create_temp_file(&self.paths.indexes_dir, &format!("{workspace}.map.md."))?;
             *map_tmp_slot.borrow_mut() = Some(map_tmp.clone());
-            std::fs::write(&map_tmp, crate::map::render(workspace, &graph, &registry))?;
+            std::fs::write(
+                &map_tmp,
+                crate::map::render(workspace, &map_graph, &registry),
+            )?;
 
             let publication_lock = acquire_workspace_lock(&self.paths, workspace, true)?;
             let publish = (|| -> Result<(), IndexError> {
@@ -3688,7 +3683,9 @@ pub mod graph {
 
     use rusqlite::Connection;
 
-    use crate::claims::{Claim, CLAIM_STATUS_APPROVED};
+    use crate::claims::{
+        Claim, CLAIM_STATUS_APPROVED, CLAIM_STATUS_REVOKED, CLAIM_STATUS_SUPERSEDED,
+    };
     use crate::ontology::Registry;
 
     pub const NODE_SUBJECT: &str = "subject";
@@ -3729,10 +3726,22 @@ pub mod graph {
     }
 
     impl Graph {
-        /// Builds the graph from validated claims. Non-approved claims are
-        /// ignored, about values that resolve to no subject add no edge, and an
-        /// edge whose endpoint is not a node is dropped.
+        /// Builds the current approved-claim graph used by maps and coverage.
+        /// Non-approved claims are ignored, about values that resolve to no
+        /// subject add no edge, and an edge whose endpoint is not a node is
+        /// dropped.
         pub fn build(claims: &[Claim], registry: &Registry) -> Graph {
+            Self::build_with(claims, registry, false)
+        }
+
+        /// Builds the indexed candidate graph for temporal retrieval. Terminal
+        /// claims remain candidates only; every later reader must revalidate
+        /// them against the requested time and live termination state.
+        pub fn build_temporal_candidates(claims: &[Claim], registry: &Registry) -> Graph {
+            Self::build_with(claims, registry, true)
+        }
+
+        fn build_with(claims: &[Claim], registry: &Registry, temporal: bool) -> Graph {
             let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
             for subject in registry.subjects.values() {
                 nodes.insert(
@@ -3745,11 +3754,16 @@ pub mod graph {
                     },
                 );
             }
-            let approved: Vec<&Claim> = claims
+            let graph_claims: Vec<&Claim> = claims
                 .iter()
-                .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
+                .filter(|claim| {
+                    claim.status == CLAIM_STATUS_APPROVED
+                        || (temporal
+                            && (claim.status == CLAIM_STATUS_SUPERSEDED
+                                || claim.status == CLAIM_STATUS_REVOKED))
+                })
                 .collect();
-            for claim in &approved {
+            for claim in &graph_claims {
                 nodes.insert(
                     claim.id.clone(),
                     Node {
@@ -3779,7 +3793,7 @@ pub mod graph {
                     add(&subject.slug, target, EDGE_DEPENDS_ON);
                 }
             }
-            for claim in &approved {
+            for claim in &graph_claims {
                 for value in &claim.about {
                     if let Some(subject) = registry.resolve(value) {
                         add(&claim.id, &subject.slug, EDGE_ABOUT);
@@ -3932,6 +3946,29 @@ pub mod graph {
                 ]
             );
             assert!(!graph.has_node("clm_draft"));
+        }
+
+        #[test]
+        fn temporal_candidate_graph_keeps_terminal_claims_but_not_drafts() {
+            let registry =
+                Registry::parse(b"version: 1\nsubjects:\n  tide-gauge:\n    kind: system\n");
+            let approved = claim("clm_a", CLAIM_STATUS_APPROVED, &["tide-gauge"]);
+            let superseded = claim("clm_s", CLAIM_STATUS_SUPERSEDED, &["tide-gauge"]);
+            let revoked = claim("clm_r", CLAIM_STATUS_REVOKED, &["tide-gauge"]);
+            let draft = claim("clm_d", CLAIM_STATUS_DRAFT, &["tide-gauge"]);
+            let claims = [approved, superseded, revoked, draft];
+
+            let current = Graph::build(&claims, &registry);
+            assert!(current.has_node("clm_a"));
+            assert!(!current.has_node("clm_s"));
+            assert!(!current.has_node("clm_r"));
+            assert!(!current.has_node("clm_d"));
+
+            let temporal = Graph::build_temporal_candidates(&claims, &registry);
+            assert!(temporal.has_node("clm_a"));
+            assert!(temporal.has_node("clm_s"));
+            assert!(temporal.has_node("clm_r"));
+            assert!(!temporal.has_node("clm_d"));
         }
     }
 }

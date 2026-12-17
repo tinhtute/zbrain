@@ -97,6 +97,7 @@ pub fn traverse_subject_graph(
     let max_depth = options.max_depth.min(MAX_TRAVERSAL_DEPTH);
     let max_fanout = options.max_fanout.min(MAX_TRAVERSAL_FANOUT);
     let mut edges = Vec::new();
+    let mut emitted_edges = BTreeSet::new();
     let mut frontier: Vec<String> = depths.keys().cloned().collect();
     for depth in 0..max_depth {
         if frontier.is_empty() {
@@ -128,21 +129,25 @@ pub fn traverse_subject_graph(
             neighbors.sort();
             neighbors.dedup();
             for (other, kind, endpoint, direction) in neighbors.into_iter().take(max_fanout) {
-                edges.push(TraversedEdge {
-                    source: if direction == "outgoing" {
-                        subject.clone()
-                    } else {
-                        other.to_string()
-                    },
-                    target: if direction == "outgoing" {
-                        other.to_string()
-                    } else {
-                        endpoint.to_string()
-                    },
-                    kind: kind.to_string(),
-                    direction: direction.to_string(),
-                    depth: depth + 1,
-                });
+                let source = if direction == "outgoing" {
+                    subject.clone()
+                } else {
+                    other.to_string()
+                };
+                let target = if direction == "outgoing" {
+                    other.to_string()
+                } else {
+                    endpoint.to_string()
+                };
+                if emitted_edges.insert((source.clone(), target.clone(), kind.to_string())) {
+                    edges.push(TraversedEdge {
+                        source,
+                        target,
+                        kind: kind.to_string(),
+                        direction: direction.to_string(),
+                        depth: depth + 1,
+                    });
+                }
                 if !depths.contains_key(other) {
                     depths.insert(other.to_string(), depth + 1);
                     next.push(other.to_string());
@@ -368,6 +373,31 @@ mod tests {
             .map(|candidate| candidate.claim_id.as_str())
             .collect();
         assert_eq!(claims, ["clm_b", "clm_c"]);
+    }
+
+    #[test]
+    fn traversal_emits_each_directed_edge_once() {
+        let graph = Graph {
+            nodes: vec![node("a", NODE_SUBJECT), node("b", NODE_SUBJECT)],
+            edges: vec![edge("a", "b", EDGE_PART_OF)],
+        };
+        let traversal = traverse_subject_graph(
+            &graph,
+            &["a".to_string(), "b".to_string()],
+            TraversalOptions::bounded(2, 4),
+        );
+        let edges: Vec<(&str, &str, &str)> = traversal
+            .edges
+            .iter()
+            .map(|edge| {
+                (
+                    edge.source.as_str(),
+                    edge.target.as_str(),
+                    edge.kind.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(edges, [("a", "b", EDGE_PART_OF)]);
     }
 
     #[test]
