@@ -384,7 +384,7 @@ pub(super) fn proposal_review(
                 crate::ontology_proposal::PROPOSAL_STATUS_PENDING
                     | crate::ontology_proposal::PROPOSAL_STATUS_APPROVED
             ) {
-                crate::ontology_proposal::preview_proposal_operations(
+                crate::ontology_proposal::preview_proposal_operations_for_review(
                     &viewer.paths,
                     workspace,
                     &proposal.source,

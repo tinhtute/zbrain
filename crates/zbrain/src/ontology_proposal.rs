@@ -479,7 +479,7 @@ pub fn preview_proposal_operations(
     source: &ProposalSource,
     operations: &[ProposalOperation],
 ) -> Result<ProposalPreview, ClaimError> {
-    preview_proposal_operations_inner(paths, workspace, source, operations, true)
+    preview_proposal_operations_inner(paths, workspace, source, operations, true, true)
 }
 
 pub(crate) fn preview_proposal_operations_for_apply(
@@ -488,7 +488,19 @@ pub(crate) fn preview_proposal_operations_for_apply(
     source: &ProposalSource,
     operations: &[ProposalOperation],
 ) -> Result<ProposalPreview, ClaimError> {
-    preview_proposal_operations_inner(paths, workspace, source, operations, false)
+    preview_proposal_operations_inner(paths, workspace, source, operations, false, true)
+}
+
+/// Re-evaluate a stored proposal against the live workspace for read-only
+/// review. Discovery freshness and acknowledgement decide submission/apply
+/// eligibility, not whether the owner may inspect current semantic conflicts.
+pub(crate) fn preview_proposal_operations_for_review(
+    paths: &Paths,
+    workspace: &str,
+    source: &ProposalSource,
+    operations: &[ProposalOperation],
+) -> Result<ProposalPreview, ClaimError> {
+    preview_proposal_operations_inner(paths, workspace, source, operations, false, false)
 }
 
 fn preview_proposal_operations_inner(
@@ -497,6 +509,7 @@ fn preview_proposal_operations_inner(
     source: &ProposalSource,
     operations: &[ProposalOperation],
     reject_acknowledged: bool,
+    validate_discovery_reference: bool,
 ) -> Result<ProposalPreview, ClaimError> {
     validate_workspace(paths, workspace).map_err(ClaimError::Boundary)?;
     validate_source_shape(source)?;
@@ -512,7 +525,15 @@ fn preview_proposal_operations_inner(
             scan.invalid.len()
         )));
     }
-    validate_discovery_source_reference(paths, workspace, source, operations, reject_acknowledged)?;
+    if validate_discovery_reference {
+        validate_discovery_source_reference(
+            paths,
+            workspace,
+            source,
+            operations,
+            reject_acknowledged,
+        )?;
+    }
     Ok(preview_from_state(
         &registry,
         &profile,

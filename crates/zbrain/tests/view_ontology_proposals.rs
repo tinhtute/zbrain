@@ -10,6 +10,9 @@ use chrono::{TimeZone, Utc};
 use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
 use zbrain::clock::FixedClock;
 use zbrain::config::ensure_config;
+use zbrain::ontology_discovery::{
+    discovery_submission_key, DiscoveryStore, DEFAULT_BATCH_BYTE_LIMIT,
+};
 use zbrain::ontology_proposal::{
     proposal_base_digest, ProposalOperation, ProposalSource, ProposalStore, ProposalSubmission,
     PROPOSAL_SCHEMA_VERSION, PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_APPROVED,
@@ -304,5 +307,84 @@ fn empty_proposal_review_is_visible_without_writes() {
             200
         );
         assert!(!lock.symlink_metadata().is_ok());
+    });
+}
+
+#[test]
+fn discovery_backed_review_recomputes_conflicts_after_acknowledgement_and_staleness() {
+    let fixture = fixture("discovery-review");
+    write_registry(&fixture, "research");
+    approve(
+        &fixture,
+        "research",
+        "clm_00000000000000000000000000000310",
+        "Discovery Source",
+        "DISCOVERY-SOURCE-BODY",
+    );
+    let claim_id = "clm_00000000000000000000000000000310";
+    let discovery =
+        DiscoveryStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let run = discovery
+        .begin_discovery("research", DEFAULT_BATCH_BYTE_LIMIT)
+        .unwrap();
+    let batch = discovery
+        .next_batch("research", &run.run_id)
+        .unwrap()
+        .batch
+        .unwrap();
+    let source = ProposalSource {
+        campaign_id: run.run_id.clone(),
+        batch_id: batch.batch_id.clone(),
+        agent: "extractor".into(),
+        claim_ids: vec![claim_id.into()],
+    };
+    let proposals =
+        ProposalStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let staged = proposals
+        .stage_proposal(
+            "research",
+            &ProposalSubmission {
+                schema: PROPOSAL_SCHEMA_VERSION.into(),
+                submission_key: discovery_submission_key(&run.run_id, &batch.batch_id),
+                base_digest: proposal_base_digest(&fixture.paths, "research").unwrap(),
+                source,
+                operations: vec![ProposalOperation::AddSubject {
+                    slug: "beta-system".into(),
+                    kind: "system".into(),
+                    aliases: vec![],
+                }],
+            },
+        )
+        .unwrap();
+    discovery
+        .acknowledge_batch(
+            "research",
+            &run.run_id,
+            &batch.batch_id,
+            &staged.proposal_id,
+        )
+        .unwrap();
+    std::fs::write(
+        fixture
+            .paths
+            .workspaces_dir
+            .join("research/ontology/subjects.yaml"),
+        "version: 1\nsubjects:\n  alpha-system:\n    kind: system\n  beta-system:\n    kind: component\n",
+    )
+    .unwrap();
+
+    serve(Server::new(fixture.paths.clone()), |url| {
+        let reply = send(url, "GET", "/w/research/ontology/proposals");
+        assert_eq!(reply.status, 200);
+        assert!(reply.body.contains(&staged.proposal_id));
+        assert!(reply.body.contains("subject_exists"), "{}", reply.body);
+        assert!(
+            !reply
+                .body
+                .contains("semantic diff cannot be recomputed against the current workspace state"),
+            "{}",
+            reply.body
+        );
+        assert!(!reply.body.contains("DISCOVERY-SOURCE-BODY"));
     });
 }
