@@ -255,10 +255,7 @@ fn contains_exact_name(query: &str, name: &str) -> bool {
     }
     let haystack = query.to_lowercase();
     haystack.match_indices(&needle).any(|(index, _)| {
-        let before = index
-            .checked_sub(1)
-            .and_then(|byte| haystack.get(byte..index))
-            .and_then(|text| text.chars().next());
+        let before = haystack[..index].chars().next_back();
         let after = haystack[index + needle.len()..].chars().next();
         opening_boundary(before) && closing_boundary(after)
     })
