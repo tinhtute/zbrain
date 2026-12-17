@@ -3,7 +3,6 @@
 //! and write-once canonical Markdown.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::yaml::de::{self, Error as YamlParseError};
@@ -18,9 +17,7 @@ use crate::coordination::{
     WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE,
 };
 use crate::evidence::{validate_claim_evidence, EvidenceValidator};
-use crate::paths::{
-    ensure_directory_mode, ensure_file_mode, Paths, RUNTIME_DIRECTORY_MODE, RUNTIME_METADATA_MODE,
-};
+use crate::paths::{ensure_directory_mode, Paths, RUNTIME_DIRECTORY_MODE, RUNTIME_METADATA_MODE};
 use crate::trust::TrustValidator;
 use crate::workspace::WIKI_TIERS;
 use crate::yaml::{self, Yaml, YamlStyle};
@@ -2168,49 +2165,12 @@ pub fn write_claim_atomic(path: &Path, claim: &Claim) -> Result<(), ClaimError> 
     if let Some(dir) = path.parent() {
         ensure_directory_mode(dir, RUNTIME_DIRECTORY_MODE)?;
     }
-    let dir = path.parent().expect("claim path has parent");
-    let file_name = path
-        .file_name()
-        .expect("claim path has file name")
-        .to_string_lossy()
-        .to_string();
-    let mut temporary_path = None;
-    for attempt in 0..64 {
-        let candidate = dir.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            attempt
-        ));
-        use std::os::unix::fs::OpenOptionsExt;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(RUNTIME_METADATA_MODE)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                file.write_all(&contents)?;
-                file.sync_all()?;
-                drop(file);
-                temporary_path = Some(candidate);
-                break;
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => return Err(source.into()),
-        }
-    }
-    let Some(temporary_path) = temporary_path else {
-        return Err(message("create claim temporary file: exhausted attempts"));
-    };
-    let result = (|| -> Result<(), ClaimError> {
-        std::fs::rename(&temporary_path, path)?;
-        ensure_file_mode(path, RUNTIME_METADATA_MODE)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary_path);
-    }
-    result
+    crate::atomic::write_atomic_replace(
+        path,
+        &contents,
+        crate::atomic::AtomicOptions::metadata(RUNTIME_METADATA_MODE),
+    )?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

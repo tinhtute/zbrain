@@ -36,7 +36,7 @@ loc="$(find crates/zbrain/src -name '*.rs' -type f | sort | xargs awk '
 literal="$( (rg -o 'Go-native|go build|embed\.go' CLAUDE.md docs/proofs/surface.txt assets/ || true) | wc -l | tr -d ' ')"
 supported="$(awk '/SUPPORTED_PROTOCOL_VERSIONS/ { on = 1 } on { print } on && /\];/ { exit }' \
   crates/zbrain/src/mcp/protocol.rs | rg -o '[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort -u)"
-revisions="$( (rg --no-filename -o '[0-9]{4}-[0-9]{2}-[0-9]{2}' README.md AGENTS.md || true) | sort)"
+revisions="$( (rg --no-filename -i 'protocol|revision' README.md AGENTS.md || true) | (rg -o '[0-9]{4}-[0-9]{2}-[0-9]{2}' || true) | sort)"
 stale=0
 while IFS= read -r rev; do
   [ -z "$rev" ] && continue

@@ -1052,52 +1052,13 @@ pub fn seed_digest(
 }
 
 /// Write `bytes` to a fresh temporary file beside `set`, then rename it
-/// over `set`. The temporary is created `O_EXCL | O_NOFOLLOW` and its mode
-/// is set on the open descriptor, so a path planted in the (writable)
-/// lifecycle directory is never followed.
+/// over `set`. The temporary is created `O_EXCL | O_NOFOLLOW`, so a path
+/// planted in the (writable) lifecycle directory is never followed.
 fn write_set_atomic(set: &Path, bytes: &[u8]) -> Result<(), TerminationError> {
-    let dir = set.parent().unwrap_or(set);
-    let mut created = None;
-    for attempt in 0..64 {
-        let candidate = dir.join(format!(".{SET_FILE}.{}.{attempt}.tmp", std::process::id()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                created = Some((candidate, file));
-                break;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(invalid(format!("create {}: {err}", candidate.display())));
-            }
-        }
-    }
-    let (temporary, mut file) = created.ok_or_else(|| {
-        invalid(format!(
-            "create a temporary set file in {}: exhausted attempts",
-            dir.display()
-        ))
-    })?;
-    {
-        file.set_permissions(std::fs::Permissions::from_mode(FILE_MODE))
-            .map_err(|err| invalid(format!("set mode on {}: {err}", temporary.display())))?;
-        file.write_all(bytes)
-            .map_err(|err| invalid(format!("write {}: {err}", temporary.display())))?;
-        file.sync_all()
-            .map_err(|err| invalid(format!("sync {}: {err}", temporary.display())))?;
-    }
-    std::fs::rename(&temporary, set).map_err(|err| {
-        invalid(format!(
-            "rename {} to {}: {err}",
-            temporary.display(),
-            set.display()
-        ))
-    })
+    let mut options = crate::atomic::AtomicOptions::metadata(FILE_MODE);
+    options.nofollow = true;
+    crate::atomic::write_atomic_replace(set, bytes, options)
+        .map_err(|err| invalid(format!("write {} atomically: {err}", set.display())))
 }
 
 /// What `doctor` reports about one workspace's termination head. Each

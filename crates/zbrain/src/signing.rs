@@ -11,10 +11,7 @@
 //! `verified.at`/`verified.by` fields, because the digest blanks `verified.*`
 //! and would otherwise leave the approval provenance forgeable.
 
-use std::io::Write as _;
-use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -928,34 +925,12 @@ fn create_key_directory(dir: &Path) -> Result<(), KeyError> {
 }
 
 pub(crate) fn write_key_file(dir: &Path, name: &str, contents: &[u8]) -> Result<PathBuf, KeyError> {
-    let temporary = dir.join(format!(".{name}.tmp"));
     let final_path = dir.join(name);
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(KEY_FILE_MODE)
-            .open(&temporary)
-            .map_err(|err| KeyError::new(format!("create {}: {err}", temporary.display())))?;
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(KEY_FILE_MODE))
-            .map_err(|err| KeyError::new(format!("set mode on {}: {err}", temporary.display())))?;
-        file.write_all(contents)
-            .map_err(|err| KeyError::new(format!("write {}: {err}", temporary.display())))?;
-        file.sync_all()
-            .map_err(|err| KeyError::new(format!("sync {}: {err}", temporary.display())))?;
-    }
-    std::fs::rename(&temporary, &final_path).map_err(|err| {
-        KeyError::new(format!(
-            "rename {} to {}: {err}",
-            temporary.display(),
-            final_path.display()
-        ))
+    let mut options = crate::atomic::AtomicOptions::metadata(KEY_FILE_MODE);
+    options.sync_directory = true;
+    crate::atomic::write_atomic_replace(&final_path, contents, options).map_err(|err| {
+        KeyError::new(format!("write {} atomically: {err}", final_path.display()))
     })?;
-    // Make the rename durable: fsync the directory that holds the new entry.
-    std::fs::File::open(dir)
-        .and_then(|handle| handle.sync_all())
-        .map_err(|err| KeyError::new(format!("sync {}: {err}", dir.display())))?;
     Ok(final_path)
 }
 

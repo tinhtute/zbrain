@@ -18,7 +18,7 @@ use crate::clock::{parse_rfc3339, rfc3339, Clock};
 use crate::coordination::acquire_workspace_lock;
 use crate::lifecycle::ClaimMutationOptions;
 use crate::paths::{
-    ensure_directory_mode, ensure_file_mode, is_safe_workspace_name, Paths, RUNTIME_DIRECTORY_MODE,
+    ensure_directory_mode, is_safe_workspace_name, Paths, RUNTIME_DIRECTORY_MODE,
     RUNTIME_METADATA_MODE,
 };
 use crate::transition::recover_pending_transition_for_mutation_unlocked;
@@ -1091,63 +1091,12 @@ pub(crate) fn write_atomic_json(
     id: &str,
     what: &str,
 ) -> Result<(), ClaimError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = path.parent().expect("control file path has parent");
-    let file_name = path
-        .file_name()
-        .expect("control file has a name")
-        .to_string_lossy()
-        .to_string();
-    let mut temporary_path = None;
-    for attempt in 0..64 {
-        let candidate = dir.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            attempt
-        ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(RUNTIME_METADATA_MODE)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                let outcome = file
-                    .write_all(encoded)
-                    .map_err(|err| message(format!("write {what} {id}: {err}")))
-                    .and_then(|()| {
-                        file.sync_all()
-                            .map_err(|err| message(format!("sync {what} {id}: {err}")))
-                    });
-                drop(file);
-                if let Err(err) = outcome {
-                    let _ = std::fs::remove_file(&candidate);
-                    return Err(err);
-                }
-                temporary_path = Some(candidate);
-                break;
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(message(format!("create {what} temporary file: {source}")));
-            }
-        }
-    }
-    let Some(temporary_path) = temporary_path else {
-        return Err(message(format!(
-            "create {what} temporary file: exhausted attempts"
-        )));
-    };
-    let result = (|| -> Result<(), ClaimError> {
-        std::fs::rename(&temporary_path, path)
-            .map_err(|err| message(format!("publish {what} {id}: {err}")))?;
-        ensure_file_mode(path, RUNTIME_METADATA_MODE).map_err(ClaimError::Io)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary_path);
-    }
-    result
+    crate::atomic::write_atomic_replace(
+        path,
+        encoded,
+        crate::atomic::AtomicOptions::metadata(RUNTIME_METADATA_MODE),
+    )
+    .map_err(|err| message(format!("write {what} {id}: {err}")))
 }
 
 impl ClaimStore {
