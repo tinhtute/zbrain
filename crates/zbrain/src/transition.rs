@@ -9,8 +9,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::boundary::{safe_relative_path, validate_workspace, BoundaryError};
 use crate::coordination::{
-    begin_canonical_mutation_unlocked, PENDING_TRANSITION_FILE_NAME,
-    WORKSPACE_CONTROL_DIRECTORY_NAME,
+    begin_canonical_mutation_unlocked, run_workspace_generation_test_hook,
+    PENDING_TRANSITION_FILE_NAME, WORKSPACE_CONTROL_DIRECTORY_NAME,
+    WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION,
 };
 use crate::paths::{ensure_file_mode, Paths, RUNTIME_METADATA_MODE};
 
@@ -299,60 +300,28 @@ pub fn recover_pending_transition_unlocked(
     let mut states: Vec<TargetState> = Vec::with_capacity(pending.targets.len());
     for target in &pending.targets {
         let path = resolve_target_path(paths, workspace, &target.path)?;
-        let contents = match std::fs::read(&path) {
-            Ok(contents) => Some(contents),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
-            Err(source) => {
-                return Err(message(format!(
-                    "read pending transition target {:?}: {source}",
-                    target.path
-                )))
-            }
-        };
-        let target_absent = target.target_sha256 == TRANSITION_PREIMAGE_MISSING;
-        let apply = match contents {
-            None if target_absent => false,
-            None if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING => true,
-            None => {
-                return Err(message(format!(
-                    "pending transition target {:?} is missing; expected preimage {}",
-                    target.path, target.preimage_sha256
-                )))
-            }
-            Some(contents) => {
-                let current = transition_sha256(&contents);
-                if target_absent {
-                    if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING
-                        || current != target.preimage_sha256
-                    {
-                        return Err(message(format!(
-                            "pending transition target {:?} preimage mismatch for deletion: got {current}, want {}",
-                            target.path, target.preimage_sha256
-                        )));
-                    }
-                    true
-                } else if current == target.target_sha256 {
-                    false
-                } else if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING {
-                    return Err(message(format!(
-                        "pending transition target {:?} exists but its preimage was missing",
-                        target.path
-                    )));
-                } else if current == target.preimage_sha256 {
-                    true
-                } else {
-                    return Err(message(format!(
-                        "pending transition target {:?} preimage mismatch: got {current}, want {} or {}",
-                        target.path, target.preimage_sha256, target.target_sha256
-                    )));
-                }
-            }
-        };
-        states.push(TargetState { path, apply });
+        states.push(TargetState {
+            apply: pending_target_action(&path, target)?,
+            path,
+        });
     }
 
     for (index, target) in pending.targets.iter().enumerate() {
-        if !states[index].apply {
+        // Recovery first validates every target so a known mismatch prevents
+        // partial writes, then revalidates immediately before each mutation.
+        // The second check is what keeps an external edit made between those
+        // phases from being silently overwritten by the journal.
+        run_workspace_generation_test_hook(
+            WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION,
+        );
+        let apply = pending_target_action(&states[index].path, target)?;
+        if apply != states[index].apply {
+            return Err(message(format!(
+                "pending transition target {:?} changed during recovery",
+                target.path
+            )));
+        }
+        if !apply {
             continue;
         }
         if target.target_sha256 == TRANSITION_PREIMAGE_MISSING {
@@ -403,6 +372,59 @@ pub fn recover_pending_transition_unlocked(
         ))
     })?;
     Ok(())
+}
+
+fn pending_target_action(
+    path: &Path,
+    target: &PendingTransitionTarget,
+) -> Result<bool, TransitionError> {
+    let contents = match std::fs::read(path) {
+        Ok(contents) => Some(contents),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(message(format!(
+                "read pending transition target {:?}: {source}",
+                target.path
+            )))
+        }
+    };
+    let target_absent = target.target_sha256 == TRANSITION_PREIMAGE_MISSING;
+    match contents {
+        None if target_absent => Ok(false),
+        None if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING => Ok(true),
+        None => Err(message(format!(
+            "pending transition target {:?} is missing; expected preimage {}",
+            target.path, target.preimage_sha256
+        ))),
+        Some(contents) => {
+            let current = transition_sha256(&contents);
+            if target_absent {
+                if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING
+                    || current != target.preimage_sha256
+                {
+                    return Err(message(format!(
+                        "pending transition target {:?} preimage mismatch for deletion: got {current}, want {}",
+                        target.path, target.preimage_sha256
+                    )));
+                }
+                Ok(true)
+            } else if current == target.target_sha256 {
+                Ok(false)
+            } else if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING {
+                Err(message(format!(
+                    "pending transition target {:?} exists but its preimage was missing",
+                    target.path
+                )))
+            } else if current == target.preimage_sha256 {
+                Ok(true)
+            } else {
+                Err(message(format!(
+                    "pending transition target {:?} preimage mismatch: got {current}, want {} or {}",
+                    target.path, target.preimage_sha256, target.target_sha256
+                )))
+            }
+        }
+    }
 }
 
 fn resolve_target_path(

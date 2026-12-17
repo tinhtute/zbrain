@@ -301,7 +301,7 @@ fn interrupted_rebuild_recovers_then_rollback_restores_without_workspace_leaks()
     let hook_thread = std::thread::current().id();
     let registry_path = workspace_file(&fixture, "research", "ontology/subjects.yaml");
     zbrain::coordination::set_workspace_generation_test_hook(
-        zbrain::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_AFTER_SCAN,
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_BEFORE_PUBLICATION,
         Some(Box::new(move || {
             if std::thread::current().id() != hook_thread {
                 return;
@@ -317,7 +317,7 @@ fn interrupted_rebuild_recovers_then_rollback_restores_without_workspace_leaks()
         .apply_proposal("research", &interrupted.id)
         .unwrap_err();
     zbrain::coordination::set_workspace_generation_test_hook(
-        zbrain::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_AFTER_SCAN,
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_BEFORE_PUBLICATION,
         None,
     );
     assert!(err.to_string().contains("index rebuild failed"), "{err}");
@@ -454,4 +454,64 @@ fn interrupted_rebuild_recovers_then_rollback_restores_without_workspace_leaks()
         assert!(proposals.body.contains(PROPOSAL_STATUS_ROLLED_BACK));
         assert!(!proposals.body.contains("before_bytes_base64"));
     });
+}
+
+#[test]
+fn transition_recovery_revalidates_each_target_before_overwrite() {
+    let fixture = fixture("transition-race");
+    let first = workspace_file(&fixture, "research", "aaa-transition.txt");
+    let second = workspace_file(&fixture, "research", "zzz-transition.txt");
+    std::fs::write(&first, b"first-before\n").unwrap();
+    std::fs::write(&second, b"second-before\n").unwrap();
+    zbrain::transition::write_pending_transition(
+        &fixture.paths,
+        "research",
+        zbrain::transition::PendingTransition {
+            operation_id: "txn_recovery_race".into(),
+            kind: "ontology-apply".into(),
+            workspace: "research".into(),
+            targets: vec![
+                zbrain::transition::PendingTransitionTarget {
+                    path: "aaa-transition.txt".into(),
+                    preimage_sha256: zbrain::transition::transition_sha256(b"first-before\n"),
+                    target_sha256: zbrain::transition::transition_sha256(b"first-after\n"),
+                    target_bytes: b"first-after\n".to_vec(),
+                },
+                zbrain::transition::PendingTransitionTarget {
+                    path: "zzz-transition.txt".into(),
+                    preimage_sha256: zbrain::transition::transition_sha256(b"second-before\n"),
+                    target_sha256: zbrain::transition::transition_sha256(b"second-after\n"),
+                    target_bytes: b"second-after\n".to_vec(),
+                },
+            ],
+        },
+    )
+    .unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_hook = calls.clone();
+    let hook_thread = std::thread::current().id();
+    let second_in_hook = second.clone();
+    zbrain::coordination::set_workspace_generation_test_hook(
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION,
+        Some(Box::new(move || {
+            if std::thread::current().id() != hook_thread {
+                return;
+            }
+            if calls_in_hook.fetch_add(1, Ordering::SeqCst) == 1 {
+                std::fs::write(&second_in_hook, b"external-edit\n").unwrap();
+            }
+        })),
+    );
+    let err =
+        zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap_err();
+    zbrain::coordination::set_workspace_generation_test_hook(
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION,
+        None,
+    );
+
+    assert!(err.to_string().contains("preimage mismatch"), "{err}");
+    assert_eq!(std::fs::read(&first).unwrap(), b"first-after\n");
+    assert_eq!(std::fs::read(&second).unwrap(), b"external-edit\n");
+    assert!(zbrain::transition::read_pending_transition(&fixture.paths, "research").is_ok());
 }

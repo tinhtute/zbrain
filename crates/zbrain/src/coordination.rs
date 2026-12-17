@@ -626,6 +626,8 @@ pub const WORKSPACE_GENERATION_HOOK_REBUILD_AFTER_SCAN: &str = "rebuild-after-sc
 pub const WORKSPACE_GENERATION_HOOK_REBUILD_BEFORE_FRESHNESS_CAPTURE: &str =
     "rebuild-before-freshness-capture";
 pub const WORKSPACE_GENERATION_HOOK_REBUILD_BEFORE_PUBLICATION: &str = "rebuild-before-publication";
+pub const WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION: &str =
+    "transition-before-target-validation";
 pub const WORKSPACE_GENERATION_HOOK_TRUSTED_QUERY_AFTER_LOCKING: &str =
     "trusted-query-after-locking";
 

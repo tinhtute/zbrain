@@ -788,6 +788,18 @@ impl IndexStore {
             let publish = (|| -> Result<(), IndexError> {
                 validated_index_paths(&self.paths, workspace)?;
                 transition::check_pending_transition_unlocked(&self.paths, workspace)?;
+                let publication_manifest = build_trust_input_manifest(&self.paths, workspace)?;
+                if !same_trust_input_manifest(&manifest, &publication_manifest) {
+                    return msg(format!(
+                        "workspace {workspace:?} trust inputs changed during rebuild; run zbrain reindex"
+                    ));
+                }
+                let publication_termination = self.verify_termination_set(workspace)?;
+                if publication_termination != termination_head {
+                    return msg(format!(
+                        "workspace {workspace:?} termination state changed during rebuild; run zbrain reindex"
+                    ));
+                }
                 let generation =
                     read_workspace_generation(&self.paths, workspace).map_err(|err| {
                         IndexError::Message(format!(
