@@ -10,6 +10,7 @@ use chrono::{TimeZone, Utc};
 use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
 use zbrain::clock::FixedClock;
 use zbrain::config::ensure_config;
+use zbrain::index::IndexStore;
 use zbrain::ontology_discovery::{
     discovery_submission_key, DiscoveryStore, DEFAULT_BATCH_BYTE_LIMIT,
 };
@@ -386,5 +387,28 @@ fn discovery_backed_review_recomputes_conflicts_after_acknowledgement_and_stalen
             reply.body
         );
         assert!(!reply.body.contains("DISCOVERY-SOURCE-BODY"));
+    });
+}
+
+#[test]
+fn indexed_review_requests_do_not_create_sqlite_wal_or_shm_files() {
+    let fixture = fixture("indexed-readonly");
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let index = fixture.paths.indexes_dir.join("research.sqlite");
+    let wal = fixture.paths.indexes_dir.join("research.sqlite-wal");
+    let shm = fixture.paths.indexes_dir.join("research.sqlite-shm");
+    assert!(index.symlink_metadata().is_ok());
+    assert!(!wal.symlink_metadata().is_ok());
+    assert!(!shm.symlink_metadata().is_ok());
+
+    serve(Server::new(fixture.paths.clone()), |url| {
+        for method in ["GET", "HEAD"] {
+            let reply = send(url, method, "/w/research/ontology/proposals");
+            assert_eq!(reply.status, 200);
+            assert!(!wal.symlink_metadata().is_ok(), "{method} created wal");
+            assert!(!shm.symlink_metadata().is_ok(), "{method} created shm");
+        }
     });
 }

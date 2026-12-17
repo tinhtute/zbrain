@@ -3,6 +3,7 @@
 //! the FTS query builder.
 
 use std::collections::{HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -957,7 +958,7 @@ where status in ({status_placeholders}) and id in ({id_placeholders})"
         workspace: &str,
     ) -> Result<crate::index::graph::Graph, IndexError> {
         let conn = open_index(&self.database_path(workspace)?)?;
-        integrity_check(&conn)?;
+        integrity_check_readonly(&conn)?;
         Ok(crate::index::graph::Graph::read(&conn)?)
     }
 
@@ -1010,7 +1011,7 @@ where status in ({status_placeholders}) and id in ({id_placeholders})"
         }
         let conn = open_index(&database_path)?;
         if check_integrity {
-            integrity_check(&conn)?;
+            integrity_check_readonly(&conn)?;
         }
 
         let mut status_values: Vec<String> = Vec::with_capacity(options.statuses.len());
@@ -1064,8 +1065,47 @@ limit ?"
 }
 
 fn open_index(path: &Path) -> Result<Connection, IndexError> {
-    Connection::open(path)
-        .map_err(|err| IndexError::Message(format!("index database cannot be opened: {err}")))
+    let uri = immutable_index_uri(path)?;
+    Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|err| IndexError::Message(format!("index database cannot be opened: {err}")))
+}
+
+/// Published index files are immutable snapshots: rebuilds write and
+/// checkpoint a temporary database, then rename it into place. Opening them
+/// as immutable keeps read-only callers from creating SQLite WAL/SHM files.
+fn immutable_index_uri(path: &Path) -> Result<String, IndexError> {
+    if !path.is_absolute() {
+        return msg(format!(
+            "index database path {} is not absolute",
+            path.display()
+        ));
+    }
+    let mut uri = String::from("file:");
+    for byte in path.as_os_str().as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                uri.push(*byte as char);
+            }
+            _ => {
+                uri.push('%');
+                uri.push(
+                    char::from_digit((byte >> 4) as u32, 16)
+                        .unwrap()
+                        .to_ascii_uppercase(),
+                );
+                uri.push(
+                    char::from_digit((byte & 0xf) as u32, 16)
+                        .unwrap()
+                        .to_ascii_uppercase(),
+                );
+            }
+        }
+    }
+    uri.push_str("?immutable=1");
+    Ok(uri)
 }
 
 fn tmp_wal(path: &Path) -> PathBuf {
@@ -1858,14 +1898,22 @@ pub(crate) fn insert_indexed_claim(
 }
 
 pub(crate) fn integrity_check(conn: &Connection) -> Result<(), IndexError> {
-    let result: String = conn.query_row("pragma integrity_check", [], |row| row.get(0))?;
-    if result != "ok" {
-        return msg(format!("sqlite integrity_check = {result}"));
-    }
+    integrity_check_readonly(conn)?;
     conn.execute(
         "insert into claims_fts(claims_fts, rank) values ('integrity-check', 1)",
         [],
     )?;
+    Ok(())
+}
+
+/// Database-page validation for immutable published snapshots. FTS5's
+/// consistency command is syntactically an insert, so read-only snapshots
+/// cannot run it; rebuild runs the full check before publication instead.
+fn integrity_check_readonly(conn: &Connection) -> Result<(), IndexError> {
+    let result: String = conn.query_row("pragma integrity_check", [], |row| row.get(0))?;
+    if result != "ok" {
+        return msg(format!("sqlite integrity_check = {result}"));
+    }
     Ok(())
 }
 
