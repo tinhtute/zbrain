@@ -570,10 +570,12 @@ fn transition_capture_path_for_test(
     relative: &str,
     operation_id: &str,
 ) -> PathBuf {
-    let digest = zbrain::transition::transition_sha256(operation_id.as_bytes());
     let path = workspace_file(fixture, workspace, relative);
-    let file_name = path.file_name().unwrap().to_string_lossy();
-    path.with_file_name(format!(".{file_name}.transition-{}.tmp", &digest[7..39]))
+    let mut identity = operation_id.as_bytes().to_vec();
+    identity.push(0);
+    identity.extend_from_slice(path.as_os_str().as_encoded_bytes());
+    let digest = zbrain::transition::transition_sha256(&identity);
+    path.with_file_name(format!(".transition-{}.tmp", &digest[7..39]))
 }
 
 fn write_deletion_journal(fixture: &Fixture, operation_id: &str, relative: &str, before: &[u8]) {
@@ -638,6 +640,19 @@ fn interrupted_atomic_deletion_recovers_or_preserves_conflicting_writes() {
     );
     assert_eq!(std::fs::read(&target).unwrap(), b"external-edit\n");
     assert!(!capture.exists());
+    let _ = std::fs::remove_file(
+        zbrain::transition::pending_transition_path(&fixture.paths, "research").unwrap(),
+    );
+    let _ = std::fs::remove_file(&target);
+
+    write_deletion_journal(&fixture, operation, relative, b"before\n");
+    std::fs::write(&capture, b"before\n").unwrap();
+    std::fs::write(&target, b"before\n").unwrap();
+    let err =
+        zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap_err();
+    assert!(err.to_string().contains("exists concurrently"), "{err}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"before\n");
+    assert_eq!(std::fs::read(&capture).unwrap(), b"before\n");
 }
 
 #[test]
@@ -670,9 +685,50 @@ fn interrupted_atomic_replacement_does_not_hide_captured_external_edit() {
         zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap_err();
     assert!(
         err.to_string()
-            .contains("does not match its journal preimage"),
+            .contains("does not match a complete staged replacement"),
         "{err}"
     );
     assert_eq!(std::fs::read(&target).unwrap(), b"after\n");
     assert_eq!(std::fs::read(&capture).unwrap(), b"external-edit\n");
+
+    std::fs::write(&target, b"before\n").unwrap();
+    let err =
+        zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("does not match a complete staged replacement"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"before\n");
+    assert_eq!(std::fs::read(&capture).unwrap(), b"external-edit\n");
+}
+
+#[test]
+fn long_target_names_use_bounded_transition_captures() {
+    let fixture = fixture("long-transition-name");
+    let file_name = format!("{}.md", "a".repeat(220));
+    let relative = file_name.as_str();
+    let operation = "txn_long_name";
+    let target = workspace_file(&fixture, "research", relative);
+    std::fs::write(&target, b"before\n").unwrap();
+    zbrain::transition::write_pending_transition(
+        &fixture.paths,
+        "research",
+        zbrain::transition::PendingTransition {
+            operation_id: operation.into(),
+            kind: "ontology-apply".into(),
+            workspace: "research".into(),
+            targets: vec![zbrain::transition::PendingTransitionTarget {
+                path: relative.into(),
+                preimage_sha256: zbrain::transition::transition_sha256(b"before\n"),
+                target_sha256: zbrain::transition::transition_sha256(b"after\n"),
+                target_bytes: b"after\n".to_vec(),
+            }],
+        },
+    )
+    .unwrap();
+
+    zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"after\n");
+    assert!(!transition_capture_path_for_test(&fixture, "research", relative, operation).exists());
 }
