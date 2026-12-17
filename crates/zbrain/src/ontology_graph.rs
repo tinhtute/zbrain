@@ -14,8 +14,8 @@ pub const MAX_TRAVERSAL_FANOUT: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraversalOptions {
-    pub max_depth: usize,
-    pub max_fanout: usize,
+    max_depth: usize,
+    max_fanout: usize,
 }
 
 impl Default for TraversalOptions {
@@ -33,6 +33,14 @@ impl TraversalOptions {
             max_depth: max_depth.clamp(1, MAX_TRAVERSAL_DEPTH),
             max_fanout: max_fanout.clamp(1, MAX_TRAVERSAL_FANOUT),
         }
+    }
+
+    pub fn max_depth(self) -> usize {
+        self.max_depth
+    }
+
+    pub fn max_fanout(self) -> usize {
+        self.max_fanout
     }
 }
 
@@ -86,9 +94,11 @@ pub fn traverse_subject_graph(
             depths.entry(seed.clone()).or_insert(0);
         }
     }
+    let max_depth = options.max_depth.min(MAX_TRAVERSAL_DEPTH);
+    let max_fanout = options.max_fanout.min(MAX_TRAVERSAL_FANOUT);
     let mut edges = Vec::new();
     let mut frontier: Vec<String> = depths.keys().cloned().collect();
-    for depth in 0..options.max_depth {
+    for depth in 0..max_depth {
         if frontier.is_empty() {
             break;
         }
@@ -117,8 +127,7 @@ pub fn traverse_subject_graph(
             }
             neighbors.sort();
             neighbors.dedup();
-            for (other, kind, endpoint, direction) in neighbors.into_iter().take(options.max_fanout)
-            {
+            for (other, kind, endpoint, direction) in neighbors.into_iter().take(max_fanout) {
                 edges.push(TraversedEdge {
                     source: if direction == "outgoing" {
                         subject.clone()

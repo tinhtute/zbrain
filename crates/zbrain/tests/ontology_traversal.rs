@@ -55,7 +55,15 @@ fn fixture(name: &str) -> Fixture {
 }
 
 fn write_subjects(fixture: &Fixture) {
-    let dir = fixture.paths.workspaces_dir.join("research/ontology");
+    write_subjects_for(fixture, "research");
+}
+
+fn write_subjects_for(fixture: &Fixture, workspace: &str) {
+    let dir = fixture
+        .paths
+        .workspaces_dir
+        .join(workspace)
+        .join("ontology");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("subjects.yaml"),
@@ -108,14 +116,22 @@ fn draft(id: &str, title: &str, body: &str, about: &[&str], stale_after: &str) -
 }
 
 fn approve(fixture: &Fixture, claim: Claim) -> Claim {
+    approve_in(fixture, "research", claim)
+}
+
+fn approve_in(fixture: &Fixture, workspace: &str, claim: Claim) -> Claim {
     let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
-    let draft = store.write_draft("research", claim).unwrap();
-    store.approve("research", &draft.id).unwrap()
+    let draft = store.write_draft(workspace, claim).unwrap();
+    store.approve(workspace, &draft.id).unwrap()
 }
 
 fn reindex(fixture: &Fixture) {
+    reindex_workspace(fixture, "research");
+}
+
+fn reindex_workspace(fixture: &Fixture, workspace: &str) {
     IndexStore::new(fixture.paths.clone())
-        .rebuild("research")
+        .rebuild(workspace)
         .unwrap();
 }
 
@@ -368,5 +384,177 @@ fn cli_and_memory_ask_expose_ontology_only_when_opted_in() {
             "clm_a0000000000000000000000000000102",
             "clm_a0000000000000000000000000000103"
         ])
+    );
+}
+
+#[test]
+fn stale_direct_hit_does_not_seed_expansion() {
+    let fixture = fixture("stale-direct");
+    write_subjects(&fixture);
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000100",
+            "Stale Direct",
+            "townhall lexical hit",
+            &["root-system"],
+            "2026-08-01T00:00:00Z",
+        ),
+    );
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000101",
+            "Current Neighbor",
+            "neighbor without the query token",
+            &["middle-system"],
+            "",
+        ),
+    );
+    reindex(&fixture);
+
+    let response = ask(&fixture, "townhall", true);
+    assert_eq!(response.status, QUERY_STATUS_GAP);
+    assert_eq!(
+        response.ontology.as_ref().unwrap().expanded_claim_ids,
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn stale_candidates_do_not_consume_expansion_budget() {
+    let fixture = fixture("stale-crowdout");
+    write_subjects(&fixture);
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000100",
+            "Direct Root",
+            "townhall direct fact",
+            &["root-system"],
+            "",
+        ),
+    );
+    for index in 0..10 {
+        approve(
+            &fixture,
+            draft(
+                &format!("clm_a{:031x}", 0x200 + index),
+                "Stale Neighbor",
+                "stale neighbor fact",
+                &["middle-system"],
+                "2026-08-01T00:00:00Z",
+            ),
+        );
+    }
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000210",
+            "Current Neighbor",
+            "current neighbor fact",
+            &["middle-system"],
+            "",
+        ),
+    );
+    reindex(&fixture);
+
+    let response = ask(&fixture, "townhall", true);
+    assert_eq!(response.status, QUERY_STATUS_READY);
+    assert_eq!(
+        ids(&response),
+        [
+            "clm_a0000000000000000000000000000100",
+            "clm_a0000000000000000000000000000210",
+        ]
+    );
+}
+
+fn ontology_response(fixture: &Fixture, limit: i64) -> zbrain::query::TrustedQueryResponse {
+    trusted_query(
+        &fixture.paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            includes: vec!["other".into()],
+            query: "beacon".into(),
+            limit,
+            ontology: true,
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn ontology_limit_and_depth_order_are_global_across_includes() {
+    let fixture = fixture("global-limit");
+    create_workspace(&fixture.paths, "other", &FixedClock::new(at())).unwrap();
+    write_subjects_for(&fixture, "research");
+    write_subjects_for(&fixture, "other");
+    approve_in(
+        &fixture,
+        "research",
+        draft(
+            "clm_a0000000000000000000000000000301",
+            "Research Direct",
+            "beacon research direct",
+            &["root-system"],
+            "",
+        ),
+    );
+    approve_in(
+        &fixture,
+        "other",
+        draft(
+            "clm_a0000000000000000000000000000401",
+            "Other Direct",
+            "beacon other direct",
+            &["root-system"],
+            "",
+        ),
+    );
+    for index in 0..9 {
+        approve_in(
+            &fixture,
+            "other",
+            draft(
+                &format!("clm_a{:031x}", 0x500 + index),
+                "Other Neighbor",
+                "other depth-one neighbor",
+                &["middle-system"],
+                "",
+            ),
+        );
+    }
+    approve_in(
+        &fixture,
+        "research",
+        draft(
+            "clm_a0000000000000000000000000000302",
+            "Research Leaf",
+            "research depth-two neighbor",
+            &["leaf-system"],
+            "",
+        ),
+    );
+    reindex_workspace(&fixture, "research");
+    reindex_workspace(&fixture, "other");
+
+    let response = ontology_response(&fixture, 10);
+    assert_eq!(response.status, QUERY_STATUS_READY);
+    let result_ids = ids(&response);
+    assert_eq!(result_ids.len(), 10);
+    assert!(!result_ids.contains(&"clm_a0000000000000000000000000000302".to_string()));
+    assert_eq!(
+        response.ontology.as_ref().unwrap().expanded_claim_ids.len(),
+        8
+    );
+
+    let limited = ontology_response(&fixture, 12);
+    let limited_ids = ids(&limited);
+    assert_eq!(limited_ids.len(), 12);
+    assert_eq!(
+        limited_ids.last().unwrap(),
+        "clm_a0000000000000000000000000000302"
     );
 }
