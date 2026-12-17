@@ -254,7 +254,12 @@ pub fn compare_ontology_retrieval(
         && baseline.queries.len() == ontology.queries.len()
         && baseline_map.len() == baseline.queries.len()
         && ontology_map.len() == ontology.queries.len()
-        && baseline_map.keys().eq(ontology_map.keys());
+        && baseline_map.keys().eq(ontology_map.keys())
+        && baseline_map.iter().all(|(id, before)| {
+            ontology_map
+                .get(id)
+                .is_some_and(|after| before.text == after.text)
+        });
     let mut questions = Vec::new();
     let mut baseline_unsupported_count = 0;
     let mut ontology_unsupported_count = 0;

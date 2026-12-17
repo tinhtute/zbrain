@@ -263,6 +263,19 @@ fn a_new_unsupported_trusted_answer_fails_the_comparison_gate() {
 fn misaligned_question_sets_fail_closed_instead_of_comparing_partial_rows() {
     let relevant = vec!["relevant".to_string()];
     let baseline_row = score_query("q1", "question", &["relevant".into()], &relevant, 10);
+    let changed_text = score_query(
+        "q1",
+        "changed question",
+        &["relevant".into()],
+        &relevant,
+        10,
+    );
+    let baseline_text = summarize(1, 10, &[baseline_row.clone()], 0, 1.0);
+    let ontology_text = summarize(1, 10, &[changed_text], 0, 1.0);
+    let text_comparison = compare_ontology_retrieval(&baseline_text, &ontology_text);
+    assert!(!text_comparison.aligned);
+    assert!(!text_comparison.passed);
+
     let ontology_row = score_query("q2", "question", &["relevant".into()], &relevant, 10);
     let baseline = summarize(1, 10, &[baseline_row], 0, 1.0);
     let ontology = summarize(1, 10, &[ontology_row], 0, 1.0);
