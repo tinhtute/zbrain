@@ -179,6 +179,139 @@ pub fn summarize(
     summary
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OntologyQuestionComparison {
+    pub id: String,
+    pub text: String,
+    pub baseline_recall: f64,
+    pub ontology_recall: f64,
+    pub recall_delta: f64,
+    pub baseline_retrieved: usize,
+    pub ontology_retrieved: usize,
+    pub baseline_hits: usize,
+    pub ontology_hits: usize,
+    pub baseline_gap: bool,
+    pub ontology_gap: bool,
+    pub baseline_blocked: bool,
+    pub ontology_blocked: bool,
+    pub baseline_rank_first: usize,
+    pub ontology_rank_first: usize,
+    pub baseline_unsupported: bool,
+    pub ontology_unsupported: bool,
+    pub new_unsupported_trusted_answer: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OntologyRetrievalComparison {
+    pub schema_version: u32,
+    pub total_questions: usize,
+    pub aligned: bool,
+    pub passed: bool,
+    pub baseline_recall_at_k: f64,
+    pub ontology_recall_at_k: f64,
+    pub recall_delta: f64,
+    pub baseline_gap_rate: f64,
+    pub ontology_gap_rate: f64,
+    pub baseline_unsupported_answer_count: usize,
+    pub ontology_unsupported_answer_count: usize,
+    pub new_unsupported_trusted_answer_count: usize,
+    pub failure: String,
+    pub questions: Vec<OntologyQuestionComparison>,
+}
+
+/// An answer is unsupported for this gate when a non-blocked, non-gap result
+/// contains at least one retrieved claim outside the held-out relevant set.
+/// Blocked answers are not trusted answers, and gaps are counted separately.
+fn unsupported_answer(query: &PerQuery) -> bool {
+    !query.gap && !query.blocked && query.retrieved > query.hits
+}
+
+/// Pair identical held-out questions scored with and without ontology
+/// metadata. The comparison is deterministic and fail-closed on misaligned
+/// question sets or any newly unsupported trusted answer in ontology mode.
+pub fn compare_ontology_retrieval(
+    baseline: &EvalSummary,
+    ontology: &EvalSummary,
+) -> OntologyRetrievalComparison {
+    let baseline_map: std::collections::BTreeMap<&str, &PerQuery> = baseline
+        .queries
+        .iter()
+        .map(|query| (query.id.as_str(), query))
+        .collect();
+    let ontology_map: std::collections::BTreeMap<&str, &PerQuery> = ontology
+        .queries
+        .iter()
+        .map(|query| (query.id.as_str(), query))
+        .collect();
+    let aligned = baseline.total_queries == ontology.total_queries
+        && baseline.queries.len() == ontology.queries.len()
+        && baseline_map.len() == baseline.queries.len()
+        && ontology_map.len() == ontology.queries.len()
+        && baseline_map.keys().eq(ontology_map.keys());
+    let mut questions = Vec::new();
+    let mut baseline_unsupported_count = 0;
+    let mut ontology_unsupported_count = 0;
+    let mut new_unsupported_count = 0;
+    if aligned {
+        for (id, before) in baseline_map {
+            let after = ontology_map[id];
+            let baseline_unsupported = unsupported_answer(before);
+            let ontology_unsupported = unsupported_answer(after);
+            let new_unsupported = !baseline_unsupported && ontology_unsupported;
+            baseline_unsupported_count += usize::from(baseline_unsupported);
+            ontology_unsupported_count += usize::from(ontology_unsupported);
+            new_unsupported_count += usize::from(new_unsupported);
+            questions.push(OntologyQuestionComparison {
+                id: before.id.clone(),
+                text: before.text.clone(),
+                baseline_recall: before.recall,
+                ontology_recall: after.recall,
+                recall_delta: after.recall - before.recall,
+                baseline_retrieved: before.retrieved,
+                ontology_retrieved: after.retrieved,
+                baseline_hits: before.hits,
+                ontology_hits: after.hits,
+                baseline_gap: before.gap,
+                ontology_gap: after.gap,
+                baseline_blocked: before.blocked,
+                ontology_blocked: after.blocked,
+                baseline_rank_first: before.rank_first,
+                ontology_rank_first: after.rank_first,
+                baseline_unsupported,
+                ontology_unsupported,
+                new_unsupported_trusted_answer: new_unsupported,
+            });
+        }
+        questions.sort_by(|left, right| left.id.cmp(&right.id));
+    }
+    let passed = aligned && new_unsupported_count == 0;
+    let failure = if !aligned {
+        "baseline and ontology question sets are not identical".to_string()
+    } else if new_unsupported_count > 0 {
+        format!(
+            "ontology retrieval introduced {new_unsupported_count} new unsupported trusted answer(s)"
+        )
+    } else {
+        String::new()
+    };
+    OntologyRetrievalComparison {
+        schema_version: 1,
+        total_questions: questions.len(),
+        aligned,
+        passed,
+        baseline_recall_at_k: baseline.recall_at_k,
+        ontology_recall_at_k: ontology.recall_at_k,
+        recall_delta: ontology.recall_at_k - baseline.recall_at_k,
+        baseline_gap_rate: baseline.gap_rate,
+        ontology_gap_rate: ontology.gap_rate,
+        baseline_unsupported_answer_count: baseline_unsupported_count,
+        ontology_unsupported_answer_count: ontology_unsupported_count,
+        new_unsupported_trusted_answer_count: new_unsupported_count,
+        failure,
+        questions,
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DriftDelta {
     pub precision: f64,
