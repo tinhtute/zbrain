@@ -67,6 +67,8 @@ v: wave1-traversal 1 APPROVED gate independent gpt-6-3-astra b871a398d5c0a8c5682
 - 2026-12-17T02:48:28Z — wave1-traversal — done — wave1 implemented at d9f36c6; ontology_traversal integration proof 4/4 pass; ontology_graph unit tests pass; clippy -D warnings and fmt check pass
 - 2026-12-17T02:49:41Z — wave1-traversal — decision — hardened wave1 regression fixture: query subject seed now proven without relying on a direct claim hit; ontology_traversal proof 5/5 pass
 - 2026-12-17T02:56:07Z — wave1-traversal — done — independent verifier PASS at b871a398d5c0a8c5682e3913ea06dface4f9b01e; 173/173 focused tests pass; stale/future direct hits cannot seed, global limit/depth ordering enforced, stale candidates do not consume budget, traversal maxima enforced
+- 2026-12-17T02:59:35Z — wave2-coverage-directory — start — implement ONT-22 coverage diagnostics and ONT-23 subject directory
+- 2026-12-17T02:59:35Z — wave2-coverage-directory — done — implemented at fc8ac23; ontology_coverage 2/2, ontology_cli 10/10, view_ontology_directory 3/3, view_trust 18/18, ontology_mcp 6/6, slim_graph 13/13, clippy/fmt/diff pass
 
 ## Current State and Next Action
 - lifecycle_status: in-progress
