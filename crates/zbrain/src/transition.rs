@@ -708,7 +708,10 @@ fn write_deletion_commit_marker(path: &Path) -> Result<(), TransitionError> {
     let _ = std::fs::remove_file(&staging);
     result?;
     if let Some(parent) = path.parent() {
-        std::fs::File::open(parent)?.sync_all()?;
+        // Directory sync is power-loss hardening only. Process-crash recovery
+        // must not treat a sync failure after atomic publication as if the
+        // commit marker did not exist.
+        let _ = std::fs::File::open(parent).and_then(|directory| directory.sync_all());
     }
     Ok(())
 }
@@ -1165,7 +1168,6 @@ fn delete_transition_file_if_preimage(
     let marker = deletion_commit_marker_path(paths, workspace, operation_id, path)?;
     if let Err(err) = write_deletion_commit_marker(&marker) {
         if path.exists() {
-            let _ = std::fs::remove_file(&marker);
             return Err(message(format!(
                 "record committed deletion for {:?}: {err}; captured content is preserved in {}",
                 path.file_name().unwrap_or_default(),
@@ -1173,7 +1175,6 @@ fn delete_transition_file_if_preimage(
             )));
         }
         let _ = restore_capture_no_replace(&capture, path);
-        let _ = std::fs::remove_file(&marker);
         return Err(message(format!(
             "record committed deletion for {:?}: {err}",
             path.file_name().unwrap_or_default()
