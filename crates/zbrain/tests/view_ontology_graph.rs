@@ -212,7 +212,7 @@ fn empty_relationship_graph_is_scoped_and_read_only() {
 
 #[test]
 fn indexed_read_requests_do_not_change_coordination_lock_metadata() {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let fixture = fixture("lock-metadata");
     write_subjects(&fixture);
@@ -243,6 +243,18 @@ fn indexed_read_requests_do_not_change_coordination_lock_metadata() {
         }
     });
 
+    let after = std::fs::metadata(&lock).unwrap();
+    assert_eq!(
+        (after.mode() & 0o777, after.ctime(), after.ctime_nsec()),
+        before_state
+    );
+
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let before = std::fs::metadata(&lock).unwrap();
+    let before_state = (before.mode() & 0o777, before.ctime(), before.ctime_nsec());
+    serve(Server::new(fixture.paths.clone()), |url| {
+        assert_eq!(send(url, "GET", "/w/research/ontology/graph").status, 200);
+    });
     let after = std::fs::metadata(&lock).unwrap();
     assert_eq!(
         (after.mode() & 0o777, after.ctime(), after.ctime_nsec()),
