@@ -731,9 +731,21 @@ impl IndexStore {
                 ..IndexSummary::default()
             };
 
-            // Navigation metadata: a missing or unreadable registry yields
-            // no subjects; lint/doctor report the registry problems.
-            let registry = Registry::load(&self.paths, workspace).unwrap_or_default();
+            // Navigation metadata is advisory. A symlink escaping the workspace
+            // is ignored by the existing registry contract, but unreadable,
+            // non-regular or oversized registry files are trust-input failures:
+            // fail the rebuild closed rather than publishing an index that
+            // silently drops alias results.
+            let workspace_root = validate_workspace(&self.paths, workspace)?;
+            let registry_path = workspace_root.join(crate::ontology::SUBJECTS_PATH);
+            let registry_is_symlink = std::fs::symlink_metadata(&registry_path)
+                .map(|info| info.file_type().is_symlink())
+                .unwrap_or(false);
+            let registry = if registry_is_symlink {
+                Registry::default()
+            } else {
+                Registry::load(&self.paths, workspace)?
+            };
             let tx = conn.unchecked_transaction()?;
             for claim in &scan.claims {
                 match claim.status.as_str() {

@@ -14,7 +14,15 @@ use crate::coordination::{
 };
 use crate::paths::{ensure_file_mode, Paths, RUNTIME_METADATA_MODE};
 
-pub const CLAIM_TRANSITION_KINDS: [&str; 3] = ["approve", "supersede", "revoke"];
+pub const TRANSITION_PREIMAGE_MISSING: &str = "sha256:missing";
+
+pub const CLAIM_TRANSITION_KINDS: [&str; 5] = [
+    "approve",
+    "supersede",
+    "revoke",
+    "ontology-apply",
+    "ontology-rollback",
+];
 
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -292,13 +300,8 @@ pub fn recover_pending_transition_unlocked(
     for target in &pending.targets {
         let path = resolve_target_path(paths, workspace, &target.path)?;
         let contents = match std::fs::read(&path) {
-            Ok(contents) => contents,
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                return Err(message(format!(
-                    "pending transition target {:?} is missing; expected preimage {}",
-                    target.path, target.preimage_sha256
-                )))
-            }
+            Ok(contents) => Some(contents),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
             Err(source) => {
                 return Err(message(format!(
                     "read pending transition target {:?}: {source}",
@@ -306,16 +309,44 @@ pub fn recover_pending_transition_unlocked(
                 )))
             }
         };
-        let current = transition_sha256(&contents);
-        let apply = if current == target.target_sha256 {
-            false
-        } else if current == target.preimage_sha256 {
-            true
-        } else {
-            return Err(message(format!(
-                "pending transition target {:?} preimage mismatch: got {current}, want {} or {}",
-                target.path, target.preimage_sha256, target.target_sha256
-            )));
+        let target_absent = target.target_sha256 == TRANSITION_PREIMAGE_MISSING;
+        let apply = match contents {
+            None if target_absent => false,
+            None if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING => true,
+            None => {
+                return Err(message(format!(
+                    "pending transition target {:?} is missing; expected preimage {}",
+                    target.path, target.preimage_sha256
+                )))
+            }
+            Some(contents) => {
+                let current = transition_sha256(&contents);
+                if target_absent {
+                    if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING
+                        || current != target.preimage_sha256
+                    {
+                        return Err(message(format!(
+                            "pending transition target {:?} preimage mismatch for deletion: got {current}, want {}",
+                            target.path, target.preimage_sha256
+                        )));
+                    }
+                    true
+                } else if current == target.target_sha256 {
+                    false
+                } else if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING {
+                    return Err(message(format!(
+                        "pending transition target {:?} exists but its preimage was missing",
+                        target.path
+                    )));
+                } else if current == target.preimage_sha256 {
+                    true
+                } else {
+                    return Err(message(format!(
+                        "pending transition target {:?} preimage mismatch: got {current}, want {} or {}",
+                        target.path, target.preimage_sha256, target.target_sha256
+                    )));
+                }
+            }
         };
         states.push(TargetState { path, apply });
     }
@@ -324,16 +355,34 @@ pub fn recover_pending_transition_unlocked(
         if !states[index].apply {
             continue;
         }
-        write_transition_bytes_atomic(&states[index].path, &target.target_bytes).map_err(
-            |err| {
+        if target.target_sha256 == TRANSITION_PREIMAGE_MISSING {
+            std::fs::remove_file(&states[index].path).map_err(|err| {
                 message(format!(
-                    "apply pending transition target {:?}: {err}",
+                    "delete pending transition target {:?}: {err}",
                     target.path
                 ))
-            },
-        )?;
+            })?;
+        } else {
+            write_transition_bytes_atomic(&states[index].path, &target.target_bytes).map_err(
+                |err| {
+                    message(format!(
+                        "apply pending transition target {:?}: {err}",
+                        target.path
+                    ))
+                },
+            )?;
+        }
     }
     for (index, target) in pending.targets.iter().enumerate() {
+        if target.target_sha256 == TRANSITION_PREIMAGE_MISSING {
+            if states[index].path.exists() {
+                return Err(message(format!(
+                    "pending transition target {:?} still exists after deletion",
+                    target.path
+                )));
+            }
+            continue;
+        }
         let contents = std::fs::read(&states[index].path).map_err(|err| {
             message(format!(
                 "verify pending transition target {:?}: {err}",
@@ -432,21 +481,40 @@ fn validate_pending_transition_inner(
                 target.path
             )));
         }
-        if !is_transition_sha256(&target.preimage_sha256) {
+        if target.preimage_sha256 != TRANSITION_PREIMAGE_MISSING
+            && !is_transition_sha256(&target.preimage_sha256)
+        {
             return Err(message(format!(
                 "pending transition target {:?} has invalid preimage hash",
                 target.path
             )));
         }
-        if !is_transition_sha256(&target.target_sha256) {
+        if target.target_sha256 != TRANSITION_PREIMAGE_MISSING
+            && !is_transition_sha256(&target.target_sha256)
+        {
             return Err(message(format!(
                 "pending transition target {:?} has invalid target hash",
                 target.path
             )));
         }
-        if transition_sha256(&target.target_bytes) != target.target_sha256 {
+        if target.target_sha256 == TRANSITION_PREIMAGE_MISSING {
+            if !target.target_bytes.is_empty() {
+                return Err(message(format!(
+                    "pending transition deletion target {:?} must not carry bytes",
+                    target.path
+                )));
+            }
+        } else if transition_sha256(&target.target_bytes) != target.target_sha256 {
             return Err(message(format!(
                 "pending transition target {:?} target hash does not match target bytes",
+                target.path
+            )));
+        }
+        if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING
+            && target.target_sha256 == TRANSITION_PREIMAGE_MISSING
+        {
+            return Err(message(format!(
+                "pending transition target {:?} cannot transition from missing to missing",
                 target.path
             )));
         }

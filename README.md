@@ -269,13 +269,38 @@ owner signature are listed with supersede and revoke commands.
 Optional claim frontmatter `zbrain.about` names subject slugs or aliases from
 the advisory workspace registry `ontology/subjects.yaml` (registry problems are
 lint warnings, colliding aliases are dropped, an unparseable registry reads as
-empty). `reindex` builds the subject graph from verified claims only and
-writes a derived "Where to start" map (at most 40 lines) to
+empty). Registry v1 has six subject kinds — `system`, `component`, `concept`,
+`tool`, `team` and `project` — and two subject-to-subject link fields:
+`part_of` (acyclic containment) and `depends_on`. Aliases may not collide with
+another alias or subject slug. `reindex` builds the subject graph from verified
+claims only and writes a derived "Where to start" map (at most 40 lines) to
 `<ZBRAIN_HOME>/indexes/<workspace>.map.md` (mode `0600`); `ask` and MCP never
 return it. `zbrain.about` is outside the claim digest and the owner signature,
 so editing it keeps an approved claim trusted once `zbrain reindex` runs. The registry is a freshness
 input: editing, creating or deleting `ontology/subjects.yaml` makes `ask` fail
 closed until `zbrain reindex`.
+
+`zbrain ontology init` creates three optional workspace-local files without
+overwriting existing bytes: `ontology/subjects.yaml`, `ontology/profile.yaml`
+and `ontology/competency.yaml`. The profile can restrict discovery/proposal
+subject kinds with `allowed_kinds` while remaining scoped to that workspace;
+absent means all six v1 kinds. Competency questions separate evaluation entries
+(`expect_claims` or `expect_gap`, with optional RFC3339 `as_of`) from free-form
+`discovery_inputs`. `zbrain ontology status` and `zbrain ontology validate`
+inspect this configuration as read-only JSON.
+
+Auto Ontology discovery is agent-assisted but owner-gated. MCP exposes exactly
+five ontology tools — `ontology_status`, `ontology_begin`, `ontology_next`,
+`ontology_submit` and `ontology_diff` — for bounded verified-claim batches,
+structured proposal submission and deterministic preview. Staging a proposal
+never edits `ontology/subjects.yaml`, canonical claims or the index. The owner
+reviews the exact digest and diff locally with `zbrain ontology proposal diff`,
+then runs `approve --confirm-digest`, `apply` or `rollback` locally; MCP has no
+approval or apply tool. Application uses the workspace lock and durable
+transition journal, records before/after bytes for rollback, and rebuilds the
+derived index before new aliases are expected to resolve. A stale base,
+intervening rollback conflict, malformed proposal/run file, foreign workspace
+cursor or failed rebuild fails closed rather than serving stale trusted state.
 
 Every `ask` or `memory_ask` that returns `gap` appends `{query, at,
 workspace}` to `<workspace>/.zbrain/gap-ledger.jsonl` (mode `0600`; no answers

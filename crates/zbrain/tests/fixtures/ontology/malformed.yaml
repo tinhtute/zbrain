@@ -1,0 +1,3 @@
+version: 1
+subjects:
+  alpha: [not, a, mapping]

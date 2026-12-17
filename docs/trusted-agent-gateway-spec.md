@@ -48,7 +48,7 @@ ceremony stays CLI-only by design. Tool input that fails generated-schema
 validation fails closed as a tool-level `isError` result; oversized inputs
 and unknown tools map to `-32602`; server faults map to `-32603`.
 
-The first release exposes exactly these tools:
+The current gateway exposes exactly these tools:
 
 1. `workspace_current`
 2. `memory_ask`
@@ -60,6 +60,11 @@ The first release exposes exactly these tools:
 8. `campaign_begin`
 9. `campaign_next` (also serves as the campaign status read)
 10. `campaign_submit_draft`
+11. `ontology_status`
+12. `ontology_begin`
+13. `ontology_next`
+14. `ontology_submit`
+15. `ontology_diff`
 
 Campaign tools let a host agent author claim drafts at scale through a
 resumable run file (`workspaces/<workspace>/campaigns/<run-id>.json`). Every
@@ -71,6 +76,16 @@ item in a single `approval grant` TTY session, one token is issued when at
 least one item is granted, and `apply` reports a per-item
 applied/skipped/failed result with whole-batch fail-closed token and expiry
 semantics.
+
+Ontology tools let a host agent inspect registry health, checkpoint verified
+approved claims into bounded discovery batches, submit a structured proposal,
+and read its deterministic preview. Proposal staging is workspace-local runtime
+metadata only: it never edits trusted claims, `ontology/subjects.yaml`, or the
+derived index. Owner review, approval, application and rollback remain CLI-only
+(`zbrain ontology proposal …`); no MCP tool can approve or apply an ontology
+proposal. Discovery cursors and proposal source references are bound to the
+originating workspace and checkpointed batch, and successful MCP frames remain
+single-line JSON-RPC objects on stdio.
 
 Resources are read-only:
 
