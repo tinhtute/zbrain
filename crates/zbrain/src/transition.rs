@@ -114,6 +114,42 @@ pub fn pending_transition_path(paths: &Paths, workspace: &str) -> Result<PathBuf
     Ok(directory.join(PENDING_TRANSITION_FILE_NAME))
 }
 
+fn ensure_atomic_exchange_supported(
+    paths: &Paths,
+    workspace: &str,
+    pending: &PendingTransition,
+) -> Result<(), TransitionError> {
+    let mut directories = std::collections::BTreeSet::new();
+    for target in &pending.targets {
+        let replacement = target.preimage_sha256 != TRANSITION_PREIMAGE_MISSING
+            && target.target_sha256 != TRANSITION_PREIMAGE_MISSING;
+        if !replacement {
+            continue;
+        }
+        let path = resolve_target_path(paths, workspace, &target.path)?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| message("replacement target has no parent"))?;
+        directories.insert(directory.to_path_buf());
+    }
+
+    for directory in directories {
+        let probe = directory.join(".zbrain-exchange-probe");
+        let first = create_transition_temp_file(&probe, b"first\n")?;
+        let second = create_transition_temp_file(&probe, b"second\n")?;
+        let result = atomic_exchange_paths(&first, &second);
+        let _ = std::fs::remove_file(&first);
+        let _ = std::fs::remove_file(&second);
+        result.map_err(|err| {
+            message(format!(
+                "filesystem does not support atomic replacement transitions in {}: {err}",
+                directory.display()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 pub fn write_pending_transition(
     paths: &Paths,
     workspace: &str,
@@ -131,6 +167,7 @@ pub fn write_pending_transition_unlocked(
 ) -> Result<(), TransitionError> {
     let journal_path = pending_transition_path(paths, workspace)?;
     let normalized = normalize_pending_transition(workspace, pending)?;
+    ensure_atomic_exchange_supported(paths, workspace, &normalized)?;
     let mut encoded = serde_json::to_vec_pretty(&normalized)
         .map_err(|err| message(format!("marshal pending transition: {err}")))?;
     encoded.push(b'\n');
