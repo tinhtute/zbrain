@@ -579,6 +579,24 @@ fn transition_capture_path_for_test(
     path.with_file_name(format!(".transition-{}.tmp", &digest[7..39]))
 }
 
+fn transition_delete_marker_path_for_test(
+    fixture: &Fixture,
+    workspace: &str,
+    relative: &str,
+    operation_id: &str,
+) -> PathBuf {
+    let root = std::fs::canonicalize(fixture.paths.workspaces_dir.join(workspace)).unwrap();
+    let target = root.join(relative);
+    let mut identity = operation_id.as_bytes().to_vec();
+    identity.push(0);
+    identity.extend_from_slice(b"delete");
+    identity.push(0);
+    identity.extend_from_slice(target.as_os_str().as_encoded_bytes());
+    let digest = zbrain::transition::transition_sha256(&identity);
+    root.join(".zbrain")
+        .join(format!(".transition-delete-{}.committed", &digest[7..39]))
+}
+
 fn write_deletion_journal(fixture: &Fixture, operation_id: &str, relative: &str, before: &[u8]) {
     zbrain::transition::write_pending_transition(
         &fixture.paths,
@@ -606,16 +624,35 @@ fn interrupted_atomic_deletion_recovers_or_preserves_conflicting_writes() {
     let target = workspace_file(&fixture, "research", relative);
     let capture = transition_capture_path_for_test(&fixture, "research", relative, operation);
 
+    let marker = transition_delete_marker_path_for_test(&fixture, "research", relative, operation);
+
     write_deletion_journal(&fixture, operation, relative, b"before\n");
     std::fs::write(&capture, b"before\n").unwrap();
+    std::fs::write(&marker, b"committed\n").unwrap();
     zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap();
     assert!(!target.exists());
     assert!(!capture.exists());
+    assert!(!marker.exists());
     assert!(
         zbrain::transition::read_pending_transition(&fixture.paths, "research")
             .unwrap_err()
             .is_not_found()
     );
+
+    write_deletion_journal(&fixture, operation, relative, b"before\n");
+    std::fs::write(&capture, b"before\n").unwrap();
+    let err =
+        zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap_err();
+    assert!(
+        err.to_string().contains("before its deletion commit"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"before\n");
+    assert!(!capture.exists());
+    let _ = std::fs::remove_file(
+        zbrain::transition::pending_transition_path(&fixture.paths, "research").unwrap(),
+    );
+    let _ = std::fs::remove_file(&target);
 
     write_deletion_journal(&fixture, operation, relative, b"before\n");
     std::fs::write(&capture, b"before\n").unwrap();
@@ -654,6 +691,20 @@ fn interrupted_atomic_deletion_recovers_or_preserves_conflicting_writes() {
     assert!(err.to_string().contains("exists concurrently"), "{err}");
     assert_eq!(std::fs::read(&target).unwrap(), b"before\n");
     assert_eq!(std::fs::read(&capture).unwrap(), b"before\n");
+    let _ = std::fs::remove_file(
+        zbrain::transition::pending_transition_path(&fixture.paths, "research").unwrap(),
+    );
+    let _ = std::fs::remove_file(&capture);
+    let _ = std::fs::remove_file(&target);
+
+    write_deletion_journal(&fixture, operation, relative, b"before\n");
+    std::fs::write(&marker, b"committed\n").unwrap();
+    std::fs::write(&target, b"before\n").unwrap();
+    let err =
+        zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap_err();
+    assert!(err.to_string().contains("reappeared after"), "{err}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"before\n");
+    assert!(marker.exists());
 }
 
 #[test]

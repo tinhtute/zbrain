@@ -339,7 +339,8 @@ pub fn recover_pending_transition_unlocked(
     let mut states: Vec<TargetState> = Vec::with_capacity(pending.targets.len());
     for target in &pending.targets {
         let path = resolve_target_path(paths, workspace, &target.path)?;
-        let reconciliation = reconcile_transition_capture(&path, target, &pending.operation_id)?;
+        let reconciliation =
+            reconcile_transition_capture(paths, workspace, &path, target, &pending.operation_id)?;
         states.push(TargetState {
             apply: pending_target_action(&path, target)?,
             deletion_committed: matches!(reconciliation, CaptureReconciliation::DeletionCommitted),
@@ -376,6 +377,8 @@ pub fn recover_pending_transition_unlocked(
         }
         if target.target_sha256 == TRANSITION_PREIMAGE_MISSING {
             delete_transition_file_if_preimage(
+                paths,
+                workspace,
                 &states[index].path,
                 &target.preimage_sha256,
                 &pending.operation_id,
@@ -430,6 +433,18 @@ pub fn recover_pending_transition_unlocked(
             "remove completed pending transition journal: {err}"
         ))
     })?;
+    for (index, target) in pending.targets.iter().enumerate() {
+        if target.target_sha256 == TRANSITION_PREIMAGE_MISSING {
+            if let Ok(marker) = deletion_commit_marker_path(
+                paths,
+                workspace,
+                &pending.operation_id,
+                &states[index].path,
+            ) {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -669,6 +684,41 @@ fn transition_capture_path(path: &Path, operation_id: &str) -> Result<PathBuf, T
     Ok(path.with_file_name(format!(".transition-{}.tmp", &digest[7..39])))
 }
 
+fn deletion_commit_marker_path(
+    paths: &Paths,
+    workspace: &str,
+    operation_id: &str,
+    target: &Path,
+) -> Result<PathBuf, TransitionError> {
+    let root = validate_workspace(paths, workspace)?;
+    let mut identity = operation_id.as_bytes().to_vec();
+    identity.push(0);
+    identity.extend_from_slice(b"delete");
+    identity.push(0);
+    identity.extend_from_slice(target.as_os_str().as_encoded_bytes());
+    let digest = transition_sha256(&identity);
+    Ok(root
+        .join(WORKSPACE_CONTROL_DIRECTORY_NAME)
+        .join(format!(".transition-delete-{}.committed", &digest[7..39])))
+}
+
+fn write_deletion_commit_marker(path: &Path) -> Result<(), TransitionError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(RUNTIME_METADATA_MODE)
+        .open(path)?;
+    use std::io::Write as _;
+    file.write_all(b"committed\n")?;
+    file.sync_all()?;
+    drop(file);
+    if let Some(parent) = path.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
 fn publish_capture_file(
     path: &Path,
     target: &Path,
@@ -700,26 +750,62 @@ enum CaptureReconciliation {
 }
 
 fn reconcile_transition_capture(
+    paths: &Paths,
+    workspace: &str,
     path: &Path,
     target: &PendingTransitionTarget,
     operation_id: &str,
 ) -> Result<CaptureReconciliation, TransitionError> {
     let capture = transition_capture_path(path, operation_id)?;
+    let deletion = target.target_sha256 == TRANSITION_PREIMAGE_MISSING;
+    let creation = target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING;
+    let marker = if deletion {
+        Some(deletion_commit_marker_path(
+            paths,
+            workspace,
+            operation_id,
+            path,
+        )?)
+    } else {
+        None
+    };
+    let deletion_committed = marker.as_ref().is_some_and(|path| path.exists());
     if !capture.exists() {
+        if deletion_committed {
+            return if optional_file_sha256(path)?.is_none() {
+                Ok(CaptureReconciliation::DeletionCommitted)
+            } else {
+                Err(message(format!(
+                    "pending transition deletion target {:?} reappeared after the deletion committed; preserving it",
+                    target.path
+                )))
+            };
+        }
         return Ok(CaptureReconciliation::Clean);
     }
     let captured = std::fs::read(&capture).map_err(TransitionError::Io)?;
     let captured_hash = transition_sha256(&captured);
     let current = optional_file_sha256(path)?;
-    let deletion = target.target_sha256 == TRANSITION_PREIMAGE_MISSING;
-    let creation = target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING;
 
     if deletion {
         if captured_hash == target.preimage_sha256 {
             match current.as_deref() {
-                None => {
+                None if deletion_committed => {
                     std::fs::remove_file(&capture).map_err(TransitionError::Io)?;
                     return Ok(CaptureReconciliation::DeletionCommitted);
+                }
+                None => {
+                    return match restore_capture_no_replace(&capture, path) {
+                        Ok(()) => Err(message(format!(
+                            "pending transition deletion target {:?} moved aside before its deletion commit; captured content was restored",
+                            target.path
+                        ))),
+                        Err(err) => Err(message(format!(
+                            "pending transition deletion target {:?} moved aside before its deletion commit; captured content is preserved in {} and could not be restored: {err}",
+                            target.path,
+                            capture.display()
+                        ))),
+                    }
                 }
                 Some(_) => {
                     return Err(message(format!(
@@ -991,6 +1077,8 @@ fn write_transition_bytes_if_preimage(
 }
 
 fn delete_transition_file_if_preimage(
+    paths: &Paths,
+    workspace: &str,
     path: &Path,
     preimage_sha256: &str,
     operation_id: &str,
@@ -1034,6 +1122,21 @@ fn delete_transition_file_if_preimage(
                 capture.display()
             ))),
         };
+    }
+    let marker = deletion_commit_marker_path(paths, workspace, operation_id, path)?;
+    if let Err(err) = write_deletion_commit_marker(&marker) {
+        if path.exists() {
+            return Err(message(format!(
+                "record committed deletion for {:?}: {err}; captured content is preserved in {}",
+                path.file_name().unwrap_or_default(),
+                capture.display()
+            )));
+        }
+        let _ = restore_capture_no_replace(&capture, path);
+        return Err(message(format!(
+            "record committed deletion for {:?}: {err}",
+            path.file_name().unwrap_or_default()
+        )));
     }
     std::fs::remove_file(&capture).map_err(|err| {
         message(format!(
