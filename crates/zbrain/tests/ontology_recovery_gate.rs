@@ -1,0 +1,457 @@
+//! ONT-28 focused recovery and compatibility evidence across CLI/query, MCP and viewer.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use chrono::{TimeZone, Utc};
+use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE};
+use zbrain::clock::FixedClock;
+use zbrain::config::ensure_config;
+use zbrain::index::IndexStore;
+use zbrain::mcp::gateway::ZbrainRegistry;
+use zbrain::mcp::server::ToolRegistry;
+use zbrain::ontology_apply::OntologyApplyStore;
+use zbrain::ontology_proposal::{
+    proposal_base_digest, ProposalOperation, ProposalSource, ProposalStore, ProposalSubmission,
+    PROPOSAL_SCHEMA_VERSION, PROPOSAL_STATUS_ROLLED_BACK,
+};
+use zbrain::paths::{Options, Paths};
+use zbrain::query::{trusted_query, TrustedQueryOptions, QUERY_STATUS_GAP, QUERY_STATUS_READY};
+use zbrain::view::Server;
+use zbrain::workspace::create_workspace;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct Fixture {
+    dir: PathBuf,
+    paths: Paths,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn at() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 9, 4, 9, 0, 0).unwrap()
+}
+
+fn fixture(name: &str) -> Fixture {
+    let dir = std::env::temp_dir().join(format!(
+        "zbrain-ontology-recovery-{}-{}-{name}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Paths::resolve(Options {
+        cwd: Some(dir.join("project")),
+        home_dir: Some(dir.clone()),
+        runtime_dir: Some(dir.join("runtime")),
+    })
+    .unwrap();
+    paths.key_dir = dir.join("xdg/zbrain-keys");
+    ensure_config(&paths.config_file).unwrap();
+    zbrain::assets::extract_bundled_assets(&paths).unwrap();
+    zbrain::signing::KeyStore::init(&paths, at()).unwrap();
+    create_workspace(&paths, "research", &FixedClock::new(at())).unwrap();
+    create_workspace(&paths, "secret", &FixedClock::new(at())).unwrap();
+    Fixture { dir, paths }
+}
+
+fn workspace_file(fixture: &Fixture, workspace: &str, relative: &str) -> PathBuf {
+    fixture.paths.workspaces_dir.join(workspace).join(relative)
+}
+
+fn write_registry(fixture: &Fixture, workspace: &str) {
+    let ontology = workspace_file(fixture, workspace, "ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    std::fs::write(
+        ontology.join("subjects.yaml"),
+        "version: 1\nsubjects:\n  alpha:\n    kind: system\n",
+    )
+    .unwrap();
+}
+
+fn approve(
+    fixture: &Fixture,
+    workspace: &str,
+    id: &str,
+    title: &str,
+    body: &str,
+    about: &[&str],
+) -> Claim {
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let draft = store
+        .write_draft(
+            workspace,
+            Claim {
+                claim_type: OKF_CLAIM_TYPE.into(),
+                id: id.into(),
+                tier: "projects".into(),
+                status: CLAIM_STATUS_DRAFT.into(),
+                title: title.into(),
+                basis: CLAIM_BASIS_OWNER.into(),
+                created_at: "2026-09-04T09:00:00Z".into(),
+                created_by: "owner".into(),
+                body: format!("{body}\n"),
+                about: about.iter().map(|value| value.to_string()).collect(),
+                ..Claim::default()
+            },
+        )
+        .unwrap();
+    store.approve(workspace, &draft.id).unwrap()
+}
+
+fn stage(
+    fixture: &Fixture,
+    workspace: &str,
+    key: &str,
+    claim_id: &str,
+    operations: Vec<ProposalOperation>,
+) -> zbrain::ontology_proposal::Proposal {
+    let submission = ProposalSubmission {
+        schema: PROPOSAL_SCHEMA_VERSION.into(),
+        submission_key: key.into(),
+        base_digest: proposal_base_digest(&fixture.paths, workspace).unwrap(),
+        source: ProposalSource {
+            agent: "recovery-gate".into(),
+            claim_ids: vec![claim_id.into()],
+            ..ProposalSource::default()
+        },
+        operations,
+    };
+    let staged = ProposalStore::new(fixture.paths.clone())
+        .stage_proposal(workspace, &submission)
+        .unwrap();
+    ProposalStore::new(fixture.paths.clone())
+        .read_proposal(workspace, &staged.proposal_id)
+        .unwrap()
+}
+
+fn apply_proposal(
+    fixture: &Fixture,
+    workspace: &str,
+    proposal: &zbrain::ontology_proposal::Proposal,
+) {
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal(workspace, &proposal.id, &proposal.digest(), "owner")
+        .unwrap();
+    apply.apply_proposal(workspace, &proposal.id).unwrap();
+}
+
+fn ask(fixture: &Fixture, query: &str, ontology: bool) -> zbrain::query::TrustedQueryResponse {
+    trusted_query(
+        &fixture.paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            query: query.into(),
+            ontology,
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+fn ids(response: &zbrain::query::TrustedQueryResponse) -> Vec<String> {
+    response
+        .claims
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|claim| claim.id.clone())
+        .collect()
+}
+
+fn ontology_query(fixture: &Fixture, workspace: &str, subject: &str) -> serde_json::Value {
+    let registry = ZbrainRegistry::new(fixture.paths.clone(), Box::new(FixedClock::new(at())));
+    let result = registry
+        .call_tool(
+            "ontology_query",
+            Some(&serde_json::json!({"workspace": workspace, "subject": subject})),
+        )
+        .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    serde_json::from_str(&result.content[0].text).unwrap()
+}
+
+struct Reply {
+    status: u16,
+    body: String,
+}
+
+fn send(url: &str, method: &str, path: &str) -> Reply {
+    let addr = url.strip_prefix("http://").unwrap();
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+    Reply {
+        status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+        body: body.into(),
+    }
+}
+
+fn serve<T>(mut server: Server, f: impl FnOnce(&str) -> T) -> T {
+    let url = server.listen().unwrap();
+    let stop = server.stop_handle();
+    let handle = std::thread::spawn(move || server.serve().unwrap());
+    let out = f(&url);
+    stop.store(true, Ordering::SeqCst);
+    handle.join().unwrap();
+    out
+}
+
+#[test]
+fn legacy_workspace_without_ontology_reads_without_rewrites_across_surfaces() {
+    let fixture = fixture("legacy");
+    approve(
+        &fixture,
+        "research",
+        "clm_a0000000000000000000000000000601",
+        "Legacy Fact",
+        "legacy compatibility token",
+        &[],
+    );
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let registry_path = workspace_file(&fixture, "research", "ontology/subjects.yaml");
+    assert!(!registry_path.exists());
+
+    let plain = ask(&fixture, "legacy compatibility", false);
+    assert_eq!(plain.status, QUERY_STATUS_READY);
+    assert_eq!(ids(&plain), ["clm_a0000000000000000000000000000601"]);
+    let opted_in = ask(&fixture, "legacy compatibility", true);
+    assert_eq!(opted_in.status, QUERY_STATUS_READY);
+    assert_eq!(ids(&opted_in), ["clm_a0000000000000000000000000000601"]);
+
+    let query = ontology_query(&fixture, "research", "alpha");
+    assert_eq!(query["matches"], serde_json::json!([]));
+    assert_eq!(query["supporting_claims"], serde_json::json!([]));
+
+    serve(Server::new(fixture.paths.clone()), |url| {
+        let directory = send(url, "GET", "/w/research/ontology");
+        assert_eq!(directory.status, 200);
+        assert!(directory.body.contains("No ontology subjects"));
+        let graph = send(url, "GET", "/w/research/ontology/graph");
+        assert_eq!(graph.status, 200);
+        assert!(graph.body.contains("No ontology relationships"));
+        let proposals = send(url, "GET", "/w/research/ontology/proposals");
+        assert_eq!(proposals.status, 200);
+        assert!(proposals.body.contains("No ontology proposals"));
+    });
+    assert!(!registry_path.exists());
+    assert!(!workspace_file(&fixture, "research", "ontology").exists());
+}
+
+#[test]
+fn interrupted_rebuild_recovers_then_rollback_restores_without_workspace_leaks() {
+    let fixture = fixture("roundtrip");
+    write_registry(&fixture, "research");
+    write_registry(&fixture, "secret");
+    let research_claim = approve(
+        &fixture,
+        "research",
+        "clm_a0000000000000000000000000000602",
+        "Recovery Fact",
+        "recovery gate token",
+        &[],
+    );
+    approve(
+        &fixture,
+        "secret",
+        "clm_b0000000000000000000000000000602",
+        "Secret Recovery Fact",
+        "secret recovery token",
+        &[],
+    );
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("secret")
+        .unwrap();
+
+    let interrupted = stage(
+        &fixture,
+        "research",
+        "interrupted-rebuild",
+        &research_claim.id,
+        vec![ProposalOperation::AddAlias {
+            subject: "alpha".into(),
+            alias: "Recovered Alpha".into(),
+        }],
+    );
+    let apply = OntologyApplyStore::new(fixture.paths.clone());
+    apply
+        .approve_proposal("research", &interrupted.id, &interrupted.digest(), "owner")
+        .unwrap();
+    let injected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let injected_in_hook = injected.clone();
+    let hook_thread = std::thread::current().id();
+    let registry_path = workspace_file(&fixture, "research", "ontology/subjects.yaml");
+    zbrain::coordination::set_workspace_generation_test_hook(
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_AFTER_SCAN,
+        Some(Box::new(move || {
+            if std::thread::current().id() != hook_thread {
+                return;
+            }
+            if !injected_in_hook.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let mut bytes = std::fs::read(&registry_path).unwrap();
+                bytes.extend_from_slice(b"# injected recovery race\n");
+                std::fs::write(&registry_path, bytes).unwrap();
+            }
+        })),
+    );
+    let err = apply
+        .apply_proposal("research", &interrupted.id)
+        .unwrap_err();
+    zbrain::coordination::set_workspace_generation_test_hook(
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_REBUILD_AFTER_SCAN,
+        None,
+    );
+    assert!(err.to_string().contains("index rebuild failed"), "{err}");
+    assert!(trusted_query(
+        &fixture.paths,
+        TrustedQueryOptions {
+            workspace: "research".into(),
+            query: "recovery gate".into(),
+            ..TrustedQueryOptions::default()
+        },
+    )
+    .is_err());
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    assert_eq!(
+        ask(&fixture, "recovery gate", false).status,
+        QUERY_STATUS_READY
+    );
+
+    let pre_roundtrip_registry = std::fs::read(workspace_file(
+        &fixture,
+        "research",
+        "ontology/subjects.yaml",
+    ))
+    .unwrap();
+    let claim_path = workspace_file(
+        &fixture,
+        "research",
+        &format!("wiki/{}", research_claim.path),
+    );
+    let pre_roundtrip_claim = std::fs::read(&claim_path).unwrap();
+    let roundtrip = stage(
+        &fixture,
+        "research",
+        "roundtrip-beta",
+        &research_claim.id,
+        vec![
+            ProposalOperation::AddSubject {
+                slug: "beta".into(),
+                kind: "component".into(),
+                aliases: vec![],
+            },
+            ProposalOperation::AddAlias {
+                subject: "alpha".into(),
+                alias: "Recovery Portal".into(),
+            },
+            ProposalOperation::AddRelation {
+                subject: "beta".into(),
+                relation: "part_of".into(),
+                target: "alpha".into(),
+            },
+            ProposalOperation::LinkClaim {
+                claim_id: research_claim.id.clone(),
+                subject: "beta".into(),
+            },
+        ],
+    );
+    apply_proposal(&fixture, "research", &roundtrip);
+
+    let secret_proposal = stage(
+        &fixture,
+        "secret",
+        "secret-proposal",
+        "clm_b0000000000000000000000000000602",
+        vec![ProposalOperation::AddSubject {
+            slug: "secret-only".into(),
+            kind: "concept".into(),
+            aliases: vec![],
+        }],
+    );
+    assert_eq!(secret_proposal.workspace, "secret");
+
+    let baseline = ask(&fixture, "recovery portal", false);
+    assert_eq!(baseline.status, QUERY_STATUS_GAP);
+    let expanded = ask(&fixture, "recovery portal", true);
+    assert_eq!(expanded.status, QUERY_STATUS_READY);
+    assert_eq!(ids(&expanded), vec![research_claim.id.clone()]);
+    assert!(!ids(&expanded).contains(&"clm_b0000000000000000000000000000602".to_string()));
+
+    let mcp = ontology_query(&fixture, "research", "Recovery Portal");
+    assert_eq!(mcp["matches"], serde_json::json!(["alpha"]));
+    assert!(mcp.to_string().contains(&research_claim.id));
+    assert!(!mcp
+        .to_string()
+        .contains("clm_b0000000000000000000000000000602"));
+    let wrong_workspace = ontology_query(&fixture, "secret", "Recovery Portal");
+    assert_eq!(wrong_workspace["matches"], serde_json::json!([]));
+
+    serve(Server::new(fixture.paths.clone()), |url| {
+        let graph = send(url, "GET", "/w/research/ontology/graph");
+        assert_eq!(graph.status, 200);
+        assert!(graph.body.contains("beta"));
+        assert!(graph.body.contains("part_of"));
+        assert!(graph
+            .body
+            .contains(&format!("/w/research/claim/{}", research_claim.id)));
+        assert!(!graph.body.contains("Secret Recovery Fact"));
+        assert!(!graph.body.contains("clm_b0000000000000000000000000000602"));
+
+        let proposals = send(url, "GET", "/w/research/ontology/proposals");
+        assert_eq!(proposals.status, 200);
+        assert!(proposals.body.contains(&roundtrip.id));
+        assert!(!proposals.body.contains(&secret_proposal.id));
+        assert!(!proposals.body.contains("secret-only"));
+        assert!(!proposals.body.contains("Secret Recovery Fact"));
+
+        let outside = send(url, "GET", "/w/secret/ontology/graph");
+        assert_eq!(outside.status, 404);
+    });
+
+    let rolled_back = OntologyApplyStore::new(fixture.paths.clone())
+        .rollback_proposal("research", &roundtrip.id)
+        .unwrap();
+    assert_eq!(rolled_back.status, PROPOSAL_STATUS_ROLLED_BACK);
+    assert_eq!(
+        std::fs::read(workspace_file(
+            &fixture,
+            "research",
+            "ontology/subjects.yaml"
+        ))
+        .unwrap(),
+        pre_roundtrip_registry
+    );
+    assert_eq!(std::fs::read(&claim_path).unwrap(), pre_roundtrip_claim);
+    assert_eq!(
+        ask(&fixture, "recovery portal", true).status,
+        QUERY_STATUS_GAP
+    );
+
+    serve(Server::new(fixture.paths.clone()), |url| {
+        let proposals = send(url, "GET", "/w/research/ontology/proposals");
+        assert_eq!(proposals.status, 200);
+        assert!(proposals.body.contains(PROPOSAL_STATUS_ROLLED_BACK));
+        assert!(!proposals.body.contains("before_bytes_base64"));
+    });
+}
