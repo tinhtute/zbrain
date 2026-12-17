@@ -3,6 +3,7 @@
 //! the FTS query builder.
 
 use std::collections::{HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -736,16 +737,7 @@ impl IndexStore {
             // non-regular or oversized registry files are trust-input failures:
             // fail the rebuild closed rather than publishing an index that
             // silently drops alias results.
-            let workspace_root = validate_workspace(&self.paths, workspace)?;
-            let registry_path = workspace_root.join(crate::ontology::SUBJECTS_PATH);
-            let registry_is_symlink = std::fs::symlink_metadata(&registry_path)
-                .map(|info| info.file_type().is_symlink())
-                .unwrap_or(false);
-            let registry = if registry_is_symlink {
-                Registry::default()
-            } else {
-                Registry::load(&self.paths, workspace)?
-            };
+            let registry = Registry::load_indexed(&self.paths, workspace)?;
             let tx = conn.unchecked_transaction()?;
             for claim in &scan.claims {
                 match claim.status.as_str() {
@@ -755,8 +747,9 @@ impl IndexStore {
                 }
                 insert_indexed_claim(&tx, claim, &about_search_text(claim, &registry))?;
             }
-            let graph = Graph::build(&scan.claims, &registry);
+            let graph = Graph::build_temporal_candidates(&scan.claims, &registry);
             graph.write(&tx)?;
+            let map_graph = Graph::build(&scan.claims, &registry);
             let state = index_state::RebuildState {
                 status: rebuild_status.to_string(),
                 invalid_count,
@@ -786,12 +779,27 @@ impl IndexStore {
             let map_tmp =
                 create_temp_file(&self.paths.indexes_dir, &format!("{workspace}.map.md."))?;
             *map_tmp_slot.borrow_mut() = Some(map_tmp.clone());
-            std::fs::write(&map_tmp, crate::map::render(workspace, &graph, &registry))?;
+            std::fs::write(
+                &map_tmp,
+                crate::map::render(workspace, &map_graph, &registry),
+            )?;
 
             let publication_lock = acquire_workspace_lock(&self.paths, workspace, true)?;
             let publish = (|| -> Result<(), IndexError> {
                 validated_index_paths(&self.paths, workspace)?;
                 transition::check_pending_transition_unlocked(&self.paths, workspace)?;
+                let publication_manifest = build_trust_input_manifest(&self.paths, workspace)?;
+                if !same_trust_input_manifest(&manifest, &publication_manifest) {
+                    return msg(format!(
+                        "workspace {workspace:?} trust inputs changed during rebuild; run zbrain reindex"
+                    ));
+                }
+                let publication_termination = self.verify_termination_set(workspace)?;
+                if publication_termination != termination_head {
+                    return msg(format!(
+                        "workspace {workspace:?} termination state changed during rebuild; run zbrain reindex"
+                    ));
+                }
                 let generation =
                     read_workspace_generation(&self.paths, workspace).map_err(|err| {
                         IndexError::Message(format!(
@@ -950,6 +958,17 @@ where status in ({status_placeholders}) and id in ({id_placeholders})"
         Ok(results)
     }
 
+    /// Reads the derived advisory graph from a published index. The caller
+    /// must already hold the workspace lock and have validated freshness.
+    pub(crate) fn graph_unlocked(
+        &self,
+        workspace: &str,
+    ) -> Result<crate::index::graph::Graph, IndexError> {
+        let conn = open_index(&self.database_path(workspace)?)?;
+        integrity_check_readonly(&conn)?;
+        Ok(crate::index::graph::Graph::read(&conn)?)
+    }
+
     /// Returns `(declaring, target)` pairs for every indexed claim that
     /// declares `conflicts_with` one of `targets`, whatever its status. The
     /// rows are candidates only: the caller must re-check each declarer
@@ -999,7 +1018,7 @@ where status in ({status_placeholders}) and id in ({id_placeholders})"
         }
         let conn = open_index(&database_path)?;
         if check_integrity {
-            integrity_check(&conn)?;
+            integrity_check_readonly(&conn)?;
         }
 
         let mut status_values: Vec<String> = Vec::with_capacity(options.statuses.len());
@@ -1053,8 +1072,47 @@ limit ?"
 }
 
 fn open_index(path: &Path) -> Result<Connection, IndexError> {
-    Connection::open(path)
-        .map_err(|err| IndexError::Message(format!("index database cannot be opened: {err}")))
+    let uri = immutable_index_uri(path)?;
+    Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|err| IndexError::Message(format!("index database cannot be opened: {err}")))
+}
+
+/// Published index files are immutable snapshots: rebuilds write and
+/// checkpoint a temporary database, then rename it into place. Opening them
+/// as immutable keeps read-only callers from creating SQLite WAL/SHM files.
+fn immutable_index_uri(path: &Path) -> Result<String, IndexError> {
+    if !path.is_absolute() {
+        return msg(format!(
+            "index database path {} is not absolute",
+            path.display()
+        ));
+    }
+    let mut uri = String::from("file:");
+    for byte in path.as_os_str().as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                uri.push(*byte as char);
+            }
+            _ => {
+                uri.push('%');
+                uri.push(
+                    char::from_digit((byte >> 4) as u32, 16)
+                        .unwrap()
+                        .to_ascii_uppercase(),
+                );
+                uri.push(
+                    char::from_digit((byte & 0xf) as u32, 16)
+                        .unwrap()
+                        .to_ascii_uppercase(),
+                );
+            }
+        }
+    }
+    uri.push_str("?immutable=1");
+    Ok(uri)
 }
 
 fn tmp_wal(path: &Path) -> PathBuf {
@@ -1847,14 +1905,22 @@ pub(crate) fn insert_indexed_claim(
 }
 
 pub(crate) fn integrity_check(conn: &Connection) -> Result<(), IndexError> {
-    let result: String = conn.query_row("pragma integrity_check", [], |row| row.get(0))?;
-    if result != "ok" {
-        return msg(format!("sqlite integrity_check = {result}"));
-    }
+    integrity_check_readonly(conn)?;
     conn.execute(
         "insert into claims_fts(claims_fts, rank) values ('integrity-check', 1)",
         [],
     )?;
+    Ok(())
+}
+
+/// Database-page validation for immutable published snapshots. FTS5's
+/// consistency command is syntactically an insert, so read-only snapshots
+/// cannot run it; rebuild runs the full check before publication instead.
+fn integrity_check_readonly(conn: &Connection) -> Result<(), IndexError> {
+    let result: String = conn.query_row("pragma integrity_check", [], |row| row.get(0))?;
+    if result != "ok" {
+        return msg(format!("sqlite integrity_check = {result}"));
+    }
     Ok(())
 }
 
@@ -3629,7 +3695,9 @@ pub mod graph {
 
     use rusqlite::Connection;
 
-    use crate::claims::{Claim, CLAIM_STATUS_APPROVED};
+    use crate::claims::{
+        Claim, CLAIM_STATUS_APPROVED, CLAIM_STATUS_REVOKED, CLAIM_STATUS_SUPERSEDED,
+    };
     use crate::ontology::Registry;
 
     pub const NODE_SUBJECT: &str = "subject";
@@ -3670,10 +3738,22 @@ pub mod graph {
     }
 
     impl Graph {
-        /// Builds the graph from validated claims. Non-approved claims are
-        /// ignored, about values that resolve to no subject add no edge, and an
-        /// edge whose endpoint is not a node is dropped.
+        /// Builds the current approved-claim graph used by maps and coverage.
+        /// Non-approved claims are ignored, about values that resolve to no
+        /// subject add no edge, and an edge whose endpoint is not a node is
+        /// dropped.
         pub fn build(claims: &[Claim], registry: &Registry) -> Graph {
+            Self::build_with(claims, registry, false)
+        }
+
+        /// Builds the indexed candidate graph for temporal retrieval. Terminal
+        /// claims remain candidates only; every later reader must revalidate
+        /// them against the requested time and live termination state.
+        pub fn build_temporal_candidates(claims: &[Claim], registry: &Registry) -> Graph {
+            Self::build_with(claims, registry, true)
+        }
+
+        fn build_with(claims: &[Claim], registry: &Registry, temporal: bool) -> Graph {
             let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
             for subject in registry.subjects.values() {
                 nodes.insert(
@@ -3686,11 +3766,16 @@ pub mod graph {
                     },
                 );
             }
-            let approved: Vec<&Claim> = claims
+            let graph_claims: Vec<&Claim> = claims
                 .iter()
-                .filter(|claim| claim.status == CLAIM_STATUS_APPROVED)
+                .filter(|claim| {
+                    claim.status == CLAIM_STATUS_APPROVED
+                        || (temporal
+                            && (claim.status == CLAIM_STATUS_SUPERSEDED
+                                || claim.status == CLAIM_STATUS_REVOKED))
+                })
                 .collect();
-            for claim in &approved {
+            for claim in &graph_claims {
                 nodes.insert(
                     claim.id.clone(),
                     Node {
@@ -3720,7 +3805,7 @@ pub mod graph {
                     add(&subject.slug, target, EDGE_DEPENDS_ON);
                 }
             }
-            for claim in &approved {
+            for claim in &graph_claims {
                 for value in &claim.about {
                     if let Some(subject) = registry.resolve(value) {
                         add(&claim.id, &subject.slug, EDGE_ABOUT);
@@ -3873,6 +3958,29 @@ pub mod graph {
                 ]
             );
             assert!(!graph.has_node("clm_draft"));
+        }
+
+        #[test]
+        fn temporal_candidate_graph_keeps_terminal_claims_but_not_drafts() {
+            let registry =
+                Registry::parse(b"version: 1\nsubjects:\n  tide-gauge:\n    kind: system\n");
+            let approved = claim("clm_a", CLAIM_STATUS_APPROVED, &["tide-gauge"]);
+            let superseded = claim("clm_s", CLAIM_STATUS_SUPERSEDED, &["tide-gauge"]);
+            let revoked = claim("clm_r", CLAIM_STATUS_REVOKED, &["tide-gauge"]);
+            let draft = claim("clm_d", CLAIM_STATUS_DRAFT, &["tide-gauge"]);
+            let claims = [approved, superseded, revoked, draft];
+
+            let current = Graph::build(&claims, &registry);
+            assert!(current.has_node("clm_a"));
+            assert!(!current.has_node("clm_s"));
+            assert!(!current.has_node("clm_r"));
+            assert!(!current.has_node("clm_d"));
+
+            let temporal = Graph::build_temporal_candidates(&claims, &registry);
+            assert!(temporal.has_node("clm_a"));
+            assert!(temporal.has_node("clm_s"));
+            assert!(temporal.has_node("clm_r"));
+            assert!(!temporal.has_node("clm_d"));
         }
     }
 }

@@ -65,6 +65,7 @@ The current gateway exposes exactly these tools:
 13. `ontology_next`
 14. `ontology_submit`
 15. `ontology_diff`
+16. `ontology_query`
 
 Campaign tools let a host agent author claim drafts at scale through a
 resumable run file (`workspaces/<workspace>/campaigns/<run-id>.json`). Every
@@ -79,11 +80,18 @@ semantics.
 
 Ontology tools let a host agent inspect registry health, checkpoint verified
 approved claims into bounded discovery batches, submit a structured proposal,
-and read its deterministic preview. Proposal staging is workspace-local runtime
+read its deterministic preview, and inspect bounded advisory subject links. Proposal staging is workspace-local runtime
 metadata only: it never edits trusted claims, `ontology/subjects.yaml`, or the
 derived index. Owner review, approval, application and rollback remain CLI-only
 (`zbrain ontology proposal …`); no MCP tool can approve or apply an ontology
-proposal. Discovery cursors and proposal source references are bound to the
+proposal. `ontology_query` accepts a subject slug, alias, or normalized subject query
+with optional `max_depth`/`max_fanout`; both bounds are clamped server-side.
+It returns explicit advisory subject/edge matches plus only the identity
+metadata of revalidated trusted supporting claims. Unknown subjects return
+empty matches, cyclic registries terminate through visited-set/depth limits,
+and no mutation, approval, application, or cross-workspace fallback is exposed.
+
+Discovery cursors and proposal source references are bound to the
 originating workspace and checkpointed batch, and successful MCP frames remain
 single-line JSON-RPC objects on stdio.
 
@@ -93,7 +101,9 @@ Resources are read-only:
 - `zbrain://workspace/{workspace}/evidence/{id}`
 
 `memory_reindex` and `memory_ask` accept an explicit `embedding: true` opt-in;
-the default is `false`. The opt-in uses the local loopback embedding sidecar
+the default is `false`. `memory_ask` also accepts `ontology: true` for bounded
+advisory subject-graph expansion; ontology edges never become trusted evidence
+and expanded candidates are revalidated through trusted claim retrieval. The opt-in uses the local loopback embedding sidecar
 and merges vector and lexical retrieval. A missing or empty sidecar falls back
 to lexical retrieval, with no network call and no change to trust validation.
 
@@ -144,7 +154,8 @@ internal failures; embedding probes require an explicit flag.
 
 CLI retrieval remains lexical by default. `zbrain ask --embed` is an explicit
 opt-in to local hybrid retrieval; `zbrain reindex --embed` builds its local
-sidecar. The MCP `embedding: true` fields provide the same opt-in. Missing or
+sidecar. `zbrain ask --ontology` is a separate opt-in to bounded advisory
+subject-graph expansion. The MCP `embedding: true` fields provide the same opt-in. Missing or
 empty vectors always fall back to lexical retrieval.
 
 `view` binds only loopback (`127.0.0.1`), serves embedded HTML/CSS/JS, escapes
@@ -180,6 +191,14 @@ The viewer trusts no more than `ask` does:
   still works. A search without a match is not recorded in the gap ledger.
 - A workspace that cannot be read is a `500` that points to `zbrain doctor`,
   not an empty list.
+- Ontology navigation is separate from the evidence graph: `/w/<name>/ontology`
+  is the subject directory, `/w/<name>/ontology/graph` shows directional
+  advisory `part_of`/`depends_on` edges plus links only to visible verified
+  claims, and `/w/<name>/ontology/proposals` shows redacted proposal metadata,
+  semantic diffs, current validation conflicts, status transitions and digests.
+  Proposal review has no mutation controls and never renders revision byte
+  payloads, trusted claim bodies, evidence content or another workspace's
+  proposal.
 
 ## Delivered implementation order
 

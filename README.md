@@ -82,8 +82,10 @@ integration surfaces described in [`docs/trusted-agent-gateway-spec.md`](docs/tr
   challenge, walks the owner confirmation, and applies it.
 - `zbrain view` serves a read-only embedded viewer on `127.0.0.1` only: browse
   and search approved claims, read the sources they cite, and explore their
-  recorded relations as a graph. It shows the default workspace, or exactly
-  those named with `--workspace`.
+  recorded relations as a graph. Advisory ontology navigation stays separate
+  under `/w/<name>/ontology`, `/ontology/graph` and `/ontology/proposals`;
+  those pages are read-only and never expose approval or application controls.
+  It shows the default workspace, or exactly those named with `--workspace`.
 - `zbrain key init` creates the owner approval key (ADR 0002) at
   `$XDG_CONFIG_HOME/zbrain-keys` (fallback `~/.config/zbrain-keys`): directory
   `0700`, files `0600`, refusing symlinks, a path inside `ZBRAIN_HOME`, looser
@@ -214,7 +216,7 @@ zbrain claim supersede <id> --tier <tier> --title <title> --basis <owner|evidenc
 zbrain claim revoke <id> --reason <text> [--workspace <name>]
 zbrain upgrade [--workspace <name>]
 zbrain reindex [--workspace <name>] [--embed]
-zbrain ask [--workspace <name>] [--include <name>]... [--embed] <query>
+zbrain ask [--workspace <name>] [--include <name>]... [--embed] [--ontology] <query>
 zbrain status [--workspace <name>]
 zbrain doctor [--workspace <name>] [--probe-embedder]
 zbrain mcp serve
@@ -290,9 +292,10 @@ absent means all six v1 kinds. Competency questions separate evaluation entries
 inspect this configuration as read-only JSON.
 
 Auto Ontology discovery is agent-assisted but owner-gated. MCP exposes exactly
-five ontology tools — `ontology_status`, `ontology_begin`, `ontology_next`,
-`ontology_submit` and `ontology_diff` — for bounded verified-claim batches,
-structured proposal submission and deterministic preview. Staging a proposal
+six ontology tools — `ontology_status`, `ontology_begin`, `ontology_next`,
+`ontology_submit`, `ontology_diff` and `ontology_query` — for bounded
+verified-claim batches, structured proposal submission, deterministic preview
+and bounded advisory subject inspection. Staging a proposal
 never edits `ontology/subjects.yaml`, canonical claims or the index. The owner
 reviews the exact digest and diff locally with `zbrain ontology proposal diff`,
 then runs `approve --confirm-digest`, `apply` or `rollback` locally; MCP has no
@@ -313,7 +316,10 @@ Lexical retrieval is the default for both the CLI and the MCP gateway. Pass
 `--embed` to `zbrain ask` to opt into local hybrid retrieval, and use
 `zbrain reindex --embed` to build the local loopback embedding sidecar. The MCP
 `memory_reindex` and `memory_ask` tools expose the same opt-in as
-`embedding: true`; their default is `false`. Embedding work is local-only and
+`embedding: true`; their default is `false`. `zbrain ask --ontology` and
+`memory_ask` `ontology: true` opt into bounded advisory subject-graph
+expansion; direct lexical hits stay first and every expanded candidate is
+revalidated as a trusted claim. Embedding work is local-only and
 never calls a network service. If the sidecar is missing or empty, an embedding
 request falls back to lexical results instead of failing or changing trust
 semantics.

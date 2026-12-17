@@ -1,7 +1,7 @@
 //! query.rs — fail-closed trusted query (ask), gap-ledger recording, canonical index binding, contradiction surfacing, temporal recall,
 //! and hybrid (RRF) retrieval over the loopback embedding sidecar.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,10 @@ pub struct TrustedQueryOptions {
     /// search when the workspace has an embedding sidecar. When the database
     /// is missing, behavior is identical to pure lexical search.
     pub embedding: bool,
+    /// Opts into advisory ontology expansion. Default retrieval remains
+    /// lexical/trusted-only; expanded candidates are appended after direct
+    /// hits and revalidated through the same canonical trust path.
+    pub ontology: bool,
     pub after: String,
     pub before: String,
     pub as_of: String,
@@ -146,7 +150,24 @@ pub struct TrustedQueryResponse {
     pub conflicts: Vec<QueryConflict>,
     pub gaps: Option<Vec<QueryGap>>,
     pub promotion_candidates: Option<Vec<QueryClaim>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ontology: Option<QueryOntologyMetadata>,
     pub index: Vec<QueryIndexMetadata>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryOntologyMetadata {
+    pub max_depth: usize,
+    pub max_fanout: usize,
+    pub expanded_claim_ids: Vec<String>,
+    pub workspaces: Vec<QueryOntologyWorkspace>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryOntologyWorkspace {
+    pub workspace: String,
+    pub seed_subjects: Vec<String>,
+    pub expanded_claim_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -221,6 +242,12 @@ pub(crate) fn trusted_query_unrecorded(
         conflicts: Vec::new(),
         gaps: None,
         promotion_candidates: None,
+        ontology: options.ontology.then_some(QueryOntologyMetadata {
+            max_depth: crate::ontology_graph::DEFAULT_MAX_DEPTH,
+            max_fanout: crate::ontology_graph::DEFAULT_MAX_FANOUT,
+            expanded_claim_ids: Vec::new(),
+            workspaces: Vec::new(),
+        }),
         index: Vec::new(),
     };
     let idx = IndexStore::new(paths.clone());
@@ -257,6 +284,9 @@ pub(crate) fn trusted_query_unrecorded(
     } else {
         vec![crate::claims::CLAIM_STATUS_APPROVED.into()]
     };
+    let mut direct_claims: Vec<QueryClaim> = Vec::new();
+    let mut expanded_claims: Vec<(usize, QueryClaim)> = Vec::new();
+    let mut ontology_seeds: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for workspace in &workspaces {
         let manifest = manifests
             .get(workspace)
@@ -265,23 +295,28 @@ pub(crate) fn trusted_query_unrecorded(
         let workspace_terminations = terminations
             .get(workspace)
             .expect("terminations captured for workspace");
-        let approved = idx.search_unlocked_internal(
-            workspace,
-            SearchOptions {
-                query: options.query.clone(),
-                statuses: trusted_statuses.clone(),
-                limit,
-            },
-            false,
-            true,
-        )?;
-        let mut approved = approved;
+        let lexical_terms = lexical_terms(&options.query);
+        let mut approved = match lexical_terms {
+            LexicalTerms::Present => idx.search_unlocked_internal(
+                workspace,
+                SearchOptions {
+                    query: options.query.clone(),
+                    statuses: trusted_statuses.clone(),
+                    limit,
+                },
+                false,
+                true,
+            )?,
+            LexicalTerms::PunctuationOnly if options.ontology => Vec::new(),
+            _ => return Err(IndexError::Message("query is required".to_string())),
+        };
         if options.embedding {
             approved =
                 merge_vector_results(paths, &idx, workspace, approved, &options.query, limit)?;
         }
+        let mut valid_direct = Vec::new();
         for claim in approved {
-            let Some(canonical) = trusted_claim_at(
+            let Some(query_claim) = validated_query_claim(
                 paths,
                 workspace,
                 &manifest,
@@ -292,38 +327,48 @@ pub(crate) fn trusted_query_unrecorded(
             else {
                 continue;
             };
-            let mut query_claim = to_query_claim(workspace, &claim);
-            query_claim.sources = if canonical.sources.is_empty() {
-                None
-            } else {
-                Some(query_sources(&canonical.sources))
-            };
-            query_claim.contradicts = if canonical.contradicts.is_empty() {
-                None
-            } else {
-                Some(query_contradictions(&canonical.contradicts))
-            };
-            if temporal.as_of.is_some()
-                && (canonical.status == crate::claims::CLAIM_STATUS_SUPERSEDED
-                    || canonical.status == crate::claims::CLAIM_STATUS_REVOKED)
-            {
-                query_claim.status = crate::claims::CLAIM_STATUS_APPROVED.into();
-            }
-            response
-                .claims
-                .get_or_insert_with(Vec::new)
-                .push(query_claim);
+            direct_claims.push(query_claim);
+            valid_direct.push(claim);
         }
-        let drafts = idx.search_unlocked_internal(
-            workspace,
-            SearchOptions {
-                query: options.query.clone(),
-                statuses: vec![crate::claims::CLAIM_STATUS_DRAFT.into()],
-                limit,
-            },
-            false,
-            false,
-        )?;
+        if options.ontology {
+            let expansion = ontology_expanded_claims(
+                paths,
+                &idx,
+                workspace,
+                &valid_direct,
+                &options.query,
+                &trusted_statuses,
+            )?;
+            ontology_seeds.insert(workspace.clone(), expansion.seed_subjects);
+            for (depth, claim) in expansion.claims {
+                let Some(query_claim) = validated_query_claim(
+                    paths,
+                    workspace,
+                    &manifest,
+                    workspace_terminations,
+                    &claim,
+                    &temporal,
+                )?
+                else {
+                    continue;
+                };
+                expanded_claims.push((depth, query_claim));
+            }
+        }
+        let drafts = if lexical_terms == LexicalTerms::Present {
+            idx.search_unlocked_internal(
+                workspace,
+                SearchOptions {
+                    query: options.query.clone(),
+                    statuses: vec![crate::claims::CLAIM_STATUS_DRAFT.into()],
+                    limit,
+                },
+                false,
+                false,
+            )?
+        } else {
+            Vec::new()
+        };
         for claim in drafts {
             validate_indexed_claim_binding_internal(
                 paths,
@@ -355,6 +400,52 @@ pub(crate) fn trusted_query_unrecorded(
                 .get_or_insert_with(Vec::new)
                 .push(query_claim);
         }
+    }
+    let mut included_expanded: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if options.ontology {
+        sort_query_claims(&mut direct_claims);
+        expanded_claims.sort_by(|(left_depth, left), (right_depth, right)| {
+            left_depth
+                .cmp(right_depth)
+                .then_with(|| left.id.cmp(&right.id))
+                .then_with(|| left.workspace.cmp(&right.workspace))
+                .then_with(|| left.path.cmp(&right.path))
+        });
+        let mut ordered = Vec::new();
+        let mut remaining = limit.max(0) as usize;
+        for claim in direct_claims.into_iter().take(remaining) {
+            let mut claim = claim;
+            claim.score = ordered.len() as f64;
+            ordered.push(claim);
+        }
+        remaining = remaining.saturating_sub(ordered.len());
+        for (_, claim) in expanded_claims.into_iter().take(remaining) {
+            let mut claim = claim;
+            claim.score = 1_000_000.0 + ordered.len() as f64;
+            included_expanded
+                .entry(claim.workspace.clone())
+                .or_default()
+                .push(claim.id.clone());
+            ordered.push(claim);
+        }
+        if !ordered.is_empty() {
+            response.claims = Some(ordered);
+        }
+    } else if !direct_claims.is_empty() {
+        response.claims = Some(direct_claims);
+    }
+    if let Some(metadata) = response.ontology.as_mut() {
+        let mut expanded_ids = Vec::new();
+        for workspace in &workspaces {
+            let workspace_expanded = included_expanded.remove(workspace).unwrap_or_default();
+            expanded_ids.extend(workspace_expanded.iter().cloned());
+            metadata.workspaces.push(QueryOntologyWorkspace {
+                workspace: workspace.clone(),
+                seed_subjects: ontology_seeds.remove(workspace).unwrap_or_default(),
+                expanded_claim_ids: workspace_expanded,
+            });
+        }
+        metadata.expanded_claim_ids = expanded_ids;
     }
     if let Some(claims) = response.claims.as_mut() {
         sort_query_claims(claims);
@@ -430,6 +521,39 @@ fn query_contradictions(contradictions: &[Contradiction]) -> Vec<QueryContradict
         .collect()
 }
 
+fn validated_query_claim(
+    paths: &Paths,
+    workspace: &str,
+    manifest: &TrustInputManifest,
+    terminations: &Terminations,
+    claim: &IndexedClaim,
+    temporal: &TemporalFilter,
+) -> Result<Option<QueryClaim>, IndexError> {
+    let Some(canonical) =
+        trusted_claim_at(paths, workspace, manifest, terminations, claim, temporal)?
+    else {
+        return Ok(None);
+    };
+    let mut query_claim = to_query_claim(workspace, claim);
+    query_claim.sources = if canonical.sources.is_empty() {
+        None
+    } else {
+        Some(query_sources(&canonical.sources))
+    };
+    query_claim.contradicts = if canonical.contradicts.is_empty() {
+        None
+    } else {
+        Some(query_contradictions(&canonical.contradicts))
+    };
+    if temporal.as_of.is_some()
+        && (canonical.status == crate::claims::CLAIM_STATUS_SUPERSEDED
+            || canonical.status == crate::claims::CLAIM_STATUS_REVOKED)
+    {
+        query_claim.status = crate::claims::CLAIM_STATUS_APPROVED.into();
+    }
+    Ok(Some(query_claim))
+}
+
 /// mergeVectorResults performs hybrid retrieval: it searches the embedding
 /// sidecar for vector matches and merges them with the lexical results. The
 /// original approved slice is returned unchanged when the sidecar is missing,
@@ -485,6 +609,80 @@ fn merge_vector_results(
         return Ok(approved);
     }
     Ok(interleave_claims(approved, ordered, limit))
+}
+
+struct OntologyExpansion {
+    claims: Vec<(usize, IndexedClaim)>,
+    seed_subjects: Vec<String>,
+}
+
+/// Finds verified-index claim candidates reachable through advisory subject
+/// relationships. The rows returned here are candidates only: the caller must
+/// pass each one through `trusted_claim_at` exactly like a lexical FTS hit.
+fn ontology_expanded_claims(
+    paths: &Paths,
+    idx: &IndexStore,
+    workspace: &str,
+    direct: &[IndexedClaim],
+    query: &str,
+    trusted_statuses: &[String],
+) -> Result<OntologyExpansion, IndexError> {
+    let registry = crate::ontology::Registry::load_indexed(paths, workspace).map_err(|err| {
+        IndexError::Message(format!(
+            "load ontology registry for {}: {err}",
+            crate::ontology::SUBJECTS_PATH
+        ))
+    })?;
+    let graph = idx.graph_unlocked(workspace)?;
+    let direct_ids: Vec<String> = direct.iter().map(|claim| claim.id.clone()).collect();
+    let mut seeds = crate::ontology_graph::subject_seeds_for_query(&registry, query);
+    seeds.extend(crate::ontology_graph::subjects_for_claims(
+        &graph,
+        &direct_ids,
+    ));
+    seeds.sort();
+    seeds.dedup();
+    let mut expansion = OntologyExpansion {
+        claims: Vec::new(),
+        seed_subjects: seeds.clone(),
+    };
+    if seeds.is_empty() {
+        return Ok(expansion);
+    }
+    let traversal = crate::ontology_graph::traverse_subject_graph(
+        &graph,
+        &seeds,
+        crate::ontology_graph::TraversalOptions::default(),
+    );
+    let direct_ids: BTreeSet<&str> = direct.iter().map(|claim| claim.id.as_str()).collect();
+    let candidates: Vec<crate::ontology_graph::ClaimCandidate> = traversal
+        .claim_candidates
+        .into_iter()
+        .filter(|candidate| !direct_ids.contains(candidate.claim_id.as_str()))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(expansion);
+    }
+    let ids: Vec<String> = candidates
+        .iter()
+        .map(|candidate| candidate.claim_id.clone())
+        .collect();
+    let mut rows_by_id: BTreeMap<String, IndexedClaim> = BTreeMap::new();
+    // SQLite has a host-parameter ceiling; chunking keeps large workspaces
+    // deterministic without imposing an artificial candidate cutoff.
+    for chunk in ids.chunks(256) {
+        for claim in idx.claims_by_ids_with_statuses_unlocked(workspace, chunk, trusted_statuses)? {
+            rows_by_id.insert(claim.id.clone(), claim);
+        }
+    }
+    for (position, candidate) in candidates.iter().enumerate() {
+        let Some(mut claim) = rows_by_id.get(&candidate.claim_id).cloned() else {
+            continue;
+        };
+        claim.score = 1_000_000.0 + position as f64;
+        expansion.claims.push((candidate.depth, claim));
+    }
+    Ok(expansion)
 }
 
 /// interleaveClaims merges two rank-ordered claim lists using Reciprocal Rank
@@ -962,6 +1160,67 @@ fn to_query_claim(workspace: &str, claim: &IndexedClaim) -> QueryClaim {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LexicalTerms {
+    Invalid,
+    Present,
+    PunctuationOnly,
+}
+
+fn lexical_terms(query: &str) -> LexicalTerms {
+    if query.trim().is_empty() || !query.chars().any(|ch| !ch.is_whitespace() && ch != '"') {
+        return LexicalTerms::Invalid;
+    }
+
+    let bytes = query.as_bytes();
+    let mut index = 0;
+    let mut present = false;
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        if bytes[index] == b'"' {
+            let Some(end) = query[index + 1..].find('"') else {
+                return LexicalTerms::Invalid;
+            };
+            if !query[index + 1..index + 1 + end].trim().is_empty() {
+                present = true;
+            }
+            index += end + 2;
+            continue;
+        }
+
+        let mut end = index;
+        while end < bytes.len() && !bytes[end].is_ascii_whitespace() && bytes[end] != b'"' {
+            end += 1;
+        }
+        let raw = String::from_utf8_lossy(&bytes[index..end]).into_owned();
+        index = end;
+        let is_wildcard = raw.ends_with('*');
+        let base = if is_wildcard {
+            raw[..raw.len() - 1].to_string()
+        } else {
+            raw
+        };
+        let fields = crate::index::split_alnum(&base.to_lowercase());
+        if fields.iter().any(|field| field == "near") {
+            return LexicalTerms::Invalid;
+        }
+        if !fields.is_empty() {
+            present = true;
+        }
+    }
+
+    if present {
+        LexicalTerms::Present
+    } else {
+        LexicalTerms::PunctuationOnly
+    }
+}
+
 pub(crate) fn sort_query_claims(claims: &mut [QueryClaim]) {
     claims.sort_by(|left, right| {
         left.score
@@ -970,6 +1229,31 @@ pub(crate) fn sort_query_claims(claims: &mut [QueryClaim]) {
             .then_with(|| left.workspace.cmp(&right.workspace))
             .then_with(|| left.path.cmp(&right.path))
     });
+}
+
+/// Validates one indexed approved candidate for the current instant. This is
+/// the read-only trust gate shared by ontology inspection surfaces; it never
+/// treats graph metadata itself as evidence.
+pub(crate) fn trusted_claim_now(
+    paths: &Paths,
+    workspace: &str,
+    manifest: &TrustInputManifest,
+    terminations: &Terminations,
+    claim: &IndexedClaim,
+) -> Result<Option<Claim>, IndexError> {
+    trusted_claim_at(
+        paths,
+        workspace,
+        manifest,
+        terminations,
+        claim,
+        &TemporalFilter {
+            after: None,
+            before: None,
+            as_of: None,
+            now: Utc::now(),
+        },
+    )
 }
 
 /// Loads the canonical claim behind an indexed row and applies the trusted
@@ -1027,12 +1311,12 @@ fn trusted_claim_at(
 /// Termination time of each terminated claim id in one workspace (the
 /// earliest entry's `at`), from the set verified against the live signed
 /// head. Membership is by id: the entry's digest does not narrow it.
-type Terminations = HashMap<String, DateTime<Utc>>;
+pub(crate) type Terminations = HashMap<String, DateTime<Utc>>;
 
 /// The terminations of the set `check_fresh_unlocked_verified` verified
 /// against the live head and bound to the index manifest. `None` is a
 /// legacy workspace with no head and no set: nothing is terminated.
-fn load_terminations(
+pub(crate) fn load_terminations(
     workspace: &str,
     live_set: Option<&crate::termination::VerifiedSet>,
 ) -> Result<Terminations, IndexError> {

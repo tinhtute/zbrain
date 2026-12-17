@@ -367,6 +367,24 @@ fn workspace_page(viewer: &Viewer, workspace: &str, rest: &str, query: &Query) -
         query,
         search: &found,
     };
+    if rest == "ontology" {
+        let Ok(directory) = data::subject_directory(viewer, &library) else {
+            return Response::html(500, page::unreadable(viewer, Some(workspace)));
+        };
+        return Response::html(200, view.ontology(&directory));
+    }
+    if rest == "ontology/graph" {
+        let Ok(graph) = data::relationship_graph(viewer, &library) else {
+            return Response::html(500, page::unreadable(viewer, Some(workspace)));
+        };
+        return Response::html(200, view.ontology_graph(&graph));
+    }
+    if rest == "ontology/proposals" {
+        let Ok(review) = data::proposal_review(viewer, workspace) else {
+            return Response::html(500, page::unreadable(viewer, Some(workspace)));
+        };
+        return Response::html(200, view.ontology_proposals(&review));
+    }
     if rest == "graph" {
         return Response {
             runs_graph_script: true,

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use yaml_rust2::Yaml;
 
-use crate::boundary::resolve_workspace_path;
+use crate::boundary::{resolve_workspace_path, validate_workspace};
 use crate::claims::{message, ClaimError};
 use crate::paths::Paths;
 
@@ -132,6 +132,21 @@ impl Registry {
             )));
         }
         Ok(Registry::parse(&std::fs::read(&path)?))
+    }
+
+    /// Loads the registry exactly as index publication interprets it: a
+    /// symlinked registry is ignored rather than trusted, while other invalid
+    /// shapes still fail closed.
+    pub fn load_indexed(paths: &Paths, workspace: &str) -> Result<Registry, ClaimError> {
+        let root = validate_workspace(paths, workspace).map_err(ClaimError::Boundary)?;
+        let path = root.join(SUBJECTS_PATH);
+        if std::fs::symlink_metadata(&path)
+            .map(|info| info.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Ok(Registry::default());
+        }
+        Self::load(paths, workspace)
     }
 
     /// Parses registry bytes. Never fails: each problem is recorded and the

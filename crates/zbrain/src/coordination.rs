@@ -127,16 +127,28 @@ pub fn acquire_workspace_lock(
         close_on_error(fd);
         return Err(LockError::Io("stat coordination lock".into(), source));
     }
-    // fchmod on the open fd (not chmod on the path): the fd was opened
-    // O_NOFOLLOW and fstat-verified regular above, so no racing writer can
-    // redirect this permission change via a swapped symlink.
-    let rc = unsafe { libc::fchmod(fd, 0o600) };
+    // fchmod on the open fd (not chmod on the path) only for writers when the
+    // mode is wrong: shared/read-only callers must not mutate lock metadata.
+    // The fd was opened O_NOFOLLOW and fstat-verified regular above, so no
+    // racing writer can redirect this permission change via a swapped symlink.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::fstat(fd, &mut stat) };
     if rc != 0 {
         close_on_error(fd);
         return Err(LockError::Io(
-            "set coordination lock permissions".into(),
+            "stat coordination lock permissions".into(),
             std::io::Error::last_os_error(),
         ));
+    }
+    if exclusive && stat.st_mode & 0o777 != 0o600 {
+        let rc = unsafe { libc::fchmod(fd, 0o600) };
+        if rc != 0 {
+            close_on_error(fd);
+            return Err(LockError::Io(
+                "set coordination lock permissions".into(),
+                std::io::Error::last_os_error(),
+            ));
+        }
     }
     let mode = if exclusive {
         libc::LOCK_EX
@@ -614,6 +626,8 @@ pub const WORKSPACE_GENERATION_HOOK_REBUILD_AFTER_SCAN: &str = "rebuild-after-sc
 pub const WORKSPACE_GENERATION_HOOK_REBUILD_BEFORE_FRESHNESS_CAPTURE: &str =
     "rebuild-before-freshness-capture";
 pub const WORKSPACE_GENERATION_HOOK_REBUILD_BEFORE_PUBLICATION: &str = "rebuild-before-publication";
+pub const WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION: &str =
+    "transition-before-target-validation";
 pub const WORKSPACE_GENERATION_HOOK_TRUSTED_QUERY_AFTER_LOCKING: &str =
     "trusted-query-after-locking";
 

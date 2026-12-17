@@ -282,6 +282,9 @@ fn surfaces(workspace: &str) -> Vec<String> {
         format!("/w/{workspace}/"),
         format!("/w/{workspace}/?q=body"),
         format!("/w/{workspace}/graph"),
+        format!("/w/{workspace}/ontology"),
+        format!("/w/{workspace}/ontology/graph"),
+        format!("/w/{workspace}/ontology/proposals"),
     ];
     paths.extend(["claims", "workspace"].map(|name| format!("/api/{name}?workspace={workspace}")));
     paths

@@ -9,8 +9,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::boundary::{safe_relative_path, validate_workspace, BoundaryError};
 use crate::coordination::{
-    begin_canonical_mutation_unlocked, PENDING_TRANSITION_FILE_NAME,
-    WORKSPACE_CONTROL_DIRECTORY_NAME,
+    begin_canonical_mutation_unlocked, run_workspace_generation_test_hook,
+    PENDING_TRANSITION_FILE_NAME, WORKSPACE_CONTROL_DIRECTORY_NAME,
+    WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE,
+    WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION,
 };
 use crate::paths::{ensure_file_mode, Paths, RUNTIME_METADATA_MODE};
 
@@ -112,6 +114,42 @@ pub fn pending_transition_path(paths: &Paths, workspace: &str) -> Result<PathBuf
     Ok(directory.join(PENDING_TRANSITION_FILE_NAME))
 }
 
+pub(crate) fn ensure_atomic_exchange_supported(
+    paths: &Paths,
+    workspace: &str,
+    pending: &PendingTransition,
+) -> Result<(), TransitionError> {
+    let mut directories = std::collections::BTreeSet::new();
+    for target in &pending.targets {
+        let replacement = target.preimage_sha256 != TRANSITION_PREIMAGE_MISSING
+            && target.target_sha256 != TRANSITION_PREIMAGE_MISSING;
+        if !replacement {
+            continue;
+        }
+        let path = resolve_target_path(paths, workspace, &target.path)?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| message("replacement target has no parent"))?;
+        directories.insert(directory.to_path_buf());
+    }
+
+    for directory in directories {
+        let probe = directory.join(".zbrain-exchange-probe");
+        let first = create_transition_temp_file(&probe, b"first\n")?;
+        let second = create_transition_temp_file(&probe, b"second\n")?;
+        let result = atomic_exchange_paths(&first, &second);
+        let _ = std::fs::remove_file(&first);
+        let _ = std::fs::remove_file(&second);
+        result.map_err(|err| {
+            message(format!(
+                "filesystem does not support atomic replacement transitions in {}: {err}",
+                directory.display()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 pub fn write_pending_transition(
     paths: &Paths,
     workspace: &str,
@@ -129,6 +167,7 @@ pub fn write_pending_transition_unlocked(
 ) -> Result<(), TransitionError> {
     let journal_path = pending_transition_path(paths, workspace)?;
     let normalized = normalize_pending_transition(workspace, pending)?;
+    ensure_atomic_exchange_supported(paths, workspace, &normalized)?;
     let mut encoded = serde_json::to_vec_pretty(&normalized)
         .map_err(|err| message(format!("marshal pending transition: {err}")))?;
     encoded.push(b'\n');
@@ -295,82 +334,74 @@ pub fn recover_pending_transition_unlocked(
     struct TargetState {
         path: PathBuf,
         apply: bool,
+        deletion_committed: bool,
     }
     let mut states: Vec<TargetState> = Vec::with_capacity(pending.targets.len());
     for target in &pending.targets {
         let path = resolve_target_path(paths, workspace, &target.path)?;
-        let contents = match std::fs::read(&path) {
-            Ok(contents) => Some(contents),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
-            Err(source) => {
-                return Err(message(format!(
-                    "read pending transition target {:?}: {source}",
-                    target.path
-                )))
-            }
-        };
-        let target_absent = target.target_sha256 == TRANSITION_PREIMAGE_MISSING;
-        let apply = match contents {
-            None if target_absent => false,
-            None if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING => true,
-            None => {
-                return Err(message(format!(
-                    "pending transition target {:?} is missing; expected preimage {}",
-                    target.path, target.preimage_sha256
-                )))
-            }
-            Some(contents) => {
-                let current = transition_sha256(&contents);
-                if target_absent {
-                    if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING
-                        || current != target.preimage_sha256
-                    {
-                        return Err(message(format!(
-                            "pending transition target {:?} preimage mismatch for deletion: got {current}, want {}",
-                            target.path, target.preimage_sha256
-                        )));
-                    }
-                    true
-                } else if current == target.target_sha256 {
-                    false
-                } else if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING {
-                    return Err(message(format!(
-                        "pending transition target {:?} exists but its preimage was missing",
-                        target.path
-                    )));
-                } else if current == target.preimage_sha256 {
-                    true
-                } else {
-                    return Err(message(format!(
-                        "pending transition target {:?} preimage mismatch: got {current}, want {} or {}",
-                        target.path, target.preimage_sha256, target.target_sha256
-                    )));
-                }
-            }
-        };
-        states.push(TargetState { path, apply });
+        let reconciliation =
+            reconcile_transition_capture(paths, workspace, &path, target, &pending.operation_id)?;
+        states.push(TargetState {
+            apply: pending_target_action(&path, target)?,
+            deletion_committed: matches!(reconciliation, CaptureReconciliation::DeletionCommitted),
+            path,
+        });
     }
 
     for (index, target) in pending.targets.iter().enumerate() {
-        if !states[index].apply {
+        // Recovery first validates every target so a known mismatch prevents
+        // partial writes, then revalidates immediately before each mutation.
+        // The second check is what keeps an external edit made between those
+        // phases from being silently overwritten by the journal.
+        run_workspace_generation_test_hook(
+            WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION,
+        );
+        if states[index].deletion_committed {
+            if states[index].path.exists() {
+                return Err(message(format!(
+                    "pending transition target {:?} reappeared after an interrupted deletion; preserving it",
+                    target.path
+                )));
+            }
+            continue;
+        }
+        let apply = pending_target_action(&states[index].path, target)?;
+        if apply != states[index].apply {
+            return Err(message(format!(
+                "pending transition target {:?} changed during recovery",
+                target.path
+            )));
+        }
+        if !apply {
             continue;
         }
         if target.target_sha256 == TRANSITION_PREIMAGE_MISSING {
-            std::fs::remove_file(&states[index].path).map_err(|err| {
+            delete_transition_file_if_preimage(
+                paths,
+                workspace,
+                &states[index].path,
+                &target.preimage_sha256,
+                &pending.operation_id,
+            )
+            .map_err(|err| {
                 message(format!(
                     "delete pending transition target {:?}: {err}",
                     target.path
                 ))
             })?;
         } else {
-            write_transition_bytes_atomic(&states[index].path, &target.target_bytes).map_err(
-                |err| {
-                    message(format!(
-                        "apply pending transition target {:?}: {err}",
-                        target.path
-                    ))
-                },
-            )?;
+            write_transition_bytes_if_preimage(
+                &states[index].path,
+                &target.target_bytes,
+                &target.preimage_sha256,
+                &pending.operation_id,
+            )
+            .map_err(|err| {
+                message(format!(
+                    "apply pending transition target {:?}: {err}",
+                    target.path
+                ))
+            })?;
         }
     }
     for (index, target) in pending.targets.iter().enumerate() {
@@ -402,7 +433,72 @@ pub fn recover_pending_transition_unlocked(
             "remove completed pending transition journal: {err}"
         ))
     })?;
+    for (index, target) in pending.targets.iter().enumerate() {
+        if target.target_sha256 == TRANSITION_PREIMAGE_MISSING {
+            if let Ok(marker) = deletion_commit_marker_path(
+                paths,
+                workspace,
+                &pending.operation_id,
+                &states[index].path,
+            ) {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+    }
     Ok(())
+}
+
+fn pending_target_action(
+    path: &Path,
+    target: &PendingTransitionTarget,
+) -> Result<bool, TransitionError> {
+    let contents = match std::fs::read(path) {
+        Ok(contents) => Some(contents),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(message(format!(
+                "read pending transition target {:?}: {source}",
+                target.path
+            )))
+        }
+    };
+    let target_absent = target.target_sha256 == TRANSITION_PREIMAGE_MISSING;
+    match contents {
+        None if target_absent => Ok(false),
+        None if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING => Ok(true),
+        None => Err(message(format!(
+            "pending transition target {:?} is missing; expected preimage {}",
+            target.path, target.preimage_sha256
+        ))),
+        Some(contents) => {
+            let current = transition_sha256(&contents);
+            if target_absent {
+                if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING
+                    || current != target.preimage_sha256
+                {
+                    return Err(message(format!(
+                        "pending transition target {:?} preimage mismatch for deletion: got {current}, want {}",
+                        target.path, target.preimage_sha256
+                    )));
+                }
+                Ok(true)
+            } else if current == target.target_sha256 {
+                Ok(false)
+            } else if target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING {
+                Err(message(format!(
+                    "pending transition target {:?} exists but its preimage was missing",
+                    target.path
+                )))
+            } else if current == target.preimage_sha256 {
+                Ok(true)
+            } else {
+                Err(message(format!(
+                    "pending transition target {:?} preimage mismatch: got {current}, want {} or {}",
+                    target.path, target.preimage_sha256, target.target_sha256
+                )))
+            }
+        }
+    }
 }
 
 fn resolve_target_path(
@@ -580,7 +676,207 @@ pub fn transition_sha256(contents: &[u8]) -> String {
     format!("sha256:{}", hex_lower(&hash.finalize()))
 }
 
-pub fn write_transition_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), TransitionError> {
+fn transition_capture_path(path: &Path, operation_id: &str) -> Result<PathBuf, TransitionError> {
+    let mut identity = operation_id.as_bytes().to_vec();
+    identity.push(0);
+    identity.extend_from_slice(path.as_os_str().as_encoded_bytes());
+    let digest = transition_sha256(&identity);
+    Ok(path.with_file_name(format!(".transition-{}.tmp", &digest[7..39])))
+}
+
+fn deletion_commit_marker_path(
+    paths: &Paths,
+    workspace: &str,
+    operation_id: &str,
+    target: &Path,
+) -> Result<PathBuf, TransitionError> {
+    let root = validate_workspace(paths, workspace)?;
+    let mut identity = operation_id.as_bytes().to_vec();
+    identity.push(0);
+    identity.extend_from_slice(b"delete");
+    identity.push(0);
+    identity.extend_from_slice(target.as_os_str().as_encoded_bytes());
+    let digest = transition_sha256(&identity);
+    Ok(root
+        .join(WORKSPACE_CONTROL_DIRECTORY_NAME)
+        .join(format!(".transition-delete-{}.committed", &digest[7..39])))
+}
+
+fn write_deletion_commit_marker(path: &Path) -> Result<(), TransitionError> {
+    let staging = create_transition_temp_file(path, b"committed\n")?;
+    let result = std::fs::hard_link(&staging, path).map_err(TransitionError::Io);
+    let _ = std::fs::remove_file(&staging);
+    result?;
+    if let Some(parent) = path.parent() {
+        // Directory sync is power-loss hardening only. Process-crash recovery
+        // must not treat a sync failure after atomic publication as if the
+        // commit marker did not exist.
+        let _ = std::fs::File::open(parent).and_then(|directory| directory.sync_all());
+    }
+    Ok(())
+}
+
+fn publish_capture_file(
+    path: &Path,
+    target: &Path,
+    contents: &[u8],
+) -> Result<(), TransitionError> {
+    let staging = create_transition_temp_file(target, contents)?;
+    let result = std::fs::hard_link(&staging, path).map_err(TransitionError::Io);
+    let _ = std::fs::remove_file(&staging);
+    result
+}
+
+fn restore_capture_no_replace(capture: &Path, target: &Path) -> Result<(), TransitionError> {
+    atomic_rename_noreplace(capture, target)
+}
+
+fn optional_file_sha256(path: &Path) -> Result<Option<String>, TransitionError> {
+    match std::fs::read(path) {
+        Ok(contents) => Ok(Some(transition_sha256(&contents))),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(source.into()),
+    }
+}
+
+enum CaptureReconciliation {
+    Clean,
+    DeletionCommitted,
+}
+
+fn reconcile_transition_capture(
+    paths: &Paths,
+    workspace: &str,
+    path: &Path,
+    target: &PendingTransitionTarget,
+    operation_id: &str,
+) -> Result<CaptureReconciliation, TransitionError> {
+    let capture = transition_capture_path(path, operation_id)?;
+    let deletion = target.target_sha256 == TRANSITION_PREIMAGE_MISSING;
+    let creation = target.preimage_sha256 == TRANSITION_PREIMAGE_MISSING;
+    let marker = if deletion {
+        Some(deletion_commit_marker_path(
+            paths,
+            workspace,
+            operation_id,
+            path,
+        )?)
+    } else {
+        None
+    };
+    let deletion_committed = marker.as_ref().is_some_and(|path| path.exists());
+    if !capture.exists() {
+        if deletion_committed {
+            return if optional_file_sha256(path)?.is_none() {
+                Ok(CaptureReconciliation::DeletionCommitted)
+            } else {
+                Err(message(format!(
+                    "pending transition deletion target {:?} reappeared after the deletion committed; preserving it",
+                    target.path
+                )))
+            };
+        }
+        return Ok(CaptureReconciliation::Clean);
+    }
+    let captured = std::fs::read(&capture).map_err(TransitionError::Io)?;
+    let captured_hash = transition_sha256(&captured);
+    let current = optional_file_sha256(path)?;
+
+    if deletion {
+        if captured_hash == target.preimage_sha256 {
+            match current.as_deref() {
+                None if deletion_committed => {
+                    std::fs::remove_file(&capture).map_err(TransitionError::Io)?;
+                    return Ok(CaptureReconciliation::DeletionCommitted);
+                }
+                None => {
+                    return match restore_capture_no_replace(&capture, path) {
+                        Ok(()) => Err(message(format!(
+                            "pending transition deletion target {:?} moved aside before its deletion commit; captured content was restored",
+                            target.path
+                        ))),
+                        Err(err) => Err(message(format!(
+                            "pending transition deletion target {:?} moved aside before its deletion commit; captured content is preserved in {} and could not be restored: {err}",
+                            target.path,
+                            capture.display()
+                        ))),
+                    }
+                }
+                Some(_) => {
+                    return Err(message(format!(
+                        "pending transition deletion target {:?} exists concurrently with captured preimage {}; reconcile {} manually",
+                        target.path,
+                        capture.display(),
+                        path.display()
+                    )))
+                }
+            }
+        }
+        if current.is_none() {
+            match restore_capture_no_replace(&capture, path) {
+                Ok(()) => {
+                    return Err(message(format!(
+                        "pending transition deletion target {:?} changed before interruption; captured content was restored",
+                        target.path
+                    )))
+                }
+                Err(err) => {
+                    return Err(message(format!(
+                        "pending transition deletion target {:?} changed before interruption; captured content is preserved in {} and could not be restored: {err}",
+                        target.path,
+                        capture.display()
+                    )))
+                }
+            }
+        }
+        return Err(message(format!(
+            "pending transition deletion target {:?} has an unreconciled captured file {}; reconcile it manually",
+            target.path,
+            capture.display()
+        )));
+    }
+
+    if creation {
+        if current.is_none() || current.as_deref() == Some(target.target_sha256.as_str()) {
+            std::fs::remove_file(&capture).map_err(TransitionError::Io)?;
+            return Ok(CaptureReconciliation::Clean);
+        }
+        return Err(message(format!(
+            "pending transition creation target {:?} changed while a temporary file remained at {}",
+            target.path,
+            capture.display()
+        )));
+    }
+
+    if captured_hash == target.target_sha256 {
+        // The deterministic capture is published only after the replacement is
+        // fully synced. Target bytes therefore cannot represent captured user
+        // content; they are either pre-exchange staging or the exact no-op
+        // content already represented by the journal.
+        std::fs::remove_file(&capture).map_err(TransitionError::Io)?;
+        return Ok(CaptureReconciliation::Clean);
+    }
+    if captured_hash == target.preimage_sha256
+        && matches!(
+            current.as_deref(),
+            Some(current)
+                if current == target.target_sha256 || current == target.preimage_sha256
+        )
+    {
+        // Either the exchange succeeded and this is the clean captured
+        // preimage, or the canonical file was restored byte-for-byte. Removing
+        // the duplicate capture cannot erase distinct user content.
+        std::fs::remove_file(&capture).map_err(TransitionError::Io)?;
+        return Ok(CaptureReconciliation::Clean);
+    }
+    Err(message(format!(
+        "pending transition target {:?} has captured content in {} that does not match a complete staged replacement or clean preimage; reconcile it manually",
+        target.path,
+        capture.display()
+    )))
+}
+
+fn create_transition_temp_file(path: &Path, contents: &[u8]) -> Result<PathBuf, TransitionError> {
     let dir = path
         .parent()
         .ok_or_else(|| message("target path has no parent"))?;
@@ -588,7 +884,12 @@ pub fn write_transition_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(),
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .ok_or_else(|| message("target path has no file name"))?;
-    let mut temporary_path = None;
+    let file_name = if file_name.len() <= 160 {
+        file_name
+    } else {
+        let digest = transition_sha256(file_name.as_bytes());
+        format!("long-name-{}", &digest[7..31])
+    };
     for attempt in 0..64 {
         let candidate = dir.join(format!(
             ".{file_name}.{}.{}.tmp",
@@ -607,18 +908,110 @@ pub fn write_transition_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(),
                 file.write_all(contents)?;
                 file.sync_all()?;
                 drop(file);
-                temporary_path = Some(candidate);
-                break;
+                return Ok(candidate);
             }
             Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(source) => return Err(source.into()),
         }
     }
-    let Some(temporary_path) = temporary_path else {
-        return Err(message(
-            "create transition temporary file: exhausted attempts",
-        ));
+    Err(message(
+        "create transition temporary file: exhausted attempts",
+    ))
+}
+
+fn path_cstring(path: &Path) -> Result<std::ffi::CString, TransitionError> {
+    std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|source| {
+        message(format!(
+            "encode transition path {}: {source}",
+            path.display()
+        ))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn atomic_exchange_paths(first: &Path, second: &Path) -> Result<(), TransitionError> {
+    let first = path_cstring(first)?;
+    let second = path_cstring(second)?;
+    // SAFETY: both CStrings live for the duration of the syscall and refer to
+    // paths in the same directory. renameat2 does not retain the pointers.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            first.as_ptr(),
+            libc::AT_FDCWD,
+            second.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
     };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn atomic_exchange_paths(first: &Path, second: &Path) -> Result<(), TransitionError> {
+    let first = path_cstring(first)?;
+    let second = path_cstring(second)?;
+    // SAFETY: both CStrings live for the duration of the syscall and refer to
+    // paths in the same directory. renamex_np does not retain the pointers.
+    let rc = unsafe { libc::renamex_np(first.as_ptr(), second.as_ptr(), libc::RENAME_SWAP) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn atomic_exchange_paths(_first: &Path, _second: &Path) -> Result<(), TransitionError> {
+    Err(message(
+        "atomic path exchange is unsupported on this platform",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn atomic_rename_noreplace(from: &Path, to: &Path) -> Result<(), TransitionError> {
+    let from = path_cstring(from)?;
+    let to = path_cstring(to)?;
+    // SAFETY: both CStrings live for the duration of the syscall and refer to
+    // paths in the same directory. renameat2 does not retain the pointers.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn atomic_rename_noreplace(from: &Path, to: &Path) -> Result<(), TransitionError> {
+    let from = path_cstring(from)?;
+    let to = path_cstring(to)?;
+    // SAFETY: both CStrings live for the duration of the syscall and refer to
+    // paths in the same directory. renamex_np does not retain the pointers.
+    let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn atomic_rename_noreplace(_from: &Path, _to: &Path) -> Result<(), TransitionError> {
+    Err(message(
+        "atomic no-replace rename is unsupported on this platform",
+    ))
+}
+
+pub fn write_transition_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), TransitionError> {
+    let temporary_path = create_transition_temp_file(path, contents)?;
     let result = (|| -> Result<(), TransitionError> {
         std::fs::rename(&temporary_path, path)?;
         ensure_file_mode(path, RUNTIME_METADATA_MODE)?;
@@ -628,6 +1021,172 @@ pub fn write_transition_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(),
         let _ = std::fs::remove_file(&temporary_path);
     }
     result
+}
+
+/// Atomically exchanges the target with a fully written replacement, then
+/// validates the captured inode's bytes. Validation after the exchange is the
+/// point: because the exchange itself is atomic, the captured path is exactly
+/// what occupied the target at the replacement instant. A mismatch means a
+/// non-cooperating writer changed the target after the earlier preimage check;
+/// restore that captured content best-effort and fail the transition instead
+/// of silently erasing it.
+fn write_transition_bytes_if_preimage(
+    path: &Path,
+    contents: &[u8],
+    preimage_sha256: &str,
+    operation_id: &str,
+) -> Result<(), TransitionError> {
+    if preimage_sha256 == TRANSITION_PREIMAGE_MISSING {
+        let temporary_path = create_transition_temp_file(path, contents)?;
+        let result = (|| -> Result<(), TransitionError> {
+            std::fs::hard_link(&temporary_path, path).map_err(|err| {
+                message(format!(
+                    "publish new transition target {:?} without replacing existing content: {err}",
+                    path.file_name().unwrap_or_default()
+                ))
+            })?;
+            ensure_file_mode(path, RUNTIME_METADATA_MODE)?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(&temporary_path);
+        return result;
+    }
+
+    let replacement = transition_capture_path(path, operation_id)?;
+    publish_capture_file(&replacement, path, contents)?;
+    let replacement_hash = transition_sha256(contents);
+    let mut exchanged = false;
+    let result = (|| -> Result<(), TransitionError> {
+        run_workspace_generation_test_hook(WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE);
+        atomic_exchange_paths(&replacement, path).map_err(|err| {
+            let unsupported = matches!(
+                &err,
+                TransitionError::Io(source)
+                    if matches!(source.raw_os_error(), Some(22 | 38 | 45 | 95))
+            );
+            let detail = if unsupported {
+                format!(
+                    "{err}; filesystem does not support atomic path exchange; refusing a non-atomic trusted transition"
+                )
+            } else {
+                err.to_string()
+            };
+            message(format!(
+                "exchange transition target {:?}: {detail}",
+                path.file_name().unwrap_or_default()
+            ))
+        })?;
+        exchanged = true;
+        let captured = std::fs::read(&replacement).map_err(|err| {
+            message(format!(
+                "read captured transition preimage {:?}: {err}",
+                path.file_name().unwrap_or_default()
+            ))
+        })?;
+        if transition_sha256(&captured) != preimage_sha256 {
+            let restore = atomic_exchange_paths(&replacement, path);
+            if restore.is_err() {
+                // Keep the captured inode as a temporary file when the swap-back
+                // fails; deleting it here would destroy the only copy of the
+                // concurrent write we are refusing to overwrite.
+                return Err(message(format!(
+                    "pending transition target {:?} changed during atomic replacement; captured content could not be restored and was left in {}",
+                    path.file_name().unwrap_or_default(),
+                    replacement.display()
+                )));
+            }
+            let leftover = std::fs::read(&replacement).unwrap_or_default();
+            if transition_sha256(&leftover) == replacement_hash {
+                let _ = std::fs::remove_file(&replacement);
+                return Err(message(format!(
+                    "pending transition target {:?} changed during atomic replacement; captured content was restored",
+                    path.file_name().unwrap_or_default()
+                )));
+            }
+            return Err(message(format!(
+                "pending transition target {:?} changed during atomic replacement; captured content was restored and a newer replacement is preserved in {}",
+                path.file_name().unwrap_or_default(),
+                replacement.display()
+            )));
+        }
+        ensure_file_mode(path, RUNTIME_METADATA_MODE)?;
+        Ok(())
+    })();
+    if result.is_ok() || !exchanged {
+        let _ = std::fs::remove_file(&replacement);
+    }
+    result
+}
+
+fn delete_transition_file_if_preimage(
+    paths: &Paths,
+    workspace: &str,
+    path: &Path,
+    preimage_sha256: &str,
+    operation_id: &str,
+) -> Result<(), TransitionError> {
+    let capture = transition_capture_path(path, operation_id)?;
+    if capture.exists() {
+        return Err(message(format!(
+            "transition capture path {} already exists",
+            capture.display()
+        )));
+    }
+    run_workspace_generation_test_hook(WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE);
+    std::fs::rename(path, &capture).map_err(|err| {
+        message(format!(
+            "move transition deletion target {:?} aside: {err}",
+            path.file_name().unwrap_or_default()
+        ))
+    })?;
+    let captured = std::fs::read(&capture).map_err(|err| {
+        message(format!(
+            "read captured transition deletion preimage {:?}: {err}",
+            path.file_name().unwrap_or_default()
+        ))
+    })?;
+    if transition_sha256(&captured) != preimage_sha256 {
+        if path.exists() {
+            return Err(message(format!(
+                "pending transition deletion target {:?} changed before deletion and a newer file exists; captured content is preserved in {}",
+                path.file_name().unwrap_or_default(),
+                capture.display()
+            )));
+        }
+        return match restore_capture_no_replace(&capture, path) {
+            Ok(()) => Err(message(format!(
+                "pending transition deletion target {:?} changed before deletion; captured content was restored",
+                path.file_name().unwrap_or_default()
+            ))),
+            Err(err) => Err(message(format!(
+                "pending transition deletion target {:?} changed before deletion; captured content is preserved in {} and could not be restored: {err}",
+                path.file_name().unwrap_or_default(),
+                capture.display()
+            ))),
+        };
+    }
+    let marker = deletion_commit_marker_path(paths, workspace, operation_id, path)?;
+    if let Err(err) = write_deletion_commit_marker(&marker) {
+        if path.exists() {
+            return Err(message(format!(
+                "record committed deletion for {:?}: {err}; captured content is preserved in {}",
+                path.file_name().unwrap_or_default(),
+                capture.display()
+            )));
+        }
+        let _ = restore_capture_no_replace(&capture, path);
+        return Err(message(format!(
+            "record committed deletion for {:?}: {err}",
+            path.file_name().unwrap_or_default()
+        )));
+    }
+    std::fs::remove_file(&capture).map_err(|err| {
+        message(format!(
+            "delete captured transition target {:?}: {err}",
+            path.file_name().unwrap_or_default()
+        ))
+    })?;
+    Ok(())
 }
 
 mod base64_bytes {

@@ -104,6 +104,31 @@ pub fn structural_findings_at(
                     }
                 }
             }
+            // Coverage lint is advisory only after a workspace opts in by
+            // creating a registry. A trusted-scan failure is already reported
+            // by doctor's trust/head checks; it must not abort diagnostics.
+            let registry_present =
+                resolve_workspace_path(paths, workspace, crate::ontology::SUBJECTS_PATH)
+                    .is_ok_and(|path| path.symlink_metadata().is_ok());
+            if registry_present {
+                if let Ok(trusted) =
+                    ClaimStore::new(paths.clone()).scan_workspace_trusted(workspace)
+                {
+                    let coverage = crate::ontology_coverage::compute(&trusted.claims, &registry, 0);
+                    if coverage.approved_claims_without_subject_count > 0 {
+                        findings.push(format!(
+                            "warning: {} approved claims have no resolved ontology subject",
+                            coverage.approved_claims_without_subject_count
+                        ));
+                    }
+                    if coverage.unused_subject_count > 0 {
+                        findings.push(format!(
+                            "warning: {} ontology subjects are not used by any approved claim",
+                            coverage.unused_subject_count
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -279,6 +304,7 @@ mod tests {
         assert_eq!(
             findings,
             vec![
+                "warning: 2 ontology subjects are not used by any approved claim".to_string(),
                 "warning: claim clm_fedcba9876543210fedcba9876543210 about \"release-policy\" is not a subject or alias in ontology/subjects.yaml".to_string(),
                 "warning: ontology/subjects.yaml: subject \"broken\" kind \"widget\" is not one of system, component, concept, tool, team, project".to_string(),
             ],

@@ -1296,6 +1296,13 @@ fn doctor_next_action_keeps_reindex_for_unseeded_on_a_stale_index() {
         "{findings:?}"
     );
     assert_eq!(next_action, "zbrain reindex", "{findings:?}");
+    let ontology = fx.paths.workspaces_dir.join(WS).join("ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    std::fs::write(
+        ontology.join("subjects.yaml"),
+        "version: 1\nsubjects:\n  alpha:\n    kind: system\n",
+    )
+    .unwrap();
     Cli::new(&fx, t(5, 10))
         .run(&["reindex", "--workspace", WS])
         .unwrap();

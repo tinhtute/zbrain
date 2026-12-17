@@ -4,6 +4,7 @@
 //! claim_lifecycle, campaign_begin/next/submit_draft) over the canonical
 //! claims, evidence, approval, and campaign stores.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -259,6 +260,10 @@ impl ZbrainRegistry {
                     limit: 10,
                     embedding: arguments
                         .get("embedding")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    ontology: arguments
+                        .get("ontology")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                     after: arguments
@@ -893,7 +898,12 @@ impl ZbrainRegistry {
                 .values()
                 .map(|subject| subject.aliases.len())
                 .sum::<usize>();
-            let output = serde_json::json!({
+            let (coverage, coverage_problem) =
+                match crate::ontology_coverage::load(&self.paths, &workspace) {
+                    Ok(coverage) => (Some(coverage), String::new()),
+                    Err(error) => (None, error.to_string()),
+                };
+            let mut output = serde_json::json!({
                 "schema_version": 1,
                 "workspace": workspace,
                 "registry_present": std::fs::symlink_metadata(registry_path).is_ok(),
@@ -907,6 +917,190 @@ impl ZbrainRegistry {
                 "evaluation_count": competency.evaluation.len(),
                 "discovery_input_count": competency.discovery_inputs.len(),
                 "competency_problems": competency.problems,
+                "coverage": coverage,
+            });
+            if !coverage_problem.is_empty() {
+                output["coverage_problem"] = serde_json::json!(coverage_problem);
+            }
+            Ok(serialized_json_result(&output))
+        })
+    }
+
+    /// Bounded read-only inspection of advisory subject navigation. Claim
+    /// candidates are revalidated before they are identified; the links
+    /// themselves never become trusted evidence.
+    fn run_ontology_query(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
+        self.run_tool(arguments, &ONTOLOGY_QUERY_INPUT, |arguments| {
+            let workspace = match self.resolve_workspace(
+                arguments
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let subject_query = arguments
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let numeric = |name: &str, default: usize| -> Result<usize, String> {
+                let Some(value) = arguments.get(name) else {
+                    return Ok(default);
+                };
+                let magnitude = if let Some(value) = value.as_u64() {
+                    if value < 1 {
+                        return Err(format!("{name} must be positive"));
+                    }
+                    value as u128
+                } else if let Some(value) = value.as_i64() {
+                    if value < 1 {
+                        return Err(format!("{name} must be positive"));
+                    }
+                    value as u128
+                } else if let Some(value) = value.as_f64() {
+                    if !value.is_finite() || value.fract() != 0.0 {
+                        return Err(format!("{name} must be an integer"));
+                    }
+                    if value < 1.0 {
+                        return Err(format!("{name} must be positive"));
+                    }
+                    value as u128
+                } else {
+                    return Err(format!("{name} must be an integer"));
+                };
+                Ok(usize::try_from(magnitude).unwrap_or(usize::MAX))
+            };
+            let max_depth = match numeric("max_depth", crate::ontology_graph::DEFAULT_MAX_DEPTH) {
+                Ok(value) => value,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let max_fanout = match numeric("max_fanout", crate::ontology_graph::DEFAULT_MAX_FANOUT)
+            {
+                Ok(value) => value,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let options = crate::ontology_graph::TraversalOptions::bounded(max_depth, max_fanout);
+
+            let idx = IndexStore::new(self.paths.clone());
+            // Read-only inspection must not create workspace state merely by
+            // probing a workspace that was never indexed.
+            let lock_path =
+                match crate::coordination::coordination_lock_path(&self.paths, &workspace) {
+                    Ok(path) => path,
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                };
+            if lock_path.symlink_metadata().is_err() {
+                return Ok(is_error_result(&format!(
+                    "workspace {workspace:?} index does not exist; run zbrain reindex"
+                )));
+            }
+            let _lock =
+                match crate::coordination::acquire_workspace_lock(&self.paths, &workspace, false) {
+                    Ok(lock) => lock,
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                };
+            let (manifest, live_set) = match idx.check_fresh_unlocked_verified(&workspace) {
+                Ok(verified) => verified,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let terminations = match crate::query::load_terminations(&workspace, live_set.as_ref())
+            {
+                Ok(terminations) => terminations,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let registry = match crate::ontology::Registry::load_indexed(&self.paths, &workspace) {
+                Ok(registry) => registry,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let graph = match idx.graph_unlocked(&workspace) {
+                Ok(graph) => graph,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let seeds = crate::ontology_graph::subject_seeds_for_query(&registry, &subject_query);
+            let traversal = crate::ontology_graph::traverse_subject_graph(&graph, &seeds, options);
+
+            let candidate_ids: Vec<String> = traversal
+                .claim_candidates
+                .iter()
+                .map(|candidate| candidate.claim_id.clone())
+                .collect();
+            let mut rows_by_id: BTreeMap<String, crate::index::IndexedClaim> = BTreeMap::new();
+            for chunk in candidate_ids.chunks(256) {
+                match idx.claims_by_ids_with_statuses_unlocked(
+                    &workspace,
+                    chunk,
+                    &[CLAIM_STATUS_APPROVED.to_string()],
+                ) {
+                    Ok(rows) => {
+                        for row in rows {
+                            rows_by_id.insert(row.id.clone(), row);
+                        }
+                    }
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                }
+            }
+            let mut supporting_claims = Vec::new();
+            for candidate in &traversal.claim_candidates {
+                let Some(row) = rows_by_id.get(&candidate.claim_id) else {
+                    continue;
+                };
+                match crate::query::trusted_claim_now(
+                    &self.paths,
+                    &workspace,
+                    &manifest,
+                    &terminations,
+                    row,
+                ) {
+                    Ok(Some(canonical)) => supporting_claims.push(serde_json::json!({
+                        "id": canonical.id,
+                        "title": canonical.title,
+                        "path": row.path,
+                        "subject": candidate.subject,
+                        "depth": candidate.depth,
+                    })),
+                    Ok(None) => {}
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                }
+            }
+            let subjects: Vec<_> = traversal
+                .subjects
+                .iter()
+                .map(|subject| {
+                    let registered = registry.subjects.get(&subject.slug);
+                    serde_json::json!({
+                        "slug": subject.slug,
+                        "kind": registered.map(|subject| subject.kind.as_str()).unwrap_or(""),
+                        "depth": subject.depth,
+                    })
+                })
+                .collect();
+            let edges: Vec<_> = traversal
+                .edges
+                .iter()
+                .map(|edge| {
+                    serde_json::json!({
+                        "source": edge.source,
+                        "target": edge.target,
+                        "kind": edge.kind,
+                        "direction": edge.direction,
+                        "depth": edge.depth,
+                        "advisory": true,
+                    })
+                })
+                .collect();
+            let output = serde_json::json!({
+                "schema_version": 1,
+                "workspace": workspace,
+                "subject_query": subject_query,
+                "matches": seeds,
+                "max_depth": options.max_depth(),
+                "max_fanout": options.max_fanout(),
+                "advisory": true,
+                "subjects": subjects,
+                "edges": edges,
+                "supporting_claims": supporting_claims,
             });
             Ok(serialized_json_result(&output))
         })
@@ -1253,6 +1447,11 @@ impl ToolRegistry for ZbrainRegistry {
                 name: "ontology_next".to_string(),
             },
             ToolEntry {
+                description: Some("Inspect bounded advisory ontology subject links and verified supporting claim identities without elevating them to trusted evidence.".to_string()),
+                input_schema: ontology_query_input_schema(),
+                name: "ontology_query".to_string(),
+            },
+            ToolEntry {
                 description: Some("Report workspace-local ontology registry, profile, and competency-question health.".to_string()),
                 input_schema: ontology_status_input_schema(),
                 name: "ontology_status".to_string(),
@@ -1296,6 +1495,7 @@ impl ToolRegistry for ZbrainRegistry {
             "ontology_begin" => self.run_ontology_begin(arguments),
             "ontology_diff" => self.run_ontology_diff(arguments),
             "ontology_next" => self.run_ontology_next(arguments),
+            "ontology_query" => self.run_ontology_query(arguments),
             "ontology_status" => self.run_ontology_status(arguments),
             "ontology_submit" => self.run_ontology_submit(arguments),
             "workspace_current" => self.run_workspace_current(arguments),
@@ -1434,6 +1634,14 @@ fn integer_property(description: &str) -> OrderedJson {
     ])
 }
 
+fn positive_integer_property(description: &str) -> OrderedJson {
+    OrderedJson::object(vec![
+        ("type", OrderedJson::string("integer")),
+        ("description", OrderedJson::string(description)),
+        ("minimum", OrderedJson::Int(1)),
+    ])
+}
+
 fn object_property(description: &str) -> OrderedJson {
     OrderedJson::object(vec![
         ("type", OrderedJson::string("object")),
@@ -1540,6 +1748,7 @@ const MEMORY_ASK_INPUT: ToolInput = ToolInput {
         ("workspace", PropertyKind::String),
         ("include", PropertyKind::StringArray),
         ("embedding", PropertyKind::Boolean),
+        ("ontology", PropertyKind::Boolean),
         ("after", PropertyKind::String),
         ("before", PropertyKind::String),
         ("as_of", PropertyKind::String),
@@ -1561,6 +1770,10 @@ fn memory_ask_input_schema() -> OrderedJson {
             (
                 "embedding",
                 boolean_property("enable local hybrid embedding retrieval; defaults to false"),
+            ),
+            (
+                "ontology",
+                boolean_property("enable bounded advisory ontology expansion; defaults to false"),
             ),
             (
                 "after",
@@ -1796,6 +2009,40 @@ fn campaign_submit_input_schema() -> OrderedJson {
             ("body", string_property("claim body for this draft")),
         ],
         &["run_id", "index", "body"],
+    )
+}
+
+const ONTOLOGY_QUERY_INPUT: ToolInput = ToolInput {
+    required: &["subject"],
+    properties: &[
+        ("workspace", PropertyKind::String),
+        ("subject", PropertyKind::String),
+        ("max_depth", PropertyKind::Integer),
+        ("max_fanout", PropertyKind::Integer),
+    ],
+};
+
+fn ontology_query_input_schema() -> OrderedJson {
+    input_schema(
+        vec![
+            (
+                "workspace",
+                string_property("workspace to inspect; defaults to the current workspace"),
+            ),
+            (
+                "subject",
+                string_property("subject slug, alias, or normalized subject query"),
+            ),
+            (
+                "max_depth",
+                positive_integer_property("maximum traversal depth; server-capped"),
+            ),
+            (
+                "max_fanout",
+                positive_integer_property("maximum per-subject fan-out; server-capped"),
+            ),
+        ],
+        &["subject"],
     )
 }
 
@@ -2259,7 +2506,7 @@ fn catalog_claim_json(claim: &crate::index::CatalogClaim) -> OrderedJson {
 /// null (`claims`, `gaps`, `promotion_candidates`), empty non-nil as `[]`
 /// (`conflicts`, `index`, `scopes.includes`), omitempty strings dropped.
 fn ask_response_json(response: &TrustedQueryResponse) -> OrderedJson {
-    OrderedJson::object(vec![
+    let mut entries = vec![
         ("schema_version", OrderedJson::Int(response.schema_version)),
         ("status", OrderedJson::string(&response.status)),
         ("query", OrderedJson::string(&response.query)),
@@ -2334,16 +2581,71 @@ fn ask_response_json(response: &TrustedQueryResponse) -> OrderedJson {
                 }
             },
         ),
+    ];
+    if let Some(ontology) = &response.ontology {
+        entries.push(("ontology", ontology_query_metadata_json(ontology)));
+    }
+    entries.push((
+        "index",
+        OrderedJson::Array(
+            response
+                .index
+                .iter()
+                .map(|metadata| {
+                    OrderedJson::object(vec![
+                        ("workspace", OrderedJson::string(&metadata.workspace)),
+                        ("fresh", OrderedJson::Bool(metadata.fresh)),
+                    ])
+                })
+                .collect(),
+        ),
+    ));
+    OrderedJson::object(entries)
+}
+
+fn ontology_query_metadata_json(metadata: &crate::query::QueryOntologyMetadata) -> OrderedJson {
+    OrderedJson::object(vec![
+        ("max_depth", OrderedJson::Int(metadata.max_depth as i64)),
+        ("max_fanout", OrderedJson::Int(metadata.max_fanout as i64)),
         (
-            "index",
+            "expanded_claim_ids",
             OrderedJson::Array(
-                response
-                    .index
+                metadata
+                    .expanded_claim_ids
                     .iter()
-                    .map(|metadata| {
+                    .map(OrderedJson::string)
+                    .collect(),
+            ),
+        ),
+        (
+            "workspaces",
+            OrderedJson::Array(
+                metadata
+                    .workspaces
+                    .iter()
+                    .map(|workspace| {
                         OrderedJson::object(vec![
-                            ("workspace", OrderedJson::string(&metadata.workspace)),
-                            ("fresh", OrderedJson::Bool(metadata.fresh)),
+                            ("workspace", OrderedJson::string(&workspace.workspace)),
+                            (
+                                "seed_subjects",
+                                OrderedJson::Array(
+                                    workspace
+                                        .seed_subjects
+                                        .iter()
+                                        .map(OrderedJson::string)
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "expanded_claim_ids",
+                                OrderedJson::Array(
+                                    workspace
+                                        .expanded_claim_ids
+                                        .iter()
+                                        .map(OrderedJson::string)
+                                        .collect(),
+                                ),
+                            ),
                         ])
                     })
                     .collect(),
@@ -3266,7 +3568,7 @@ mod tests {
     fn evidence_capture_is_the_registered_tool_with_exact_schema() {
         let fix = fixture("tool-schema");
         let tools = registry(&fix).tools();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 16);
         assert_eq!(
             tools
                 .iter()
@@ -3285,6 +3587,7 @@ mod tests {
                 "ontology_begin",
                 "ontology_diff",
                 "ontology_next",
+                "ontology_query",
                 "ontology_status",
                 "ontology_submit",
                 "workspace_current",
@@ -3304,6 +3607,18 @@ mod tests {
             capture.input_schema.compact(),
             r#"{"type":"object","properties":{"workspace":{"type":"string","description":"target workspace; defaults to the current workspace"},"file":{"type":"string","description":"local source file to snapshot"},"origin":{"type":"string","description":"origin URI or path recorded in the evidence metadata"},"media_type":{"type":"string","description":"optional media type"}},"required":["file","origin"],"additionalProperties":false}"#
         );
+        let query = tools
+            .iter()
+            .find(|tool| tool.name == "ontology_query")
+            .expect("ontology_query tool");
+        assert!(query
+            .input_schema
+            .compact()
+            .contains(r#""max_depth":{"type":"integer","description":"maximum traversal depth; server-capped","minimum":1}"#));
+        assert!(query
+            .input_schema
+            .compact()
+            .contains(r#""max_fanout":{"type":"integer","description":"maximum per-subject fan-out; server-capped","minimum":1}"#));
     }
 
     #[test]
@@ -3770,7 +4085,7 @@ mod tests {
         );
         assert_eq!(
             schema("memory_ask"),
-            r#"{"type":"object","properties":{"query":{"type":"string","description":"the trusted-memory query"},"workspace":{"type":"string","description":"workspace to query; defaults to the current workspace"},"include":{"type":["null","array"],"items":{"type":"string"},"description":"read-only secondary workspace to include"},"embedding":{"type":"boolean","description":"enable local hybrid embedding retrieval; defaults to false"},"after":{"type":"string","description":"filter claims verified/created at or after RFC3339 timestamp"},"before":{"type":"string","description":"filter claims verified/created at or before RFC3339 timestamp"},"as_of":{"type":"string","description":"reconstruct active memory state as of RFC3339 timestamp"}},"required":["query"],"additionalProperties":false}"#
+            r#"{"type":"object","properties":{"query":{"type":"string","description":"the trusted-memory query"},"workspace":{"type":"string","description":"workspace to query; defaults to the current workspace"},"include":{"type":["null","array"],"items":{"type":"string"},"description":"read-only secondary workspace to include"},"embedding":{"type":"boolean","description":"enable local hybrid embedding retrieval; defaults to false"},"ontology":{"type":"boolean","description":"enable bounded advisory ontology expansion; defaults to false"},"after":{"type":"string","description":"filter claims verified/created at or after RFC3339 timestamp"},"before":{"type":"string","description":"filter claims verified/created at or before RFC3339 timestamp"},"as_of":{"type":"string","description":"reconstruct active memory state as of RFC3339 timestamp"}},"required":["query"],"additionalProperties":false}"#
         );
         assert_eq!(
             schema("memory_status"),
