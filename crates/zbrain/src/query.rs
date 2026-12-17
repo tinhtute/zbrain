@@ -1168,20 +1168,56 @@ enum LexicalTerms {
 }
 
 fn lexical_terms(query: &str) -> LexicalTerms {
-    if query.trim().is_empty() || query.bytes().filter(|byte| *byte == b'"').count() % 2 != 0 {
+    if query.trim().is_empty() || !query.chars().any(|ch| !ch.is_whitespace() && ch != '"') {
         return LexicalTerms::Invalid;
     }
-    if !query.chars().any(|ch| !ch.is_whitespace() && ch != '"') {
-        return LexicalTerms::Invalid;
+
+    let bytes = query.as_bytes();
+    let mut index = 0;
+    let mut present = false;
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        if bytes[index] == b'"' {
+            let Some(end) = query[index + 1..].find('"') else {
+                return LexicalTerms::Invalid;
+            };
+            if !query[index + 1..index + 1 + end].trim().is_empty() {
+                present = true;
+            }
+            index += end + 2;
+            continue;
+        }
+
+        let mut end = index;
+        while end < bytes.len() && !bytes[end].is_ascii_whitespace() && bytes[end] != b'"' {
+            end += 1;
+        }
+        let raw = String::from_utf8_lossy(&bytes[index..end]).into_owned();
+        index = end;
+        let is_wildcard = raw.ends_with('*');
+        let base = if is_wildcard {
+            raw[..raw.len() - 1].to_string()
+        } else {
+            raw
+        };
+        let fields = crate::index::split_alnum(&base.to_lowercase());
+        if fields.iter().any(|field| field == "near") {
+            return LexicalTerms::Invalid;
+        }
+        if !fields.is_empty() {
+            present = true;
+        }
     }
-    let fields = crate::index::split_alnum(&query.to_lowercase());
-    if fields.iter().any(|field| field == "near") {
-        return LexicalTerms::Invalid;
-    }
-    if fields.is_empty() {
-        LexicalTerms::PunctuationOnly
-    } else {
+
+    if present {
         LexicalTerms::Present
+    } else {
+        LexicalTerms::PunctuationOnly
     }
 }
 

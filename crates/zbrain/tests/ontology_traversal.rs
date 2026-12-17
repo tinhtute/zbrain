@@ -690,3 +690,37 @@ fn invalid_queries_do_not_fall_through_to_ontology_expansion() {
     }
     assert_eq!(std::fs::read(&ledger).unwrap_or_default(), before);
 }
+
+#[test]
+fn quoted_near_and_symbol_queries_still_use_direct_lexical_matches() {
+    let fixture = fixture("quoted-lexical");
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000302",
+            "Quoted Lexical Fact",
+            "🧪 near miss lexical token",
+            &[],
+            "",
+        ),
+    );
+    reindex(&fixture);
+    for query in ["\"near miss\"", "\"🧪\""] {
+        let response = trusted_query(
+            &fixture.paths,
+            TrustedQueryOptions {
+                workspace: "research".into(),
+                query: query.into(),
+                limit: 10,
+                ontology: true,
+                ..TrustedQueryOptions::default()
+            },
+        )
+        .unwrap_or_else(|err| panic!("{query:?} failed: {err}"));
+        assert_eq!(
+            response.status, QUERY_STATUS_READY,
+            "{query:?}: {response:?}"
+        );
+        assert_eq!(ids(&response), ["clm_a0000000000000000000000000000302"]);
+    }
+}
