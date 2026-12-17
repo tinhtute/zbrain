@@ -663,3 +663,30 @@ fn temporal_ontology_expansion_reaches_claims_terminal_only_now() {
     let current = ask(&fixture, "query portal", true);
     assert_eq!(current.status, QUERY_STATUS_GAP);
 }
+
+#[test]
+fn invalid_queries_do_not_fall_through_to_ontology_expansion() {
+    let fixture = two_hop_fixture("invalid-query");
+    let ledger = fixture
+        .paths
+        .workspaces_dir
+        .join("research/.zbrain/gap-ledger.jsonl");
+    let before = std::fs::read(&ledger).unwrap_or_default();
+    for query in ["", "   ", "\"unclosed", "near"] {
+        assert!(
+            trusted_query(
+                &fixture.paths,
+                TrustedQueryOptions {
+                    workspace: "research".into(),
+                    query: query.into(),
+                    limit: 10,
+                    ontology: true,
+                    ..TrustedQueryOptions::default()
+                },
+            )
+            .is_err(),
+            "{query:?} unexpectedly accepted"
+        );
+    }
+    assert_eq!(std::fs::read(&ledger).unwrap_or_default(), before);
+}

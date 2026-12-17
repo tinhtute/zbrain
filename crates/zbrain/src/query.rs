@@ -295,9 +295,9 @@ pub(crate) fn trusted_query_unrecorded(
         let workspace_terminations = terminations
             .get(workspace)
             .expect("terminations captured for workspace");
-        let has_lexical_terms = !crate::index::fts5_query(&options.query).is_empty();
-        let mut approved = if has_lexical_terms {
-            idx.search_unlocked_internal(
+        let lexical_terms = lexical_terms(&options.query);
+        let mut approved = match lexical_terms {
+            LexicalTerms::Present => idx.search_unlocked_internal(
                 workspace,
                 SearchOptions {
                     query: options.query.clone(),
@@ -306,11 +306,9 @@ pub(crate) fn trusted_query_unrecorded(
                 },
                 false,
                 true,
-            )?
-        } else if options.ontology {
-            Vec::new()
-        } else {
-            return Err(IndexError::Message("query is required".to_string()));
+            )?,
+            LexicalTerms::PunctuationOnly if options.ontology => Vec::new(),
+            _ => return Err(IndexError::Message("query is required".to_string())),
         };
         if options.embedding {
             approved =
@@ -357,7 +355,7 @@ pub(crate) fn trusted_query_unrecorded(
                 expanded_claims.push((depth, query_claim));
             }
         }
-        let drafts = if has_lexical_terms {
+        let drafts = if lexical_terms == LexicalTerms::Present {
             idx.search_unlocked_internal(
                 workspace,
                 SearchOptions {
@@ -1159,6 +1157,31 @@ fn to_query_claim(workspace: &str, claim: &IndexedClaim) -> QueryClaim {
         score: claim.score,
         sources: None,
         contradicts: None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LexicalTerms {
+    Invalid,
+    Present,
+    PunctuationOnly,
+}
+
+fn lexical_terms(query: &str) -> LexicalTerms {
+    if query.trim().is_empty() || query.bytes().filter(|byte| *byte == b'"').count() % 2 != 0 {
+        return LexicalTerms::Invalid;
+    }
+    if !query.chars().any(|ch| !ch.is_whitespace() && ch != '"') {
+        return LexicalTerms::Invalid;
+    }
+    let fields = crate::index::split_alnum(&query.to_lowercase());
+    if fields.iter().any(|field| field == "near") {
+        return LexicalTerms::Invalid;
+    }
+    if fields.is_empty() {
+        LexicalTerms::PunctuationOnly
+    } else {
+        LexicalTerms::Present
     }
 }
 
