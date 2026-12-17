@@ -4,7 +4,10 @@
 
 use std::fmt::Write as _;
 
-use super::data::{read_source, source_name, Library, Search, SubjectDirectory, Viewer};
+use super::data::{
+    read_source, source_name, Library, OntologyProposalReview, OntologyRelationshipGraph, Search,
+    SubjectDirectory, Viewer,
+};
 use super::escape_html as esc;
 use crate::claims::{Claim, ClaimSource, CLAIM_BASIS_EVIDENCE};
 use crate::evidence::split_evidence_lines;
@@ -164,6 +167,12 @@ impl View<'_> {
         let mut document = String::from(
             "<main id=\"main\" class=\"doc\" tabindex=\"-1\">\n<article>\n<p class=\"kicker\">Ontology</p>\n<h1>Subject directory</h1>\n<p class=\"lead\">Subjects and aliases are advisory navigation metadata. They are not evidence and do not make a claim trusted.</p>\n",
         );
+        let _ = writeln!(
+            document,
+            "<p><a href=\"{}/ontology/graph\">Relationship graph</a> · <a href=\"{}/ontology/proposals\">Proposal review</a></p>",
+            self.base(),
+            self.base(),
+        );
         if !directory.index_fresh {
             document.push_str(
                 "<p class=\"warn\">The ontology index is missing, stale or unavailable. Counts below are live reader counts, but graph navigation may be out of date. Run <code>zbrain reindex</code>.</p>\n",
@@ -243,6 +252,304 @@ impl View<'_> {
         document.push_str("</article>\n</main>\n");
         self.shell(
             "Ontology subjects",
+            Section::Ontology,
+            Focus::Document,
+            &list,
+            &document,
+        )
+    }
+
+    /// Advisory subject relationships. Unlike the provenance graph, this
+    /// page never treats visual proximity or ontology edges as evidence.
+    pub fn ontology_graph(&self, graph: &OntologyRelationshipGraph) -> String {
+        let mut list = String::from(
+            "<section class=\"list\" aria-label=\"Ontology graph subjects\">\n<div class=\"list-head\"><h2>Subjects</h2><p>Advisory relationships</p></div>\n",
+        );
+        if graph.subjects.is_empty() {
+            list.push_str("<p class=\"list-empty\">No ontology subjects</p>\n");
+        } else {
+            list.push_str("<ul class=\"items\">\n");
+            for subject in &graph.subjects {
+                list.push_str(&item(
+                    &format!("#subject-detail-{}", esc(&subject.slug)),
+                    &subject.slug,
+                    "",
+                    &subject.slug,
+                    &format!(
+                        "{} · {}",
+                        subject.kind,
+                        count(subject.claims.len(), "visible claim", "visible claims")
+                    ),
+                    "",
+                ));
+            }
+            list.push_str("</ul>\n");
+        }
+        list.push_str("</section>\n");
+
+        let mut document = String::from(
+            "<main id=\"main\" class=\"doc\" tabindex=\"-1\">\n<article>\n<p class=\"kicker\">Ontology</p>\n<h1>Relationship graph</h1>\n<p class=\"lead\">Subject relationships are advisory navigation metadata. Direction is shown explicitly; these edges are not evidence and do not make a claim trusted.</p>\n",
+        );
+        let _ = writeln!(
+            document,
+            "<p><a href=\"{}/ontology\">Subject directory</a> · <a href=\"{}/ontology/proposals\">Proposal review</a></p>",
+            self.base(),
+            self.base(),
+        );
+        for problem in &graph.problems {
+            let _ = writeln!(document, "<p class=\"warn\">{}</p>", esc(problem));
+        }
+        if graph.subjects.is_empty() {
+            document.push_str(&state(
+                "graph",
+                "No ontology relationships",
+                if graph.registry_present {
+                    "The registry has no valid subjects or relationships yet."
+                } else {
+                    "This workspace has no ontology registry yet. The evidence graph remains available separately."
+                },
+                &[],
+            ));
+        } else {
+            document.push_str("<section class=\"card\"><div class=\"card-head\"><div><strong>Subject relationships</strong><span>directional advisory edges</span></div></div>\n");
+            if graph.relationships.is_empty() {
+                document.push_str(
+                    "<div class=\"card-note\">No subject relationships are registered.</div>\n",
+                );
+            } else {
+                document.push_str("<ul class=\"items relationship-edges\">\n");
+                for edge in &graph.relationships {
+                    let _ = writeln!(
+                        document,
+                        "<li class=\"edge-{}\"><code>{}</code> <strong>{}</strong> <span aria-label=\"points to\">→</span> <strong>{}</strong></li>",
+                        esc(&edge.kind.replace('_', "-")),
+                        esc(&edge.kind),
+                        esc(&edge.source),
+                        esc(&edge.target),
+                    );
+                }
+                document.push_str("</ul>\n");
+            }
+            document.push_str("</section>\n");
+            for subject in &graph.subjects {
+                let detail_id = format!("subject-detail-{}", esc(&subject.slug));
+                let _ = writeln!(
+                    document,
+                    "<section class=\"card\" id=\"{}\"><div class=\"card-head\"><div><strong>{}</strong><span>{} · {}</span></div></div>",
+                    detail_id,
+                    esc(&subject.slug),
+                    esc(&subject.kind),
+                    count(subject.claims.len(), "visible claim", "visible claims"),
+                );
+                if subject.claims.is_empty() {
+                    document.push_str("<div class=\"card-note\">No visible verified claim is linked to this subject.</div>\n</section>\n");
+                } else {
+                    document.push_str("<div class=\"card-note\"><b>Visible verified claims:</b> ");
+                    for (index, claim) in subject.claims.iter().enumerate() {
+                        if index > 0 {
+                            document.push(' ');
+                        }
+                        let _ = write!(
+                            document,
+                            "<a href=\"{}/claim/{}\">{}</a>",
+                            self.base(),
+                            esc(&claim.id),
+                            esc(&claim.title),
+                        );
+                    }
+                    document.push_str("</div>\n</section>\n");
+                }
+            }
+        }
+        document.push_str("</article>\n</main>\n");
+        self.shell(
+            "Ontology relationship graph",
+            Section::Ontology,
+            Focus::Document,
+            &list,
+            &document,
+        )
+    }
+
+    /// Redacted local proposal review. This page is deliberately status and
+    /// metadata only: owner approval, application and rollback remain CLI-only.
+    pub fn ontology_proposals(&self, review: &OntologyProposalReview) -> String {
+        let mut list = String::from(
+            "<section class=\"list\" aria-label=\"Ontology proposals\">\n<div class=\"list-head\"><h2>Proposals</h2><p>Read-only local review</p></div>\n",
+        );
+        if review.proposals.is_empty() {
+            list.push_str("<p class=\"list-empty\">No ontology proposals</p>\n");
+        } else {
+            list.push_str("<ul class=\"items\">\n");
+            for proposal in &review.proposals {
+                let status = if proposal.stale {
+                    "stale"
+                } else {
+                    proposal.status.as_str()
+                };
+                list.push_str(&item(
+                    &format!("#proposal-detail-{}", esc(&proposal.id)),
+                    &proposal.id,
+                    "",
+                    &proposal.id,
+                    &format!("{} · {}", status, proposal.updated_at),
+                    "",
+                ));
+            }
+            list.push_str("</ul>\n");
+        }
+        list.push_str("</section>\n");
+
+        let mut document = String::from(
+            "<main id=\"main\" class=\"doc\" tabindex=\"-1\">\n<article>\n<p class=\"kicker\">Ontology</p>\n<h1>Proposal review</h1>\n<p class=\"lead\">Proposal metadata, semantic diffs, conflicts, status, digests and timestamps are shown locally. This reader has no mutation controls and never renders revision byte payloads, trusted claim bodies or evidence content.</p>\n",
+        );
+        let _ = writeln!(
+            document,
+            "<p><a href=\"{}/ontology\">Subject directory</a> · <a href=\"{}/ontology/graph\">Relationship graph</a></p>",
+            self.base(),
+            self.base(),
+        );
+        if !review.base_digest_available {
+            document.push_str("<p class=\"warn\">The current proposal base digest is unavailable, so staleness cannot be recomputed. Stored status is still shown.</p>\n");
+        }
+        if review.proposals.is_empty() {
+            document.push_str(&state(
+                "draft",
+                "No ontology proposals",
+                "Structured proposals staged through MCP appear here for local inspection. Owner review and application remain command-line actions.",
+                &[],
+            ));
+        } else {
+            for proposal in &review.proposals {
+                let detail_id = format!("proposal-detail-{}", esc(&proposal.id));
+                let shown_status = if proposal.stale {
+                    format!("{} · stale", proposal.status)
+                } else {
+                    proposal.status.clone()
+                };
+                let _ = writeln!(
+                    document,
+                    "<section class=\"card\" id=\"{}\"><div class=\"card-head\"><div><strong>{}</strong><span>{}</span></div></div>\n<div class=\"card-note\"><b>Status:</b> {}<br><b>Digest:</b> <code>{}</code><br><b>Base digest:</b> <code>{}</code><br><b>Created:</b> {}<br><b>Updated:</b> {}<br><b>Source:</b> agent {}, campaign {}, batch {}, {}</div>",
+                    detail_id,
+                    esc(&proposal.id),
+                    esc(&shown_status),
+                    esc(&shown_status),
+                    esc(&proposal.digest),
+                    esc(&proposal.base_digest),
+                    esc(&proposal.created_at),
+                    esc(&proposal.updated_at),
+                    esc(if proposal.source_agent.is_empty() { "unknown" } else { &proposal.source_agent }),
+                    esc(if proposal.source_campaign_id.is_empty() { "none" } else { &proposal.source_campaign_id }),
+                    esc(if proposal.source_batch_id.is_empty() { "none" } else { &proposal.source_batch_id }),
+                    count(proposal.source_claim_count, "source claim", "source claims"),
+                );
+                document.push_str("<h3>Semantic changes</h3>\n");
+                if proposal.changes.is_empty() {
+                    document.push_str("<p class=\"hint\">No effective semantic changes.</p>\n");
+                } else {
+                    document.push_str("<ul>\n");
+                    for change in &proposal.changes {
+                        let mut text = format!("{} {}", change.operation, change.subject);
+                        if !change.field.is_empty() {
+                            text.push_str(&format!(" {}={}", change.field, change.value));
+                        }
+                        if !change.claim_id.is_empty() {
+                            text.push_str(&format!(" claim {}", change.claim_id));
+                        }
+                        let _ = writeln!(document, "<li>{}</li>", esc(&text));
+                    }
+                    document.push_str("</ul>\n");
+                }
+                if !proposal.noops.is_empty() {
+                    document.push_str("<h3>No-ops</h3>\n<ul>\n");
+                    for change in &proposal.noops {
+                        let mut text = format!("{} {}", change.operation, change.subject);
+                        if !change.field.is_empty() {
+                            text.push_str(&format!(" {}={}", change.field, change.value));
+                        }
+                        if !change.claim_id.is_empty() {
+                            text.push_str(&format!(" claim {}", change.claim_id));
+                        }
+                        let _ = writeln!(document, "<li>{}</li>", esc(&text));
+                    }
+                    document.push_str("</ul>\n");
+                }
+                document.push_str("<h3>Staged conflicts and validation issues</h3>\n");
+                if proposal.issues.is_empty() {
+                    document.push_str(
+                        "<p class=\"hint\">No recorded conflicts or validation issues.</p>\n",
+                    );
+                } else {
+                    document.push_str("<ul>\n");
+                    for issue in &proposal.issues {
+                        let _ = writeln!(
+                            document,
+                            "<li><code>{}</code> {}: {}</li>",
+                            esc(&issue.code),
+                            esc(&issue.target),
+                            esc(&issue.message),
+                        );
+                    }
+                    document.push_str("</ul>\n");
+                }
+                if matches!(proposal.status.as_str(), "pending" | "approved") {
+                    document.push_str("<h3>Current conflicts and validation issues</h3>\n");
+                    if !proposal.current_preview_available {
+                        document.push_str("<p class=\"warn\">The semantic diff cannot be recomputed against the current workspace state.</p>\n");
+                    } else if proposal.current_issues.is_empty() {
+                        document.push_str(
+                            "<p class=\"hint\">No current conflicts or validation issues.</p>\n",
+                        );
+                    } else {
+                        document.push_str("<ul>\n");
+                        for issue in &proposal.current_issues {
+                            let _ = writeln!(
+                                document,
+                                "<li><code>{}</code> {}: {}</li>",
+                                esc(&issue.code),
+                                esc(&issue.target),
+                                esc(&issue.message),
+                            );
+                        }
+                        document.push_str("</ul>\n");
+                    }
+                }
+                document.push_str("<h3>History</h3>\n");
+                if proposal.transitions.is_empty() {
+                    document.push_str("<p class=\"hint\">No owner transitions recorded; the proposal is still at its staged state.</p>\n");
+                } else {
+                    document.push_str("<ul>\n");
+                    for transition in &proposal.transitions {
+                        let _ = writeln!(
+                            document,
+                            "<li>{} → {} at {} by {}</li>",
+                            esc(&transition.from),
+                            esc(&transition.to),
+                            esc(&transition.at),
+                            esc(&transition.by),
+                        );
+                    }
+                    document.push_str("</ul>\n");
+                }
+                if !proposal.revision_targets.is_empty() {
+                    document.push_str("<h3>Recorded revision digests</h3>\n<ul>\n");
+                    for (path, before, after) in &proposal.revision_targets {
+                        let _ = writeln!(
+                            document,
+                            "<li>{} before <code>{}</code> after <code>{}</code></li>",
+                            esc(path),
+                            esc(before),
+                            esc(after),
+                        );
+                    }
+                    document.push_str("</ul>\n");
+                }
+                document.push_str("</section>\n");
+            }
+        }
+        document.push_str("</article>\n</main>\n");
+        self.shell(
+            "Ontology proposal review",
             Section::Ontology,
             Focus::Document,
             &list,

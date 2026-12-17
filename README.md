@@ -82,8 +82,10 @@ integration surfaces described in [`docs/trusted-agent-gateway-spec.md`](docs/tr
   challenge, walks the owner confirmation, and applies it.
 - `zbrain view` serves a read-only embedded viewer on `127.0.0.1` only: browse
   and search approved claims, read the sources they cite, and explore their
-  recorded relations as a graph. It shows the default workspace, or exactly
-  those named with `--workspace`.
+  recorded relations as a graph. Advisory ontology navigation stays separate
+  under `/w/<name>/ontology`, `/ontology/graph` and `/ontology/proposals`;
+  those pages are read-only and never expose approval or application controls.
+  It shows the default workspace, or exactly those named with `--workspace`.
 - `zbrain key init` creates the owner approval key (ADR 0002) at
   `$XDG_CONFIG_HOME/zbrain-keys` (fallback `~/.config/zbrain-keys`): directory
   `0700`, files `0600`, refusing symlinks, a path inside `ZBRAIN_HOME`, looser

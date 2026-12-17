@@ -239,6 +239,202 @@ pub(super) fn subject_directory(
     })
 }
 
+/// One visible claim linked from an advisory subject. The title is metadata
+/// for navigation to the claim page; no claim body is duplicated here.
+pub(super) struct VisibleSubjectClaim {
+    pub id: String,
+    pub title: String,
+}
+
+pub(super) struct OntologySubjectNode {
+    pub slug: String,
+    pub kind: String,
+    pub claims: Vec<VisibleSubjectClaim>,
+}
+
+pub(super) struct OntologyRelationship {
+    pub source: String,
+    pub target: String,
+    pub kind: String,
+}
+
+pub(super) struct OntologyRelationshipGraph {
+    pub registry_present: bool,
+    pub problems: Vec<String>,
+    pub subjects: Vec<OntologySubjectNode>,
+    pub relationships: Vec<OntologyRelationship>,
+}
+
+/// Reads the live advisory registry and links only claims already visible in
+/// this reader. Revoked, expired, draft, tampered and otherwise rejected
+/// claims are absent because they are absent from `library.claims`.
+pub(super) fn relationship_graph(
+    viewer: &Viewer,
+    library: &Library,
+) -> Result<OntologyRelationshipGraph, ReadFailure> {
+    let registry_path = crate::boundary::resolve_workspace_path(
+        &viewer.paths,
+        &library.workspace,
+        crate::ontology::SUBJECTS_PATH,
+    )
+    .map_err(|_| ReadFailure)?;
+    let registry = crate::ontology::Registry::load(&viewer.paths, &library.workspace)
+        .map_err(|_| ReadFailure)?;
+    let mut relationships = Vec::new();
+    let mut subjects = Vec::new();
+    for subject in registry.subjects.values() {
+        for target in &subject.part_of {
+            relationships.push(OntologyRelationship {
+                source: subject.slug.clone(),
+                target: target.clone(),
+                kind: "part_of".into(),
+            });
+        }
+        for target in &subject.depends_on {
+            relationships.push(OntologyRelationship {
+                source: subject.slug.clone(),
+                target: target.clone(),
+                kind: "depends_on".into(),
+            });
+        }
+        let mut claims = BTreeMap::new();
+        for claim in &library.claims {
+            if claim
+                .about
+                .iter()
+                .filter_map(|value| registry.resolve(value))
+                .any(|resolved| resolved.slug == subject.slug)
+            {
+                claims.insert(
+                    claim.id.clone(),
+                    VisibleSubjectClaim {
+                        id: claim.id.clone(),
+                        title: claim.title.clone(),
+                    },
+                );
+            }
+        }
+        subjects.push(OntologySubjectNode {
+            slug: subject.slug.clone(),
+            kind: subject.kind.clone(),
+            claims: claims.into_values().collect(),
+        });
+    }
+    Ok(OntologyRelationshipGraph {
+        registry_present: registry_path.symlink_metadata().is_ok(),
+        problems: registry.problems,
+        subjects,
+        relationships,
+    })
+}
+
+/// Redacted proposal review data. In particular this struct has no revision
+/// byte payloads, claim bodies, evidence snapshots, or mutation inputs.
+pub(super) struct RedactedProposal {
+    pub id: String,
+    pub status: String,
+    pub stale: bool,
+    pub digest: String,
+    pub base_digest: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub source_agent: String,
+    pub source_campaign_id: String,
+    pub source_batch_id: String,
+    pub source_claim_count: usize,
+    pub changes: Vec<crate::ontology_proposal::ProposalChange>,
+    pub noops: Vec<crate::ontology_proposal::ProposalChange>,
+    pub issues: Vec<crate::ontology_proposal::ValidationIssue>,
+    pub current_preview_available: bool,
+    pub current_issues: Vec<crate::ontology_proposal::ValidationIssue>,
+    pub transitions: Vec<crate::ontology_proposal::ProposalTransition>,
+    pub revision_targets: Vec<(String, String, String)>,
+}
+
+pub(super) struct OntologyProposalReview {
+    pub proposals: Vec<RedactedProposal>,
+    pub base_digest_available: bool,
+}
+
+/// Lists workspace-local proposal metadata without taking the coordination
+/// lock. The viewer never writes staging metadata, and application remains a
+/// CLI-only owner action.
+pub(super) fn proposal_review(
+    viewer: &Viewer,
+    workspace: &str,
+) -> Result<OntologyProposalReview, ReadFailure> {
+    let store = crate::ontology_proposal::ProposalStore::new(viewer.paths.clone());
+    let proposals = store
+        .list_proposals_unlocked(workspace)
+        .map_err(|_| ReadFailure)?;
+    let current_base =
+        crate::ontology_proposal::proposal_base_digest(&viewer.paths, workspace).ok();
+    let redacted = proposals
+        .into_iter()
+        .map(|proposal| {
+            let stale = matches!(
+                proposal.status.as_str(),
+                crate::ontology_proposal::PROPOSAL_STATUS_PENDING
+                    | crate::ontology_proposal::PROPOSAL_STATUS_APPROVED
+            ) && current_base
+                .as_ref()
+                .is_some_and(|current| *current != proposal.base_digest);
+            let current_preview = if matches!(
+                proposal.status.as_str(),
+                crate::ontology_proposal::PROPOSAL_STATUS_PENDING
+                    | crate::ontology_proposal::PROPOSAL_STATUS_APPROVED
+            ) {
+                crate::ontology_proposal::preview_proposal_operations(
+                    &viewer.paths,
+                    workspace,
+                    &proposal.source,
+                    &proposal.operations,
+                )
+                .ok()
+            } else {
+                None
+            };
+            let current_preview_available = current_preview.is_some();
+            let current_issues = current_preview
+                .map(|preview| preview.issues)
+                .unwrap_or_default();
+            RedactedProposal {
+                id: proposal.id,
+                status: proposal.status,
+                stale,
+                digest: proposal.digest,
+                base_digest: proposal.base_digest,
+                created_at: proposal.created_at,
+                updated_at: proposal.updated_at,
+                source_agent: proposal.source.agent,
+                source_campaign_id: proposal.source.campaign_id,
+                source_batch_id: proposal.source.batch_id,
+                source_claim_count: proposal.source.claim_ids.len(),
+                changes: proposal.preview.changes,
+                noops: proposal.preview.noops,
+                issues: proposal.preview.issues,
+                current_preview_available,
+                current_issues,
+                transitions: proposal.transitions,
+                revision_targets: proposal
+                    .revision
+                    .map(|revision| {
+                        revision
+                            .targets
+                            .into_iter()
+                            .map(|target| (target.path, target.before_sha256, target.after_sha256))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            }
+        })
+        .collect();
+    Ok(OntologyProposalReview {
+        proposals: redacted,
+        base_digest_available: current_base.is_some(),
+    })
+}
+
 /// Reads a cited snapshot and checks the returned bytes against the digest
 /// the owner signed in `source`.
 pub(super) fn read_source(

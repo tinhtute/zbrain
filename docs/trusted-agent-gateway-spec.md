@@ -191,6 +191,14 @@ The viewer trusts no more than `ask` does:
   still works. A search without a match is not recorded in the gap ledger.
 - A workspace that cannot be read is a `500` that points to `zbrain doctor`,
   not an empty list.
+- Ontology navigation is separate from the evidence graph: `/w/<name>/ontology`
+  is the subject directory, `/w/<name>/ontology/graph` shows directional
+  advisory `part_of`/`depends_on` edges plus links only to visible verified
+  claims, and `/w/<name>/ontology/proposals` shows redacted proposal metadata,
+  semantic diffs, current validation conflicts, status transitions and digests.
+  Proposal review has no mutation controls and never renders revision byte
+  payloads, trusted claim bodies, evidence content or another workspace's
+  proposal.
 
 ## Delivered implementation order
 
