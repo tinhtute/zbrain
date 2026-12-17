@@ -212,9 +212,6 @@ pub fn subject_seeds_for_query(registry: &Registry, query: &str) -> Vec<String> 
         return vec![subject.slug.clone()];
     }
     let query_words = normalized_words(query);
-    if query_words.is_empty() {
-        return Vec::new();
-    }
     registry
         .subjects
         .values()

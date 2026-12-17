@@ -406,6 +406,13 @@ subjects:
         serde_json::json!({"workspace":"research","subject":"++ guide"}),
     );
     assert_eq!(marker_longer["matches"], serde_json::json!(["marker"]));
+    for text in ["(++)", "++?", "(++) guide"] {
+        let enclosed = call(
+            &registry,
+            serde_json::json!({"workspace":"research","subject":text}),
+        );
+        assert_eq!(enclosed["matches"], serde_json::json!(["marker"]), "{text}");
+    }
 
     let collided = call(
         &registry,
