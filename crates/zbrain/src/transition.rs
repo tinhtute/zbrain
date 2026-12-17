@@ -14,7 +14,7 @@ use crate::coordination::{
     WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE,
     WORKSPACE_GENERATION_HOOK_TRANSITION_BEFORE_TARGET_VALIDATION,
 };
-use crate::paths::{ensure_file_mode, Paths, RUNTIME_METADATA_MODE};
+use crate::paths::{Paths, RUNTIME_METADATA_MODE};
 
 pub const TRANSITION_PREIMAGE_MISSING: &str = "sha256:missing";
 
@@ -176,56 +176,27 @@ pub fn write_pending_transition_unlocked(
         crate::paths::ensure_directory_mode(dir, crate::paths::RUNTIME_DIRECTORY_MODE)
             .map_err(|err| message(format!("create pending transition directory: {err}")))?;
     }
-    let dir = journal_path.parent().expect("journal path has parent");
-    let file_name = PENDING_TRANSITION_FILE_NAME;
-    let mut temporary_path = None;
-    for attempt in 0..64 {
-        let candidate = dir.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            attempt
-        ));
-        use std::os::unix::fs::OpenOptionsExt;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(RUNTIME_METADATA_MODE)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                use std::io::Write as _;
-                file.write_all(&encoded)
-                    .map_err(|err| message(format!("write pending transition journal: {err}")))?;
-                file.sync_all()
-                    .map_err(|err| message(format!("sync pending transition journal: {err}")))?;
-                drop(file);
-                temporary_path = Some(candidate);
-                break;
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(message(format!(
-                    "create pending transition temporary file: {source}"
-                )))
-            }
-        }
+    let mut temp = crate::atomic::create_sibling_temp(
+        &journal_path,
+        crate::atomic::AtomicOptions::metadata(RUNTIME_METADATA_MODE),
+    )
+    .map_err(|err| message(format!("create pending transition temporary file: {err}")))?;
+    if let Err(err) = std::io::Write::write_all(&mut temp.file, &encoded) {
+        crate::atomic::cleanup_sibling_temp(temp);
+        return Err(message(format!("write pending transition journal: {err}")));
     }
-    let Some(temporary_path) = temporary_path else {
-        return Err(message(
-            "create pending transition temporary file: exhausted attempts",
-        ));
-    };
-    let result = (|| -> Result<(), TransitionError> {
-        // hard_link fails when the destination exists, which makes the journal
-        // exclusive: a second publish while one is pending errors out.
-        std::fs::hard_link(&temporary_path, &journal_path)
-            .map_err(|err| message(format!("publish pending transition journal: {err}")))?;
-        ensure_file_mode(&journal_path, RUNTIME_METADATA_MODE)
-            .map_err(|err| message(format!("set pending transition journal permissions: {err}")))?;
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(&temporary_path);
-    result
+    if let Err(err) = temp.file.sync_all() {
+        crate::atomic::cleanup_sibling_temp(temp);
+        return Err(message(format!("sync pending transition journal: {err}")));
+    }
+    // Hard-link publication fails when the destination exists, which makes the
+    // journal exclusive: a second publish while one is pending errors out.
+    crate::atomic::publish_create(
+        temp,
+        &journal_path,
+        crate::atomic::AtomicOptions::metadata(RUNTIME_METADATA_MODE),
+    )
+    .map_err(|err| message(format!("publish pending transition journal: {err}")))
 }
 
 pub fn read_pending_transition(
@@ -984,7 +955,6 @@ pub fn write_transition_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(),
     let temporary_path = create_transition_temp_file(path, contents)?;
     let result = (|| -> Result<(), TransitionError> {
         std::fs::rename(&temporary_path, path)?;
-        ensure_file_mode(path, RUNTIME_METADATA_MODE)?;
         Ok(())
     })();
     if result.is_err() {
@@ -1015,7 +985,6 @@ fn write_transition_bytes_if_preimage(
                     path.file_name().unwrap_or_default()
                 ))
             })?;
-            ensure_file_mode(path, RUNTIME_METADATA_MODE)?;
             Ok(())
         })();
         let _ = std::fs::remove_file(&temporary_path);
@@ -1079,7 +1048,6 @@ fn write_transition_bytes_if_preimage(
                 replacement.display()
             )));
         }
-        ensure_file_mode(path, RUNTIME_METADATA_MODE)?;
         Ok(())
     })();
     if result.is_ok() || !exchanged {
@@ -1183,6 +1151,7 @@ mod tests {
     use super::*;
     use crate::clock::FixedClock;
     use crate::config::ensure_config;
+    use crate::paths::ensure_file_mode;
     use crate::paths::Options;
     use chrono::{TimeZone, Utc};
 

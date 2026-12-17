@@ -528,7 +528,7 @@ pub fn write_generation_file(
     .map_err(|source| {
         GenerationError::Io(std::io::Error::new(
             source.kind(),
-            format!("write generation state atomically: {source}"),
+            format!("write generation state: {source}"),
         ))
     })
 }
