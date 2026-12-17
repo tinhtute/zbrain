@@ -897,6 +897,10 @@ impl ZbrainRegistry {
                 .values()
                 .map(|subject| subject.aliases.len())
                 .sum::<usize>();
+            let coverage = match crate::ontology_coverage::load(&self.paths, &workspace) {
+                Ok(coverage) => coverage,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
             let output = serde_json::json!({
                 "schema_version": 1,
                 "workspace": workspace,
@@ -911,6 +915,7 @@ impl ZbrainRegistry {
                 "evaluation_count": competency.evaluation.len(),
                 "discovery_input_count": competency.discovery_inputs.len(),
                 "competency_problems": competency.problems,
+                "coverage": coverage,
             });
             Ok(serialized_json_result(&output))
         })

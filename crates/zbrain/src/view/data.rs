@@ -2,7 +2,7 @@
 //! [`Library::load`] and evidence through [`read_source`], so a page, the
 //! JSON API, search and the graph can never disagree about what is trusted.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::claims::{Claim, ClaimSource, ClaimStore, CLAIM_STATUS_APPROVED, CLAIM_STATUS_DRAFT};
@@ -156,6 +156,84 @@ impl Library {
             .filter(|other| other.supporting_claim_ids.contains(&claim.id))
             .collect()
     }
+}
+
+/// One subject row in the advisory ontology directory.
+pub(super) struct SubjectEntry {
+    pub slug: String,
+    pub kind: String,
+    pub aliases: Vec<String>,
+    pub part_of: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub approved_claim_count: usize,
+}
+
+/// Workspace-local subject directory. Counts use the same verified unexpired
+/// claims the reader can already see; registry metadata stays advisory.
+pub(super) struct SubjectDirectory {
+    pub registry_present: bool,
+    pub index_fresh: bool,
+    pub problems: Vec<String>,
+    pub subjects: Vec<SubjectEntry>,
+    pub approved_claims_without_subject_count: usize,
+}
+
+pub(super) fn subject_directory(
+    viewer: &Viewer,
+    library: &Library,
+) -> Result<SubjectDirectory, ReadFailure> {
+    let registry = crate::ontology::Registry::load(&viewer.paths, &library.workspace)
+        .map_err(|_| ReadFailure)?;
+    let registry_path = crate::boundary::resolve_workspace_path(
+        &viewer.paths,
+        &library.workspace,
+        crate::ontology::SUBJECTS_PATH,
+    )
+    .map_err(|_| ReadFailure)?;
+    let mut counts: BTreeMap<String, usize> = registry
+        .subjects
+        .keys()
+        .map(|slug| (slug.clone(), 0))
+        .collect();
+    let mut unfiled = 0;
+    for claim in &library.claims {
+        let mut resolved: BTreeSet<String> = BTreeSet::new();
+        for value in &claim.about {
+            if let Some(subject) = registry.resolve(value) {
+                resolved.insert(subject.slug.clone());
+            }
+        }
+        if resolved.is_empty() {
+            unfiled += 1;
+        }
+        for slug in resolved {
+            if let Some(count) = counts.get_mut(&slug) {
+                *count += 1;
+            }
+        }
+    }
+    let subjects = registry
+        .subjects
+        .values()
+        .map(|subject| SubjectEntry {
+            slug: subject.slug.clone(),
+            kind: subject.kind.clone(),
+            aliases: subject.aliases.clone(),
+            part_of: subject.part_of.clone(),
+            depends_on: subject.depends_on.clone(),
+            approved_claim_count: counts.get(&subject.slug).copied().unwrap_or(0),
+        })
+        .collect();
+    let index_fresh = IndexStore::new(viewer.paths.clone())
+        .check_fresh(&library.workspace)
+        .is_ok();
+    Ok(SubjectDirectory {
+        registry_present: registry_path.symlink_metadata().is_ok(),
+        index_fresh,
+        problems: registry.problems,
+        subjects,
+        approved_claims_without_subject_count: unfiled,
+    })
 }
 
 /// Reads a cited snapshot and checks the returned bytes against the digest

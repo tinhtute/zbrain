@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use super::data::{read_source, source_name, Library, Search, Viewer};
+use super::data::{read_source, source_name, Library, Search, SubjectDirectory, Viewer};
 use super::escape_html as esc;
 use crate::claims::{Claim, ClaimSource, CLAIM_BASIS_EVIDENCE};
 use crate::evidence::split_evidence_lines;
@@ -28,6 +28,7 @@ enum Section {
     Claims,
     Drafts,
     Evidence,
+    Ontology,
 }
 
 /// What a narrow screen shows first: it has room for one of the two.
@@ -126,6 +127,126 @@ impl View<'_> {
             &self.claim_list(&self.listed(), None, true),
             &self.evidence_document(source, &citations),
         ))
+    }
+
+    /// The advisory subject directory. It is read-only navigation metadata,
+    /// not evidence; counts only describe claims already visible in this reader.
+    pub fn ontology(&self, directory: &SubjectDirectory) -> String {
+        let mut list = String::from(
+            "<section class=\"list\" aria-label=\"Ontology subjects\">\n<div class=\"list-head\"><h2>Subjects</h2><p>Advisory navigation metadata</p></div>\n",
+        );
+        if directory.subjects.is_empty() {
+            list.push_str("<p class=\"list-empty\">No ontology subjects</p>\n");
+        } else {
+            list.push_str("<ul class=\"items\">\n");
+            for subject in &directory.subjects {
+                list.push_str(&item(
+                    &format!("#{}", item_id(&subject.slug)),
+                    &subject.slug,
+                    "",
+                    &subject.slug,
+                    &format!(
+                        "{} · {}",
+                        subject.kind,
+                        count(
+                            subject.approved_claim_count,
+                            "approved claim",
+                            "approved claims"
+                        )
+                    ),
+                    "",
+                ));
+            }
+            list.push_str("</ul>\n");
+        }
+        list.push_str("</section>\n");
+
+        let mut document = String::from(
+            "<main id=\"main\" class=\"doc\" tabindex=\"-1\">\n<article>\n<p class=\"kicker\">Ontology</p>\n<h1>Subject directory</h1>\n<p class=\"lead\">Subjects and aliases are advisory navigation metadata. They are not evidence and do not make a claim trusted.</p>\n",
+        );
+        if !directory.index_fresh {
+            document.push_str(
+                "<p class=\"warn\">The ontology index is missing, stale or unavailable. Counts below are live reader counts, but graph navigation may be out of date. Run <code>zbrain reindex</code>.</p>\n",
+            );
+        }
+        for problem in &directory.problems {
+            let _ = writeln!(document, "<p class=\"warn\">{}</p>", esc(problem));
+        }
+        if directory.approved_claims_without_subject_count > 0 {
+            let _ = writeln!(
+                document,
+                "<p class=\"hint\">{} have no resolved subject.</p>",
+                count(
+                    directory.approved_claims_without_subject_count,
+                    "approved claim",
+                    "approved claims"
+                )
+            );
+        }
+        if directory.subjects.is_empty() {
+            document.push_str(&state(
+                "graph",
+                "No ontology subjects",
+                if directory.registry_present {
+                    "The registry has no valid subjects yet. Malformed entries are reported as warnings and never become trusted evidence."
+                } else {
+                    "This workspace has no ontology registry yet. Subjects are optional navigation metadata; claims remain trusted without them."
+                },
+                &[],
+            ));
+        } else {
+            for subject in &directory.subjects {
+                let aliases = if subject.aliases.is_empty() {
+                    "None".to_string()
+                } else {
+                    subject
+                        .aliases
+                        .iter()
+                        .map(|alias| esc(alias))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let part_of = subject
+                    .part_of
+                    .iter()
+                    .map(|slug| esc(slug))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let depends_on = subject
+                    .depends_on
+                    .iter()
+                    .map(|slug| esc(slug))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(
+                    document,
+                    "<section class=\"card\" id=\"{}\">\n<div class=\"card-head\"><div><strong>{}</strong><span>{} · {}</span></div></div>\n<div class=\"card-note\"><b>Aliases:</b> {}<br><b>Part of:</b> {}<br><b>Depends on:</b> {}</div>\n</section>",
+                    item_id(&subject.slug),
+                    esc(&subject.slug),
+                    esc(&subject.kind),
+                    count(
+                        subject.approved_claim_count,
+                        "approved claim",
+                        "approved claims"
+                    ),
+                    aliases,
+                    if part_of.is_empty() { "None".into() } else { part_of },
+                    if depends_on.is_empty() {
+                        "None".into()
+                    } else {
+                        depends_on
+                    },
+                );
+            }
+        }
+        document.push_str("</article>\n</main>\n");
+        self.shell(
+            "Ontology subjects",
+            Section::Ontology,
+            first_view(directory.subjects.is_empty()),
+            &list,
+            &document,
+        )
     }
 
     pub fn missing(&self) -> String {

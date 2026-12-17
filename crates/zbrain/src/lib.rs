@@ -20,6 +20,7 @@ pub mod map;
 pub mod mcp;
 pub mod ontology;
 pub mod ontology_apply;
+pub mod ontology_coverage;
 pub mod ontology_discovery;
 pub mod ontology_graph;
 pub mod ontology_proposal;

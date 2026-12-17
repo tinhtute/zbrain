@@ -13,6 +13,8 @@ use zbrain::claims::{Claim, ClaimStore, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, O
 use zbrain::clock::FixedClock;
 use zbrain::config::ensure_config;
 use zbrain::index::IndexStore;
+use zbrain::mcp::gateway::ZbrainRegistry;
+use zbrain::mcp::server::ToolRegistry;
 use zbrain::ontology::{CompetencyQuestions, Registry, WorkspaceProfile};
 use zbrain::paths::{Options, Paths};
 use zbrain::workspace::create_workspace;
@@ -457,4 +459,106 @@ fn profile_load_missing_is_default_and_scoped_parse_is_workspace_local() {
     let scoped = WorkspaceProfile::parse(b"version: 1\nallowed_kinds: [concept]\n");
     assert!(scoped.allows_kind("concept"));
     assert!(!scoped.allows_kind("system"));
+}
+
+#[test]
+fn coverage_status_counts_orphans_unused_subjects_and_questions_separately() {
+    let fixture = library_fixture("coverage-status");
+    let ontology = fixture
+        .paths
+        .workspaces_dir
+        .join("research")
+        .join("ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    std::fs::write(
+        ontology.join("subjects.yaml"),
+        "version: 1\nsubjects:\n  used: {kind: system, aliases: [known]}\n  unused: {kind: concept}\n",
+    )
+    .unwrap();
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    for (id, title, about) in [
+        (
+            "clm_a0000000000000000000000000000200",
+            "Filed Fact",
+            vec!["known".to_string()],
+        ),
+        (
+            "clm_a0000000000000000000000000000201",
+            "Orphan Fact",
+            Vec::new(),
+        ),
+    ] {
+        let claim = store
+            .write_draft(
+                "research",
+                Claim {
+                    claim_type: OKF_CLAIM_TYPE.to_string(),
+                    id: id.to_string(),
+                    tier: "projects".to_string(),
+                    status: CLAIM_STATUS_DRAFT.to_string(),
+                    title: title.to_string(),
+                    basis: CLAIM_BASIS_OWNER.to_string(),
+                    created_at: "2026-08-01T09:00:00Z".to_string(),
+                    created_by: "owner".to_string(),
+                    body: format!("{title}\n"),
+                    about,
+                    ..Claim::default()
+                },
+            )
+            .unwrap();
+        store.approve("research", &claim.id).unwrap();
+    }
+    let control = fixture
+        .paths
+        .workspaces_dir
+        .join("research")
+        .join(".zbrain");
+    std::fs::create_dir_all(&control).unwrap();
+    std::fs::write(
+        control.join("gap-ledger.jsonl"),
+        "{\"query\":\"one\"}\n{\"query\":\"two\"}\n",
+    )
+    .unwrap();
+
+    let status = zbrain_ok(
+        &fixture.dir,
+        &["ontology", "status", "--workspace", "research"],
+    );
+    assert_eq!(status["coverage"]["factual_claim_count"], 2);
+    assert_eq!(
+        status["coverage"]["approved_claims_without_subject_count"],
+        1
+    );
+    assert_eq!(status["coverage"]["unused_subject_count"], 1);
+    assert_eq!(status["coverage"]["unanswered_question_count"], 2);
+    assert_eq!(
+        status["coverage"]["subjects"],
+        serde_json::json!([
+            {"slug":"unused","approved_claim_count":0},
+            {"slug":"used","approved_claim_count":1}
+        ])
+    );
+
+    let registry = ZbrainRegistry::new(fixture.paths.clone(), Box::new(FixedClock::new(at())));
+    let result = registry
+        .call_tool(
+            "ontology_status",
+            Some(&serde_json::json!({"workspace":"research"})),
+        )
+        .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    let mcp: serde_json::Value = serde_json::from_str(&result.content[0].text).unwrap();
+    assert_eq!(mcp["coverage"], status["coverage"]);
+
+    create_workspace(&fixture.paths, "empty", &FixedClock::new(at())).unwrap();
+    let empty = zbrain_ok(
+        &fixture.dir,
+        &["ontology", "status", "--workspace", "empty"],
+    );
+    assert_eq!(empty["coverage"]["factual_claim_count"], 0);
+    assert_eq!(
+        empty["coverage"]["approved_claims_without_subject_count"],
+        0
+    );
+    assert_eq!(empty["coverage"]["unused_subject_count"], 0);
 }

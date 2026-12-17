@@ -1864,6 +1864,8 @@ impl App {
             .values()
             .map(|subject| subject.aliases.len())
             .sum();
+        let coverage = crate::ontology_coverage::load(&self.paths, workspace)
+            .map_err(|err| CliError::failure(err.to_string()))?;
         Ok(OntologyStatus {
             schema_version: 1,
             workspace: workspace.to_string(),
@@ -1878,6 +1880,7 @@ impl App {
             evaluation_count: competency.evaluation.len(),
             discovery_input_count: competency.discovery_inputs.len(),
             competency_problems: competency.problems,
+            coverage,
         })
     }
 
@@ -2015,6 +2018,7 @@ struct OntologyStatus {
     evaluation_count: usize,
     discovery_input_count: usize,
     competency_problems: Vec<String>,
+    coverage: crate::ontology_coverage::OntologyCoverage,
 }
 
 /// Create `path` without ever replacing an existing ontology file. Bytes are

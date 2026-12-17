@@ -367,6 +367,12 @@ fn workspace_page(viewer: &Viewer, workspace: &str, rest: &str, query: &Query) -
         query,
         search: &found,
     };
+    if rest == "ontology" {
+        let Ok(directory) = data::subject_directory(viewer, &library) else {
+            return Response::html(500, page::unreadable(viewer, Some(workspace)));
+        };
+        return Response::html(200, view.ontology(&directory));
+    }
     if rest == "graph" {
         return Response {
             runs_graph_script: true,
