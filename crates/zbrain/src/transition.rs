@@ -1165,6 +1165,7 @@ fn delete_transition_file_if_preimage(
     let marker = deletion_commit_marker_path(paths, workspace, operation_id, path)?;
     if let Err(err) = write_deletion_commit_marker(&marker) {
         if path.exists() {
+            let _ = std::fs::remove_file(&marker);
             return Err(message(format!(
                 "record committed deletion for {:?}: {err}; captured content is preserved in {}",
                 path.file_name().unwrap_or_default(),
@@ -1172,6 +1173,7 @@ fn delete_transition_file_if_preimage(
             )));
         }
         let _ = restore_capture_no_replace(&capture, path);
+        let _ = std::fs::remove_file(&marker);
         return Err(message(format!(
             "record committed deletion for {:?}: {err}",
             path.file_name().unwrap_or_default()
