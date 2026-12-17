@@ -19,6 +19,7 @@ p: wave3-mcp-query 1 output,unit,integration	test -f crates/zbrain/tests/ontolog
 p: wave4-reader-review 1 output,unit,integration	test -f crates/zbrain/tests/view_ontology_graph.rs && cargo test -p zbrain --test view_ontology_graph	test -f crates/zbrain/tests/view_ontology_proposals.rs && cargo test -p zbrain --test view_ontology_proposals
 p: wave5-retrieval-comparison 1 output,integration	test -f crates/zbrain/tests/ontology_retrieval_comparison.rs && cargo test -p zbrain --test ontology_retrieval_comparison
 p: wave6-recovery-gate 1 output,integration	cargo test --workspace	make smoke
+v: wave1-traversal 1 APPROVED gate independent gpt-6-3-astra b871a398d5c0a8c5682e3913ea06dface4f9b01e c446d0913109
 ---
 # Auto Ontology v0.10
 
@@ -65,6 +66,7 @@ p: wave6-recovery-gate 1 output,integration	cargo test --workspace	make smoke
 - 2026-12-17T02:42:23Z — wave1-traversal — start — bootstrap v0.10 implementation from approved plan
 - 2026-12-17T02:48:28Z — wave1-traversal — done — wave1 implemented at d9f36c6; ontology_traversal integration proof 4/4 pass; ontology_graph unit tests pass; clippy -D warnings and fmt check pass
 - 2026-12-17T02:49:41Z — wave1-traversal — decision — hardened wave1 regression fixture: query subject seed now proven without relying on a direct claim hit; ontology_traversal proof 5/5 pass
+- 2026-12-17T02:56:07Z — wave1-traversal — done — independent verifier PASS at b871a398d5c0a8c5682e3913ea06dface4f9b01e; 173/173 focused tests pass; stale/future direct hits cannot seed, global limit/depth ordering enforced, stale candidates do not consume budget, traversal maxima enforced
 
 ## Current State and Next Action
 - lifecycle_status: in-progress
