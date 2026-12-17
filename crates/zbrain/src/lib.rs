@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod assets;
+pub mod atomic;
 pub mod boundary;
 pub mod campaign;
 pub mod claims;

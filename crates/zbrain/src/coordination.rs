@@ -520,63 +520,17 @@ pub fn write_generation_file(
     let mut encoded = serde_json::to_vec(&state)
         .map_err(|source| GenerationError::Decode(format!("marshal generation state: {source}")))?;
     encoded.push(b'\n');
-    let (temporary_path, mut temporary) =
-        tempfile_in(path.parent().expect("generation file has parent"))?;
-    let result = (|| -> Result<(), GenerationError> {
-        temporary.write_all(&encoded).map_err(|source| {
-            GenerationError::Io(std::io::Error::new(
-                source.kind(),
-                format!("write generation state: {source}"),
-            ))
-        })?;
-        temporary.sync_all().map_err(|source| {
-            GenerationError::Io(std::io::Error::new(
-                source.kind(),
-                format!("sync generation state: {source}"),
-            ))
-        })?;
-        std::fs::rename(&temporary_path, path).map_err(|source| {
-            GenerationError::Io(std::io::Error::new(
-                source.kind(),
-                format!("publish generation state: {source}"),
-            ))
-        })?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary_path);
-    }
-    result
-}
-
-fn tempfile_in(dir: &Path) -> Result<(PathBuf, File), GenerationError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    for attempt in 0..64 {
-        let path = dir.join(format!(
-            ".generation.json.{}.{}.tmp",
-            std::process::id(),
-            attempt
-        ));
-        let open = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path);
-        match open {
-            Ok(file) => return Ok((path, file)),
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(GenerationError::Io(std::io::Error::new(
-                    source.kind(),
-                    format!("create generation state temporary file: {source}"),
-                )));
-            }
-        }
-    }
-    Err(GenerationError::Io(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "create generation state temporary file: exhausted attempts",
-    )))
+    crate::atomic::write_atomic_replace(
+        path,
+        &encoded,
+        crate::atomic::AtomicOptions::metadata(0o600),
+    )
+    .map_err(|source| {
+        GenerationError::Io(std::io::Error::new(
+            source.kind(),
+            format!("write generation state atomically: {source}"),
+        ))
+    })
 }
 
 pub fn ensure_workspace_generation(

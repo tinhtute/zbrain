@@ -877,46 +877,16 @@ fn reconcile_transition_capture(
 }
 
 fn create_transition_temp_file(path: &Path, contents: &[u8]) -> Result<PathBuf, TransitionError> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| message("target path has no parent"))?;
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .ok_or_else(|| message("target path has no file name"))?;
-    let file_name = if file_name.len() <= 160 {
-        file_name
-    } else {
-        let digest = transition_sha256(file_name.as_bytes());
-        format!("long-name-{}", &digest[7..31])
-    };
-    for attempt in 0..64 {
-        let candidate = dir.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            attempt
-        ));
-        use std::os::unix::fs::OpenOptionsExt;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(RUNTIME_METADATA_MODE)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                use std::io::Write as _;
-                file.write_all(contents)?;
-                file.sync_all()?;
-                drop(file);
-                return Ok(candidate);
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => return Err(source.into()),
-        }
+    let mut temp = crate::atomic::create_sibling_temp(
+        path,
+        crate::atomic::AtomicOptions::metadata(RUNTIME_METADATA_MODE),
+    )?;
+    if let Err(err) = crate::atomic::write_sibling_temp(&mut temp, contents) {
+        crate::atomic::cleanup_sibling_temp(temp);
+        return Err(err.into());
     }
-    Err(message(
-        "create transition temporary file: exhausted attempts",
-    ))
+    drop(temp.file);
+    Ok(temp.path)
 }
 
 fn path_cstring(path: &Path) -> Result<std::ffi::CString, TransitionError> {
