@@ -136,6 +136,41 @@ fn heldout_fixture(name: &str) -> Fixture {
     fixture
 }
 
+fn copy_tree(source: &std::path::Path, target: &std::path::Path) {
+    std::fs::create_dir_all(target).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let destination = target.join(entry.file_name());
+        let metadata = entry.metadata().unwrap();
+        if metadata.is_dir() {
+            copy_tree(&entry.path(), &destination);
+        } else {
+            std::fs::copy(entry.path(), &destination).unwrap();
+        }
+        std::fs::set_permissions(&destination, metadata.permissions()).unwrap();
+    }
+}
+
+fn baseline_without_metadata(fixture: &Fixture, name: &str) -> Fixture {
+    let dir = std::env::temp_dir().join(format!(
+        "zbrain-ontology-comparison-baseline-{}-{}-{name}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_tree(&fixture.dir, &dir);
+    let mut paths = Paths::resolve(Options {
+        cwd: Some(dir.join("project")),
+        home_dir: Some(dir.clone()),
+        runtime_dir: Some(dir.join("runtime")),
+    })
+    .unwrap();
+    paths.key_dir = dir.join("xdg/zbrain-keys");
+    std::fs::remove_file(paths.workspaces_dir.join("research/ontology/subjects.yaml")).unwrap();
+    IndexStore::new(paths.clone()).rebuild("research").unwrap();
+    Fixture { dir, paths }
+}
+
 fn run_mode(
     fixture: &Fixture,
     questions: &[(&str, &str, Vec<String>)],
@@ -166,7 +201,8 @@ fn run_mode(
         row.blocked = response.status == QUERY_STATUS_BLOCKED;
         rows.push(row);
     }
-    summarize(4, 10, &rows, 0, 1.0)
+    let blocked = rows.iter().filter(|row| row.blocked).count();
+    summarize(4, 10, &rows, blocked, 1.0)
 }
 
 #[test]
@@ -189,7 +225,8 @@ fn identical_heldout_questions_report_recall_gaps_and_per_question_deltas() {
         ),
         ("q3", "absent heldout token", Vec::new()),
     ];
-    let baseline = run_mode(&fixture, &questions, false);
+    let baseline_fixture = baseline_without_metadata(&fixture, "measured");
+    let baseline = run_mode(&baseline_fixture, &questions, false);
     let ontology = run_mode(&fixture, &questions, true);
     let comparison = compare_ontology_retrieval(&baseline, &ontology);
 
@@ -260,6 +297,33 @@ fn a_new_unsupported_trusted_answer_fails_the_comparison_gate() {
 }
 
 #[test]
+fn additional_irrelevant_claims_fail_even_when_both_answers_are_unsupported() {
+    let relevant = vec!["relevant".to_string()];
+    let baseline_row = score_query("q1", "question", &["old-irrelevant".into()], &relevant, 10);
+    let ontology_row = score_query(
+        "q1",
+        "question",
+        &[
+            "old-irrelevant".into(),
+            "relevant".into(),
+            "new-irrelevant".into(),
+        ],
+        &relevant,
+        10,
+    );
+    let baseline = summarize(3, 10, &[baseline_row], 0, 1.0);
+    let ontology = summarize(3, 10, &[ontology_row], 0, 1.0);
+    let comparison = compare_ontology_retrieval(&baseline, &ontology);
+
+    assert!(comparison.aligned, "{}", comparison.failure);
+    assert!(!comparison.passed);
+    assert_eq!(comparison.new_unsupported_trusted_answer_count, 1);
+    assert!(comparison.questions[0].baseline_unsupported);
+    assert!(comparison.questions[0].ontology_unsupported);
+    assert!(comparison.questions[0].new_unsupported_trusted_answer);
+}
+
+#[test]
 fn misaligned_question_sets_fail_closed_instead_of_comparing_partial_rows() {
     let relevant = vec!["relevant".to_string()];
     let baseline_row = score_query("q1", "question", &["relevant".into()], &relevant, 10);
@@ -291,6 +355,21 @@ fn misaligned_question_sets_fail_closed_instead_of_comparing_partial_rows() {
     let ontology_gold = summarize(1, 10, &[changed_gold], 0, 1.0);
     assert!(!compare_ontology_retrieval(&baseline_text, &ontology_gold).aligned);
 
+    let same_count_different_gold = vec!["other".to_string()];
+    let changed_gold_id = score_query(
+        "q1",
+        "question",
+        &["relevant".into()],
+        &same_count_different_gold,
+        10,
+    );
+    let ontology_gold_id = summarize(1, 10, &[changed_gold_id], 0, 1.0);
+    assert!(!compare_ontology_retrieval(&baseline_text, &ontology_gold_id).aligned);
+
+    let mut inflated_total = baseline_text.clone();
+    inflated_total.total_queries += 1;
+    assert!(!compare_ontology_retrieval(&baseline_text, &inflated_total).aligned);
+
     let mut changed_corpus = baseline_text.clone();
     changed_corpus.corpus_size += 1;
     assert!(!compare_ontology_retrieval(&baseline_text, &changed_corpus).aligned);
@@ -298,4 +377,50 @@ fn misaligned_question_sets_fail_closed_instead_of_comparing_partial_rows() {
     let mut changed_limit = baseline_text.clone();
     changed_limit.limit += 1;
     assert!(!compare_ontology_retrieval(&baseline_text, &changed_limit).aligned);
+}
+
+#[test]
+fn blocked_rows_are_counted_separately_from_gaps_and_unsupported_answers() {
+    let fixture = heldout_fixture("blocked-rate");
+    let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
+    let conflicting = store
+        .write_draft(
+            "research",
+            Claim {
+                claim_type: OKF_CLAIM_TYPE.into(),
+                id: "clm_a0000000000000000000000000000305".into(),
+                tier: "projects".into(),
+                status: CLAIM_STATUS_DRAFT.into(),
+                title: "Conflicting Child".into(),
+                basis: CLAIM_BASIS_OWNER.into(),
+                created_at: "2026-08-02T09:00:00Z".into(),
+                created_by: "owner".into(),
+                body: "conflicting child fact reachable only through subject navigation\n".into(),
+                about: vec!["query-child".into()],
+                conflicts_with: vec!["clm_a0000000000000000000000000000304".into()],
+                ..Claim::default()
+            },
+        )
+        .unwrap();
+    store.approve("research", &conflicting.id).unwrap();
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+
+    let questions = vec![(
+        "qblocked",
+        "query portal",
+        vec!["clm_a0000000000000000000000000000304".to_string()],
+    )];
+    let ontology = run_mode(&fixture, &questions, true);
+    assert!(ontology.queries[0].blocked);
+    assert!(!ontology.queries[0].gap);
+    assert_eq!(ontology.blocked_rate, 1.0);
+
+    let baseline_fixture = baseline_without_metadata(&fixture, "blocked-rate");
+    let baseline = run_mode(&baseline_fixture, &questions, false);
+    let comparison = compare_ontology_retrieval(&baseline, &ontology);
+    assert!(comparison.aligned, "{}", comparison.failure);
+    assert!(comparison.questions[0].ontology_blocked);
+    assert!(!comparison.questions[0].ontology_unsupported);
 }

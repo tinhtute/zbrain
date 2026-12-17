@@ -22,6 +22,10 @@ pub struct PerQuery {
     pub gap: bool,
     pub blocked: bool,
     pub rank_first: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relevant_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retrieved_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -49,8 +53,11 @@ pub fn score_query(
     relevant_ids: &[String],
     limit: usize,
 ) -> PerQuery {
+    let mut unique_relevant_ids = relevant_ids.to_vec();
+    unique_relevant_ids.sort();
+    unique_relevant_ids.dedup();
     let relevant: std::collections::HashSet<&str> =
-        relevant_ids.iter().map(String::as_str).collect();
+        unique_relevant_ids.iter().map(String::as_str).collect();
     let mut hits = 0;
     for candidate in retrieved_ids {
         if relevant.contains(candidate.as_str()) {
@@ -62,10 +69,10 @@ pub fn score_query(
     } else {
         hits as f64 / retrieved_ids.len() as f64
     };
-    let recall = if relevant_ids.is_empty() {
+    let recall = if unique_relevant_ids.is_empty() {
         0.0
     } else {
-        hits as f64 / relevant_ids.len() as f64
+        hits as f64 / unique_relevant_ids.len() as f64
     };
     let mut mrr = 0.0;
     let mut rank_first = 0;
@@ -84,7 +91,7 @@ pub fn score_query(
             sum_prec += seen as f64 / (index + 1) as f64;
         }
     }
-    let mut denom = relevant_ids.len();
+    let mut denom = unique_relevant_ids.len();
     if denom > limit {
         denom = limit;
     }
@@ -102,12 +109,14 @@ pub fn score_query(
         mrr,
         ndcg,
         ap,
-        relevant: relevant_ids.len(),
+        relevant: unique_relevant_ids.len(),
         retrieved: retrieved_ids.len(),
         hits,
         gap: retrieved_ids.is_empty(),
         blocked: false,
         rank_first,
+        relevant_ids: unique_relevant_ids,
+        retrieved_ids: retrieved_ids.to_vec(),
     }
 }
 
@@ -230,7 +239,31 @@ pub struct OntologyRetrievalComparison {
 /// contains at least one retrieved claim outside the held-out relevant set.
 /// Blocked answers are not trusted answers, and gaps are counted separately.
 fn unsupported_answer(query: &PerQuery) -> bool {
-    !query.gap && !query.blocked && query.retrieved > query.hits
+    !irrelevant_retrieved_ids(query).is_empty()
+}
+
+fn irrelevant_retrieved_ids(query: &PerQuery) -> std::collections::BTreeSet<&str> {
+    if query.gap || query.blocked {
+        return std::collections::BTreeSet::new();
+    }
+    let relevant: std::collections::BTreeSet<&str> =
+        query.relevant_ids.iter().map(String::as_str).collect();
+    query
+        .retrieved_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !relevant.contains(id))
+        .collect()
+}
+
+fn identity_counts_match_ids(query: &PerQuery) -> bool {
+    query.relevant == query.relevant_ids.len() && query.retrieved == query.retrieved_ids.len()
+}
+
+fn same_id_set(left: &[String], right: &[String]) -> bool {
+    let left: std::collections::BTreeSet<&str> = left.iter().map(String::as_str).collect();
+    let right: std::collections::BTreeSet<&str> = right.iter().map(String::as_str).collect();
+    left == right
 }
 
 /// Pair identical held-out questions scored with and without ontology
@@ -251,16 +284,20 @@ pub fn compare_ontology_retrieval(
         .map(|query| (query.id.as_str(), query))
         .collect();
     let aligned = baseline.total_queries == ontology.total_queries
+        && baseline.total_queries == baseline.queries.len()
+        && ontology.total_queries == ontology.queries.len()
         && baseline.corpus_size == ontology.corpus_size
         && baseline.limit == ontology.limit
         && baseline.queries.len() == ontology.queries.len()
+        && baseline.queries.iter().all(identity_counts_match_ids)
+        && ontology.queries.iter().all(identity_counts_match_ids)
         && baseline_map.len() == baseline.queries.len()
         && ontology_map.len() == ontology.queries.len()
         && baseline_map.keys().eq(ontology_map.keys())
         && baseline_map.iter().all(|(id, before)| {
-            ontology_map
-                .get(id)
-                .is_some_and(|after| before.text == after.text && before.relevant == after.relevant)
+            ontology_map.get(id).is_some_and(|after| {
+                before.text == after.text && same_id_set(&before.relevant_ids, &after.relevant_ids)
+            })
         });
     let mut questions = Vec::new();
     let mut baseline_unsupported_count = 0;
@@ -271,7 +308,12 @@ pub fn compare_ontology_retrieval(
             let after = ontology_map[id];
             let baseline_unsupported = unsupported_answer(before);
             let ontology_unsupported = unsupported_answer(after);
-            let new_unsupported = !baseline_unsupported && ontology_unsupported;
+            let baseline_irrelevant = irrelevant_retrieved_ids(before);
+            let ontology_irrelevant = irrelevant_retrieved_ids(after);
+            let new_unsupported = ontology_irrelevant
+                .difference(&baseline_irrelevant)
+                .next()
+                .is_some();
             baseline_unsupported_count += usize::from(baseline_unsupported);
             ontology_unsupported_count += usize::from(ontology_unsupported);
             new_unsupported_count += usize::from(new_unsupported);
