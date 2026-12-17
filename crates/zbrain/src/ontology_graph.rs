@@ -154,13 +154,18 @@ pub fn traverse_subject_graph(
         frontier = next;
     }
 
-    let subjects: Vec<TraversedSubject> = depths
+    let mut subjects: Vec<TraversedSubject> = depths
         .iter()
         .map(|(slug, depth)| TraversedSubject {
             slug: slug.clone(),
             depth: *depth,
         })
         .collect();
+    subjects.sort_by(|left, right| {
+        left.depth
+            .cmp(&right.depth)
+            .then_with(|| left.slug.cmp(&right.slug))
+    });
     let mut candidates: BTreeMap<String, ClaimCandidate> = BTreeMap::new();
     for edge in &graph.edges {
         if edge.kind != EDGE_ABOUT {

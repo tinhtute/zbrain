@@ -65,6 +65,7 @@ The current gateway exposes exactly these tools:
 13. `ontology_next`
 14. `ontology_submit`
 15. `ontology_diff`
+16. `ontology_query`
 
 Campaign tools let a host agent author claim drafts at scale through a
 resumable run file (`workspaces/<workspace>/campaigns/<run-id>.json`). Every
@@ -79,11 +80,18 @@ semantics.
 
 Ontology tools let a host agent inspect registry health, checkpoint verified
 approved claims into bounded discovery batches, submit a structured proposal,
-and read its deterministic preview. Proposal staging is workspace-local runtime
+read its deterministic preview, and inspect bounded advisory subject links. Proposal staging is workspace-local runtime
 metadata only: it never edits trusted claims, `ontology/subjects.yaml`, or the
 derived index. Owner review, approval, application and rollback remain CLI-only
 (`zbrain ontology proposal …`); no MCP tool can approve or apply an ontology
-proposal. Discovery cursors and proposal source references are bound to the
+proposal. `ontology_query` accepts a subject slug, alias, or normalized subject query
+with optional `max_depth`/`max_fanout`; both bounds are clamped server-side.
+It returns explicit advisory subject/edge matches plus only the identity
+metadata of revalidated trusted supporting claims. Unknown subjects return
+empty matches, cyclic registries terminate through visited-set/depth limits,
+and no mutation, approval, application, or cross-workspace fallback is exposed.
+
+Discovery cursors and proposal source references are bound to the
 originating workspace and checkpointed batch, and successful MCP frames remain
 single-line JSON-RPC objects on stdio.
 

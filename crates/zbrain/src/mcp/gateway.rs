@@ -4,6 +4,7 @@
 //! claim_lifecycle, campaign_begin/next/submit_draft) over the canonical
 //! claims, evidence, approval, and campaign stores.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -921,6 +922,159 @@ impl ZbrainRegistry {
         })
     }
 
+    /// Bounded read-only inspection of advisory subject navigation. Claim
+    /// candidates are revalidated before they are identified; the links
+    /// themselves never become trusted evidence.
+    fn run_ontology_query(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
+        self.run_tool(arguments, &ONTOLOGY_QUERY_INPUT, |arguments| {
+            let workspace = match self.resolve_workspace(
+                arguments
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let subject_query = arguments
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let numeric = |name: &str, default: usize| -> Result<usize, String> {
+                let Some(value) = arguments.get(name) else {
+                    return Ok(default);
+                };
+                let Some(value) = value.as_i64() else {
+                    return Err(format!("{name} must be an integer"));
+                };
+                if value < 1 {
+                    return Err(format!("{name} must be positive"));
+                }
+                usize::try_from(value).map_err(|_| format!("{name} is too large"))
+            };
+            let max_depth = match numeric("max_depth", crate::ontology_graph::DEFAULT_MAX_DEPTH) {
+                Ok(value) => value,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let max_fanout = match numeric("max_fanout", crate::ontology_graph::DEFAULT_MAX_FANOUT)
+            {
+                Ok(value) => value,
+                Err(message) => return Ok(is_error_result(&message)),
+            };
+            let options = crate::ontology_graph::TraversalOptions::bounded(max_depth, max_fanout);
+
+            let idx = IndexStore::new(self.paths.clone());
+            let _lock =
+                match crate::coordination::acquire_workspace_lock(&self.paths, &workspace, false) {
+                    Ok(lock) => lock,
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                };
+            let (manifest, live_set) = match idx.check_fresh_unlocked_verified(&workspace) {
+                Ok(verified) => verified,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let terminations = match crate::query::load_terminations(&workspace, live_set.as_ref())
+            {
+                Ok(terminations) => terminations,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let registry = match crate::ontology::Registry::load(&self.paths, &workspace) {
+                Ok(registry) => registry,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let graph = match idx.graph_unlocked(&workspace) {
+                Ok(graph) => graph,
+                Err(error) => return Ok(is_error_result(&error.to_string())),
+            };
+            let seeds = crate::ontology_graph::subject_seeds_for_query(&registry, &subject_query);
+            let traversal = crate::ontology_graph::traverse_subject_graph(&graph, &seeds, options);
+
+            let candidate_ids: Vec<String> = traversal
+                .claim_candidates
+                .iter()
+                .map(|candidate| candidate.claim_id.clone())
+                .collect();
+            let mut rows_by_id: BTreeMap<String, crate::index::IndexedClaim> = BTreeMap::new();
+            for chunk in candidate_ids.chunks(256) {
+                match idx.claims_by_ids_with_statuses_unlocked(
+                    &workspace,
+                    chunk,
+                    &[CLAIM_STATUS_APPROVED.to_string()],
+                ) {
+                    Ok(rows) => {
+                        for row in rows {
+                            rows_by_id.insert(row.id.clone(), row);
+                        }
+                    }
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                }
+            }
+            let mut supporting_claims = Vec::new();
+            for candidate in &traversal.claim_candidates {
+                let Some(row) = rows_by_id.get(&candidate.claim_id) else {
+                    continue;
+                };
+                match crate::query::trusted_claim_now(
+                    &self.paths,
+                    &workspace,
+                    &manifest,
+                    &terminations,
+                    row,
+                ) {
+                    Ok(Some(canonical)) => supporting_claims.push(serde_json::json!({
+                        "id": canonical.id,
+                        "title": canonical.title,
+                        "path": row.path,
+                        "subject": candidate.subject,
+                        "depth": candidate.depth,
+                    })),
+                    Ok(None) => {}
+                    Err(error) => return Ok(is_error_result(&error.to_string())),
+                }
+            }
+            let subjects: Vec<_> = traversal
+                .subjects
+                .iter()
+                .map(|subject| {
+                    let registered = registry.subjects.get(&subject.slug);
+                    serde_json::json!({
+                        "slug": subject.slug,
+                        "kind": registered.map(|subject| subject.kind.as_str()).unwrap_or(""),
+                        "depth": subject.depth,
+                    })
+                })
+                .collect();
+            let edges: Vec<_> = traversal
+                .edges
+                .iter()
+                .map(|edge| {
+                    serde_json::json!({
+                        "source": edge.source,
+                        "target": edge.target,
+                        "kind": edge.kind,
+                        "direction": edge.direction,
+                        "depth": edge.depth,
+                        "advisory": true,
+                    })
+                })
+                .collect();
+            let output = serde_json::json!({
+                "schema_version": 1,
+                "workspace": workspace,
+                "subject_query": subject_query,
+                "matches": seeds,
+                "max_depth": options.max_depth(),
+                "max_fanout": options.max_fanout(),
+                "advisory": true,
+                "subjects": subjects,
+                "edges": edges,
+                "supporting_claims": supporting_claims,
+            });
+            Ok(serialized_json_result(&output))
+        })
+    }
+
     /// Starts one resumable ontology discovery run. Only verified approved
     /// claims from the resolved workspace can appear in later batches.
     fn run_ontology_begin(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
@@ -1262,6 +1416,11 @@ impl ToolRegistry for ZbrainRegistry {
                 name: "ontology_next".to_string(),
             },
             ToolEntry {
+                description: Some("Inspect bounded advisory ontology subject links and verified supporting claim identities without elevating them to trusted evidence.".to_string()),
+                input_schema: ontology_query_input_schema(),
+                name: "ontology_query".to_string(),
+            },
+            ToolEntry {
                 description: Some("Report workspace-local ontology registry, profile, and competency-question health.".to_string()),
                 input_schema: ontology_status_input_schema(),
                 name: "ontology_status".to_string(),
@@ -1305,6 +1464,7 @@ impl ToolRegistry for ZbrainRegistry {
             "ontology_begin" => self.run_ontology_begin(arguments),
             "ontology_diff" => self.run_ontology_diff(arguments),
             "ontology_next" => self.run_ontology_next(arguments),
+            "ontology_query" => self.run_ontology_query(arguments),
             "ontology_status" => self.run_ontology_status(arguments),
             "ontology_submit" => self.run_ontology_submit(arguments),
             "workspace_current" => self.run_workspace_current(arguments),
@@ -1810,6 +1970,40 @@ fn campaign_submit_input_schema() -> OrderedJson {
             ("body", string_property("claim body for this draft")),
         ],
         &["run_id", "index", "body"],
+    )
+}
+
+const ONTOLOGY_QUERY_INPUT: ToolInput = ToolInput {
+    required: &["subject"],
+    properties: &[
+        ("workspace", PropertyKind::String),
+        ("subject", PropertyKind::String),
+        ("max_depth", PropertyKind::Integer),
+        ("max_fanout", PropertyKind::Integer),
+    ],
+};
+
+fn ontology_query_input_schema() -> OrderedJson {
+    input_schema(
+        vec![
+            (
+                "workspace",
+                string_property("workspace to inspect; defaults to the current workspace"),
+            ),
+            (
+                "subject",
+                string_property("subject slug, alias, or normalized subject query"),
+            ),
+            (
+                "max_depth",
+                integer_property("maximum traversal depth; server-capped"),
+            ),
+            (
+                "max_fanout",
+                integer_property("maximum per-subject fan-out; server-capped"),
+            ),
+        ],
+        &["subject"],
     )
 }
 
@@ -3335,7 +3529,7 @@ mod tests {
     fn evidence_capture_is_the_registered_tool_with_exact_schema() {
         let fix = fixture("tool-schema");
         let tools = registry(&fix).tools();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 16);
         assert_eq!(
             tools
                 .iter()
@@ -3354,6 +3548,7 @@ mod tests {
                 "ontology_begin",
                 "ontology_diff",
                 "ontology_next",
+                "ontology_query",
                 "ontology_status",
                 "ontology_submit",
                 "workspace_current",

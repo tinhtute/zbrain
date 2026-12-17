@@ -290,9 +290,10 @@ absent means all six v1 kinds. Competency questions separate evaluation entries
 inspect this configuration as read-only JSON.
 
 Auto Ontology discovery is agent-assisted but owner-gated. MCP exposes exactly
-five ontology tools — `ontology_status`, `ontology_begin`, `ontology_next`,
-`ontology_submit` and `ontology_diff` — for bounded verified-claim batches,
-structured proposal submission and deterministic preview. Staging a proposal
+six ontology tools — `ontology_status`, `ontology_begin`, `ontology_next`,
+`ontology_submit`, `ontology_diff` and `ontology_query` — for bounded
+verified-claim batches, structured proposal submission, deterministic preview
+and bounded advisory subject inspection. Staging a proposal
 never edits `ontology/subjects.yaml`, canonical claims or the index. The owner
 reviews the exact digest and diff locally with `zbrain ontology proposal diff`,
 then runs `approve --confirm-digest`, `apply` or `rollback` locally; MCP has no

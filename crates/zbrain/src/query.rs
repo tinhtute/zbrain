@@ -1162,6 +1162,31 @@ pub(crate) fn sort_query_claims(claims: &mut [QueryClaim]) {
     });
 }
 
+/// Validates one indexed approved candidate for the current instant. This is
+/// the read-only trust gate shared by ontology inspection surfaces; it never
+/// treats graph metadata itself as evidence.
+pub(crate) fn trusted_claim_now(
+    paths: &Paths,
+    workspace: &str,
+    manifest: &TrustInputManifest,
+    terminations: &Terminations,
+    claim: &IndexedClaim,
+) -> Result<Option<Claim>, IndexError> {
+    trusted_claim_at(
+        paths,
+        workspace,
+        manifest,
+        terminations,
+        claim,
+        &TemporalFilter {
+            after: None,
+            before: None,
+            as_of: None,
+            now: Utc::now(),
+        },
+    )
+}
+
 /// Loads the canonical claim behind an indexed row and applies the trusted
 /// query's per-claim rule: the row must bind to the published manifest, the
 /// canonical claim must verify through the approved read path, and it must be
@@ -1217,12 +1242,12 @@ fn trusted_claim_at(
 /// Termination time of each terminated claim id in one workspace (the
 /// earliest entry's `at`), from the set verified against the live signed
 /// head. Membership is by id: the entry's digest does not narrow it.
-type Terminations = HashMap<String, DateTime<Utc>>;
+pub(crate) type Terminations = HashMap<String, DateTime<Utc>>;
 
 /// The terminations of the set `check_fresh_unlocked_verified` verified
 /// against the live head and bound to the index manifest. `None` is a
 /// legacy workspace with no head and no set: nothing is terminated.
-fn load_terminations(
+pub(crate) fn load_terminations(
     workspace: &str,
     live_set: Option<&crate::termination::VerifiedSet>,
 ) -> Result<Terminations, IndexError> {
