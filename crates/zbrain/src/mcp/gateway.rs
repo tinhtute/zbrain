@@ -84,6 +84,29 @@ struct ToolInput {
     properties: &'static [(&'static str, PropertyKind)],
 }
 
+/// Unwrap a store/domain result or return its wire-visible error text at the
+/// call site, matching the existing MCP handler error envelope exactly.
+macro_rules! try_tool_result {
+    ($expression:expr) => {
+        match $expression {
+            Ok(value) => value,
+            Err(error) => return Ok(is_error_result(&error.to_string())),
+        }
+    };
+}
+
+/// Resolve the optional workspace argument or return the wire-visible error
+/// result at the call site. This keeps the existing early-return control flow
+/// without repeating the same match in every handler.
+macro_rules! resolve_workspace_or_error {
+    ($registry:expr, $arguments:expr) => {
+        match $registry.resolve_workspace(string_argument($arguments, "workspace")) {
+            Ok(workspace) => workspace,
+            Err(message) => return Ok(is_error_result(&message)),
+        }
+    };
+}
+
 impl ZbrainRegistry {
     pub fn new(paths: Paths, clock: Box<dyn Clock>) -> Self {
         Self {
@@ -142,43 +165,23 @@ impl ZbrainRegistry {
     /// resolution, then `EvidenceStore.AddFile`.
     fn run_evidence_capture(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &EVIDENCE_CAPTURE_INPUT, |arguments| {
-            let file = arguments
-                .get("file")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let origin = arguments
-                .get("origin")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let media_type = arguments
-                .get("media_type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let file = string_argument(arguments, "file");
+            let origin = string_argument(arguments, "origin");
+            let media_type = string_argument(arguments, "media_type");
             if file.trim().is_empty() {
                 return Ok(is_error_result("file is required"));
             }
             if origin.trim().is_empty() {
                 return Ok(is_error_result("origin is required"));
             }
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let evidence = match EvidenceStore::new(self.paths.clone()).add_file(
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let evidence = try_tool_result!(EvidenceStore::new(self.paths.clone()).add_file(
                 &workspace,
                 Path::new(file),
                 origin,
                 media_type,
                 &SharedClock(&*self.clock),
-            ) {
-                Ok(evidence) => evidence,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            ));
             let out = capture_output_json(&workspace, &evidence);
             Ok(CallToolResult {
                 content: vec![ContentBlock {
@@ -194,10 +197,8 @@ impl ZbrainRegistry {
     /// Ports the workspace_current handler body: `ResolveCurrentWorkspace`.
     fn run_workspace_current(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &WORKSPACE_CURRENT_INPUT, |_arguments| {
-            let current = match crate::workspace::resolve_current_workspace(&self.paths) {
-                Ok(current) => current,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let current =
+                try_tool_result!(crate::workspace::resolve_current_workspace(&self.paths));
             let out = OrderedJson::object(vec![
                 ("schema_version", OrderedJson::Int(1)),
                 (
@@ -224,68 +225,26 @@ impl ZbrainRegistry {
     /// of 10, rendered as the Go `TrustedQueryResponse` JSON.
     fn run_memory_ask(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &MEMORY_ASK_INPUT, |arguments| {
-            let query = arguments
-                .get("query")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let query = string_argument(arguments, "query");
             if query.trim().is_empty() {
                 return Ok(is_error_result("query is required"));
             }
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let includes: Vec<String> = arguments
-                .get("include")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let response = match trusted_query(
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let includes: Vec<String> = string_list_argument(arguments, "include");
+            let response = try_tool_result!(trusted_query(
                 &self.paths,
                 TrustedQueryOptions {
                     workspace,
                     includes,
                     query: query.to_string(),
                     limit: 10,
-                    embedding: arguments
-                        .get("embedding")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    ontology: arguments
-                        .get("ontology")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    after: arguments
-                        .get("after")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    before: arguments
-                        .get("before")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    as_of: arguments
-                        .get("as_of")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
+                    embedding: bool_argument(arguments, "embedding"),
+                    ontology: bool_argument(arguments, "ontology"),
+                    after: string_argument(arguments, "after").to_string(),
+                    before: string_argument(arguments, "before").to_string(),
+                    as_of: string_argument(arguments, "as_of").to_string(),
                 },
-            ) {
-                Ok(response) => response,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            ));
             Ok(text_result(ask_response_json(&response)))
         })
     }
@@ -294,15 +253,7 @@ impl ZbrainRegistry {
     /// and index freshness collapsed into one summary object.
     fn run_memory_status(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &MEMORY_STATUS_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
             let mut summary = IndexSummary {
                 workspace: workspace.clone(),
                 ..Default::default()
@@ -341,28 +292,14 @@ impl ZbrainRegistry {
     /// Ports the memory_reindex handler body: `RebuildWithOptions`.
     fn run_memory_reindex(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &MEMORY_REINDEX_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let summary = match rebuild_with_options(
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let summary = try_tool_result!(rebuild_with_options(
                 &self.paths,
                 &workspace,
                 RebuildOptions {
-                    embedding: arguments
-                        .get("embedding")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                    embedding: bool_argument(arguments, "embedding"),
                 },
-            ) {
-                Ok(summary) => summary,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            ));
             Ok(text_result(summary_output_json(1, &summary)))
         })
     }
@@ -371,70 +308,29 @@ impl ZbrainRegistry {
     /// then `WriteDraft` (drafts are promotion candidates, never trusted).
     fn run_claim_draft(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &CLAIM_DRAFT_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let id = match new_claim_id() {
-                Ok(id) => id,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
-            let string_list = |key: &str| -> Vec<String> {
-                arguments
-                    .get(key)
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let id = try_tool_result!(new_claim_id());
             let claim = Claim {
                 claim_type: OKF_CLAIM_TYPE.to_string(),
                 id,
-                tier: arguments
-                    .get("tier")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                title: arguments
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                basis: arguments
-                    .get("basis")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+                tier: string_argument(arguments, "tier").to_string(),
+                title: string_argument(arguments, "title").to_string(),
+                basis: string_argument(arguments, "basis").to_string(),
                 created_at: rfc3339(self.clock.now()),
                 created_by: "owner:mcp".to_string(),
-                evidence_ids: string_list("evidence"),
-                supporting_claim_ids: string_list("support"),
-                conflicts_with: string_list("conflicts_with"),
-                body: arguments
-                    .get("body")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+                evidence_ids: string_list_argument(arguments, "evidence"),
+                supporting_claim_ids: string_list_argument(arguments, "support"),
+                conflicts_with: string_list_argument(arguments, "conflicts_with"),
+                body: string_argument(arguments, "body").to_string(),
                 ..Default::default()
             };
             let index = IndexStore::new(self.paths.clone());
             if let Err(error) = index.mark_dirty(&workspace) {
                 return Ok(is_error_result(&error.to_string()));
             }
-            let created = match ClaimStore::new(self.paths.clone()).write_draft(&workspace, claim) {
-                Ok(created) => created,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let created = try_tool_result!(
+                ClaimStore::new(self.paths.clone()).write_draft(&workspace, claim)
+            );
             let out = OrderedJson::object(vec![
                 ("schema_version", OrderedJson::Int(1)),
                 ("workspace", OrderedJson::string(&workspace)),
@@ -457,11 +353,7 @@ impl ZbrainRegistry {
         self.run_tool(
             arguments,
             &CLAIM_LIFECYCLE_INPUT,
-            |arguments| match arguments
-                .get("operation")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-            {
+            |arguments| match string_argument(arguments, "operation") {
                 "prepare" => self.prepare_lifecycle(arguments),
                 "apply" => self.apply_lifecycle(arguments, client),
                 _ => Err(McpError::invalid_params(
@@ -475,10 +367,7 @@ impl ZbrainRegistry {
     /// claim, then `PrepareChallenge`. No token exists until the local owner
     /// grant ceremony releases one.
     fn prepare_lifecycle(&self, arguments: &Value) -> Result<CallToolResult, McpError> {
-        let action_text = arguments
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let action_text = string_argument(arguments, "action");
         if action_text.trim().is_empty() {
             return Err(McpError::invalid_params("action is required for prepare"));
         }
@@ -490,21 +379,8 @@ impl ZbrainRegistry {
                 ));
             }
         };
-        let workspace = match self.resolve_workspace(
-            arguments
-                .get("workspace")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        ) {
-            Ok(workspace) => workspace,
-            Err(message) => return Ok(is_error_result(&message)),
-        };
-        let claim_id = arguments
-            .get("claim_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let workspace = resolve_workspace_or_error!(self, arguments);
+        let claim_id = string_argument(arguments, "claim_id").trim().to_string();
         if claim_id.is_empty() {
             return Err(McpError::invalid_params("claim_id is required for prepare"));
         }
@@ -520,10 +396,7 @@ impl ZbrainRegistry {
             Ok((_, digest)) => digest,
             Err(error) => return Ok(is_error_result(&error.to_string())),
         };
-        let asserted_digest = arguments
-            .get("canonical_draft_digest")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let asserted_digest = string_argument(arguments, "canonical_draft_digest");
         if !asserted_digest.is_empty() && asserted_digest != canonical_digest {
             return Ok(is_error_result(
                 "canonical draft digest does not match the current claim",
@@ -559,21 +432,14 @@ impl ZbrainRegistry {
             }
             prior_digest = claim.verified_digest.clone();
         }
-        let asserted_prior = arguments
-            .get("prior_verification_digest")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let asserted_prior = string_argument(arguments, "prior_verification_digest");
         if !asserted_prior.is_empty() && asserted_prior != prior_digest {
             return Ok(is_error_result(
                 "prior verification digest does not match the current claim",
             ));
         }
 
-        let revoke_reason = arguments
-            .get("revoke_reason")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let revoke_reason = string_argument(arguments, "revoke_reason").to_string();
         if action == CHALLENGE_OPERATION_REVOKE {
             if revoke_reason.trim().is_empty() {
                 return Err(McpError::invalid_params(
@@ -584,7 +450,7 @@ impl ZbrainRegistry {
             return Ok(is_error_result("revoke_reason is only valid for revoke"));
         }
 
-        let prepared = match store.prepare_challenge(
+        let prepared = try_tool_result!(store.prepare_challenge(
             &workspace,
             ChallengePrepare {
                 workspace: workspace.clone(),
@@ -596,10 +462,7 @@ impl ZbrainRegistry {
                 revoke_reason,
                 ..ChallengePrepare::default()
             },
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => return Ok(is_error_result(&error.to_string())),
-        };
+        ));
         Ok(text_result(lifecycle_prepare_json(&prepared.challenge)))
     }
 
@@ -608,10 +471,7 @@ impl ZbrainRegistry {
     /// challenge snapshot predates apply, so `token_expires_at` reports the
     /// grant even after the token is consumed.
     fn apply_lifecycle(&self, arguments: &Value, client: &str) -> Result<CallToolResult, McpError> {
-        let challenge_id = arguments
-            .get("challenge_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
+        let challenge_id = string_argument(arguments, "challenge_id")
             .trim()
             .to_string();
         if challenge_id.is_empty() {
@@ -619,11 +479,7 @@ impl ZbrainRegistry {
                 "challenge_id is required for apply",
             ));
         }
-        let token = arguments
-            .get("token")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let token = string_argument(arguments, "token").to_string();
         if token.is_empty() {
             return Err(McpError::invalid_params("token is required for apply"));
         }
@@ -632,28 +488,19 @@ impl ZbrainRegistry {
                 Ok(found) => found,
                 Err(error) => return Ok(is_error_result(&error.to_string())),
             };
-        let workspace_arg = arguments
-            .get("workspace")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let workspace_arg = string_argument(arguments, "workspace");
         if !workspace_arg.is_empty() && workspace_arg != workspace {
             return Ok(is_error_result(&format!(
                 "workspace {workspace_arg:?} does not own challenge {challenge_id}"
             )));
         }
-        let claim_arg = arguments
-            .get("claim_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let claim_arg = string_argument(arguments, "claim_id");
         if !claim_arg.is_empty() && claim_arg.trim() != challenge.claim_id {
             return Ok(is_error_result(&format!(
                 "claim_id does not match challenge {challenge_id}"
             )));
         }
-        let action_arg = arguments
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let action_arg = string_argument(arguments, "action");
         if !action_arg.is_empty() {
             match lifecycle_action(action_arg) {
                 None => {
@@ -670,10 +517,7 @@ impl ZbrainRegistry {
                 _ => {}
             }
         }
-        let digest_arg = arguments
-            .get("canonical_draft_digest")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let digest_arg = string_argument(arguments, "canonical_draft_digest");
         if !digest_arg.is_empty() && digest_arg != challenge.canonical_draft_digest {
             return Ok(is_error_result(&format!(
                 "canonical draft digest does not match challenge {challenge_id}"
@@ -691,42 +535,35 @@ impl ZbrainRegistry {
                 )));
             }
         }
-        let prior_arg = arguments
-            .get("prior_verification_digest")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let prior_arg = string_argument(arguments, "prior_verification_digest");
         if !prior_arg.is_empty() && prior_arg != challenge.prior_verification_digest {
             return Ok(is_error_result(&format!(
                 "prior verification digest does not match challenge {challenge_id}"
             )));
         }
-        let reason_arg = arguments
-            .get("revoke_reason")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let reason_arg = string_argument(arguments, "revoke_reason");
         if !reason_arg.is_empty() && reason_arg != challenge.revoke_reason {
             return Ok(is_error_result(&format!(
                 "revoke reason does not match challenge {challenge_id}"
             )));
         }
 
-        let claim = match ClaimStore::with_clock(self.paths.clone(), self.clock.clone())
-            .apply_challenge(
-                &workspace,
-                &challenge_id,
-                &token,
-                ClaimMutationOptions {
-                    verified_by: "owner:mcp".to_string(),
-                    authorization: Some(ClaimTransitionAuthorization {
-                        challenge_id: challenge.id.clone(),
-                        method: "mcp.claim_lifecycle".to_string(),
-                        mcp_client: client.to_string(),
-                    }),
-                },
-            ) {
-            Ok(claim) => claim,
-            Err(error) => return Ok(is_error_result(&error.to_string())),
-        };
+        let claim =
+            try_tool_result!(
+                ClaimStore::with_clock(self.paths.clone(), self.clock.clone()).apply_challenge(
+                    &workspace,
+                    &challenge_id,
+                    &token,
+                    ClaimMutationOptions {
+                        verified_by: "owner:mcp".to_string(),
+                        authorization: Some(ClaimTransitionAuthorization {
+                            challenge_id: challenge.id.clone(),
+                            method: "mcp.claim_lifecycle".to_string(),
+                            mcp_client: client.to_string(),
+                        }),
+                    },
+                )
+            );
         Ok(text_result(lifecycle_apply_json(&challenge, &claim)))
     }
 
@@ -734,26 +571,17 @@ impl ZbrainRegistry {
     /// persistence. No claim is created until each draft is submitted.
     fn run_campaign_begin(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &CAMPAIGN_BEGIN_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
             let specs: Vec<CampaignSpec> = arguments
                 .get("specs")
                 .and_then(Value::as_array)
                 .map(|items| items.iter().map(campaign_spec_from_json).collect())
                 .unwrap_or_default();
-            let run = match CampaignStore::with_clock(self.paths.clone(), self.clock.clone())
-                .begin_campaign(&workspace, &specs)
-            {
-                Ok(run) => run,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let run = try_tool_result!(CampaignStore::with_clock(
+                self.paths.clone(),
+                self.clock.clone()
+            )
+            .begin_campaign(&workspace, &specs));
             Ok(text_result(OrderedJson::object(vec![
                 ("schema_version", OrderedJson::Int(1)),
                 ("workspace", OrderedJson::string(&workspace)),
@@ -768,26 +596,13 @@ impl ZbrainRegistry {
     /// run state and the next pending draft spec.
     fn run_campaign_next(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &CAMPAIGN_NEXT_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let run_id = arguments
-                .get("run_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim();
-            let state = match CampaignStore::with_clock(self.paths.clone(), self.clock.clone())
-                .resume_campaign(&workspace, run_id)
-            {
-                Ok(state) => state,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let run_id = string_argument(arguments, "run_id").trim();
+            let state = try_tool_result!(CampaignStore::with_clock(
+                self.paths.clone(),
+                self.clock.clone()
+            )
+            .resume_campaign(&workspace, run_id));
             let next_spec = if state.next_index >= 0 {
                 campaign_spec_json(&state.run.drafts[state.next_index as usize].spec)
             } else {
@@ -818,34 +633,19 @@ impl ZbrainRegistry {
         arguments: Option<&Value>,
     ) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &CAMPAIGN_SUBMIT_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let run_id = arguments
-                .get("run_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim();
-            let body = arguments
-                .get("body")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let submission = match CampaignStore::with_clock(self.paths.clone(), self.clock.clone())
-                .submit_campaign_draft(
-                    &workspace,
-                    run_id,
-                    campaign_index(arguments.get("index")),
-                    body,
-                ) {
-                Ok(submission) => submission,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let run_id = string_argument(arguments, "run_id").trim();
+            let body = string_argument(arguments, "body");
+            let submission = try_tool_result!(CampaignStore::with_clock(
+                self.paths.clone(),
+                self.clock.clone()
+            )
+            .submit_campaign_draft(
+                &workspace,
+                run_id,
+                campaign_index(arguments.get("index")),
+                body,
+            ));
             Ok(text_result(OrderedJson::object(vec![
                 ("schema_version", OrderedJson::Int(1)),
                 ("workspace", OrderedJson::string(&workspace)),
@@ -863,28 +663,17 @@ impl ZbrainRegistry {
     /// owner approval or application capability through MCP.
     fn run_ontology_status(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &ONTOLOGY_STATUS_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let registry = match crate::ontology::Registry::load(&self.paths, &workspace) {
-                Ok(registry) => registry,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
-            let profile = match crate::ontology::WorkspaceProfile::load(&self.paths, &workspace) {
-                Ok(profile) => profile,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
-            let competency =
-                match crate::ontology::CompetencyQuestions::load(&self.paths, &workspace) {
-                    Ok(competency) => competency,
-                    Err(error) => return Ok(is_error_result(&error.to_string())),
-                };
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let registry =
+                try_tool_result!(crate::ontology::Registry::load(&self.paths, &workspace));
+            let profile = try_tool_result!(crate::ontology::WorkspaceProfile::load(
+                &self.paths,
+                &workspace
+            ));
+            let competency = try_tool_result!(crate::ontology::CompetencyQuestions::load(
+                &self.paths,
+                &workspace
+            ));
             let registry_path = match crate::boundary::resolve_workspace_path(
                 &self.paths,
                 &workspace,
@@ -931,20 +720,8 @@ impl ZbrainRegistry {
     /// themselves never become trusted evidence.
     fn run_ontology_query(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &ONTOLOGY_QUERY_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let subject_query = arguments
-                .get("subject")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let subject_query = string_argument(arguments, "subject").to_string();
             let numeric = |name: &str, default: usize| -> Result<usize, String> {
                 let Some(value) = arguments.get(name) else {
                     return Ok(default);
@@ -1005,19 +782,15 @@ impl ZbrainRegistry {
                 Ok(verified) => verified,
                 Err(error) => return Ok(is_error_result(&error.to_string())),
             };
-            let terminations = match crate::query::load_terminations(&workspace, live_set.as_ref())
-            {
-                Ok(terminations) => terminations,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
-            let registry = match crate::ontology::Registry::load_indexed(&self.paths, &workspace) {
-                Ok(registry) => registry,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
-            let graph = match idx.graph_unlocked(&workspace) {
-                Ok(graph) => graph,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let terminations = try_tool_result!(crate::query::load_terminations(
+                &workspace,
+                live_set.as_ref()
+            ));
+            let registry = try_tool_result!(crate::ontology::Registry::load_indexed(
+                &self.paths,
+                &workspace
+            ));
+            let graph = try_tool_result!(idx.graph_unlocked(&workspace));
             let seeds = crate::ontology_graph::subject_seeds_for_query(&registry, &subject_query);
             let traversal = crate::ontology_graph::traverse_subject_graph(&graph, &seeds, options);
 
@@ -1110,25 +883,16 @@ impl ZbrainRegistry {
     /// claims from the resolved workspace can appear in later batches.
     fn run_ontology_begin(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &ONTOLOGY_BEGIN_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
             let byte_limit = match arguments.get("batch_byte_limit") {
                 None | Some(Value::Null) => DEFAULT_BATCH_BYTE_LIMIT,
                 Some(value) => value.as_f64().unwrap_or_default() as usize,
             };
-            let run = match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
-                .begin_discovery(&workspace, byte_limit)
-            {
-                Ok(run) => run,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let run = try_tool_result!(DiscoveryStore::with_clock(
+                self.paths.clone(),
+                self.clock.clone()
+            )
+            .begin_discovery(&workspace, byte_limit));
             Ok(serialized_json_result(&run))
         })
     }
@@ -1137,25 +901,13 @@ impl ZbrainRegistry {
     /// are workspace-bound, so a cursor from another workspace fails closed.
     fn run_ontology_next(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &ONTOLOGY_NEXT_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let run_id = arguments
-                .get("run_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let next = match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
-                .next_batch(&workspace, run_id)
-            {
-                Ok(next) => next,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let run_id = string_argument(arguments, "run_id");
+            let next = try_tool_result!(DiscoveryStore::with_clock(
+                self.paths.clone(),
+                self.clock.clone()
+            )
+            .next_batch(&workspace, run_id));
             Ok(serialized_json_result(&next))
         })
     }
@@ -1164,15 +916,7 @@ impl ZbrainRegistry {
     /// approval operation; owner review remains local to the CLI.
     fn run_ontology_submit(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &ONTOLOGY_SUBMIT_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
             let proposal_value = arguments.get("proposal").cloned().unwrap_or(Value::Null);
             if !proposal_value
                 .get("operations")
@@ -1234,12 +978,7 @@ impl ZbrainRegistry {
                         "empty discovery submission base digest is stale",
                     ));
                 }
-                let run = match DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone())
-                    .read_run_unlocked(&workspace, &proposal.source.campaign_id)
-                {
-                    Ok(run) => run,
-                    Err(error) => return Ok(is_error_result(&error.to_string())),
-                };
+                let run = try_tool_result!(DiscoveryStore::with_clock(self.paths.clone(), self.clock.clone()) .read_run_unlocked(&workspace, &proposal.source.campaign_id));
                 let Some(batch) = run
                     .batches
                     .iter()
@@ -1278,12 +1017,9 @@ impl ZbrainRegistry {
                     Err(error) => return Ok(is_error_result(&error.to_string())),
                 }
             }
-            let result = match ProposalStore::new(self.paths.clone())
-                .stage_proposal(&workspace, &proposal)
-            {
-                Ok(result) => result,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let result = try_tool_result!(
+                ProposalStore::new(self.paths.clone()).stage_proposal(&workspace, &proposal)
+            );
             let mut output = serde_json::to_value(&result).unwrap_or_default();
             if matches!(
                 result.status.as_str(),
@@ -1315,25 +1051,11 @@ impl ZbrainRegistry {
     /// Returns the durable deterministic preview for one staged proposal.
     fn run_ontology_diff(&self, arguments: Option<&Value>) -> Result<CallToolResult, McpError> {
         self.run_tool(arguments, &ONTOLOGY_DIFF_INPUT, |arguments| {
-            let workspace = match self.resolve_workspace(
-                arguments
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                Ok(workspace) => workspace,
-                Err(message) => return Ok(is_error_result(&message)),
-            };
-            let proposal_id = arguments
-                .get("proposal_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let proposal = match ProposalStore::new(self.paths.clone())
-                .read_proposal(&workspace, proposal_id)
-            {
-                Ok(proposal) => proposal,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
+            let workspace = resolve_workspace_or_error!(self, arguments);
+            let proposal_id = string_argument(arguments, "proposal_id");
+            let proposal = try_tool_result!(
+                ProposalStore::new(self.paths.clone()).read_proposal(&workspace, proposal_id)
+            );
             let output = serde_json::json!({
                 "schema_version": 1,
                 "workspace": workspace,
@@ -1556,6 +1278,31 @@ fn parse_workspace_uri(uri: &str) -> Option<(&str, &str, &str)> {
         return None;
     }
     Some((workspace, resource_type, id))
+}
+
+fn string_argument<'a>(arguments: &'a Value, key: &str) -> &'a str {
+    arguments
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn bool_argument(arguments: &Value, key: &str) -> bool {
+    arguments.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn string_list_argument(arguments: &Value, key: &str) -> Vec<String> {
+    arguments
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Tool-level `isError` result, mirroring the SDK's `SetError`: the error
