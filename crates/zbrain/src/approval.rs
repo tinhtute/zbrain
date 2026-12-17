@@ -1091,12 +1091,20 @@ pub(crate) fn write_atomic_json(
     id: &str,
     what: &str,
 ) -> Result<(), ClaimError> {
-    crate::atomic::write_atomic_replace(
-        path,
+    let options = crate::atomic::AtomicOptions::metadata(RUNTIME_METADATA_MODE);
+    let mut temp = crate::atomic::create_sibling_temp(path, options)
+        .map_err(|err| message(format!("create {what} temporary file: {err}")))?;
+    if let Err(err) = crate::atomic::write_sibling_temp_split(
+        &mut temp,
         encoded,
-        crate::atomic::AtomicOptions::metadata(RUNTIME_METADATA_MODE),
-    )
-    .map_err(|err| message(format!("write {what} {id}: {err}")))
+        |err| message(format!("write {what} {id}: {err}")),
+        |err| message(format!("sync {what} {id}: {err}")),
+    ) {
+        crate::atomic::cleanup_sibling_temp(temp);
+        return Err(err);
+    }
+    crate::atomic::publish_replace(temp, path, options)
+        .map_err(|err| message(format!("publish {what} {id}: {err}")))
 }
 
 impl ClaimStore {

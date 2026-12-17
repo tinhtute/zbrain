@@ -2044,6 +2044,14 @@ fn write_new_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<bo
         crate::atomic::AtomicOptions::metadata(0o600),
     ) {
         Ok(()) => Ok(true),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::Other
+                && err.to_string() == "exhausted attempts" =>
+        {
+            Err(std::io::Error::other(
+                "create ontology temporary file: exhausted attempts",
+            ))
+        }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
             match std::fs::symlink_metadata(path) {
                 Ok(info) if info.is_file() => Ok(false),
