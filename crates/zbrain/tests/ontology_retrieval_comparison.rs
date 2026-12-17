@@ -270,7 +270,7 @@ fn misaligned_question_sets_fail_closed_instead_of_comparing_partial_rows() {
         &relevant,
         10,
     );
-    let baseline_text = summarize(1, 10, &[baseline_row.clone()], 0, 1.0);
+    let baseline_text = summarize(1, 10, std::slice::from_ref(&baseline_row), 0, 1.0);
     let ontology_text = summarize(1, 10, &[changed_text], 0, 1.0);
     let text_comparison = compare_ontology_retrieval(&baseline_text, &ontology_text);
     assert!(!text_comparison.aligned);
