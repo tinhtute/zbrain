@@ -10,6 +10,8 @@ after: wave3-lean-hardening-gate wave1-atomic-publication,wave2-mcp-consolidatio
 p: wave1-atomic-publication 1 output,unit,integration	test -f crates/zbrain/src/atomic.rs && cargo test -p zbrain --lib atomic
 p: wave2-mcp-consolidation 1 output,unit,integration	cargo test -p zbrain --test ontology_query_mcp
 p: wave3-lean-hardening-gate 1 output,integration	bash scripts/lean-baseline.sh
+v: wave1-atomic-publication 1 APPROVED full independent gpt-6-3-astra 1607b2c0d75a13d8f44e42d24c2c21f177b69987 3e5cb96d3f96
+v: wave2-mcp-consolidation 1 APPROVED full independent gpt-6-3-astra 655406d510a280f74f38e14b5f2e623feacab606 95ad9a97e6da
 ---
 # Lean hardening v0.11
 
