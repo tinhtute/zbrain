@@ -127,16 +127,28 @@ pub fn acquire_workspace_lock(
         close_on_error(fd);
         return Err(LockError::Io("stat coordination lock".into(), source));
     }
-    // fchmod on the open fd (not chmod on the path): the fd was opened
-    // O_NOFOLLOW and fstat-verified regular above, so no racing writer can
-    // redirect this permission change via a swapped symlink.
-    let rc = unsafe { libc::fchmod(fd, 0o600) };
+    // fchmod on the open fd (not chmod on the path) only when the mode is
+    // wrong: read-only callers must not mutate ctime on every shared lock.
+    // The fd was opened O_NOFOLLOW and fstat-verified regular above, so no
+    // racing writer can redirect this permission change via a swapped symlink.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::fstat(fd, &mut stat) };
     if rc != 0 {
         close_on_error(fd);
         return Err(LockError::Io(
-            "set coordination lock permissions".into(),
+            "stat coordination lock permissions".into(),
             std::io::Error::last_os_error(),
         ));
+    }
+    if stat.st_mode & 0o777 != 0o600 {
+        let rc = unsafe { libc::fchmod(fd, 0o600) };
+        if rc != 0 {
+            close_on_error(fd);
+            return Err(LockError::Io(
+                "set coordination lock permissions".into(),
+                std::io::Error::last_os_error(),
+            ));
+        }
     }
     let mode = if exclusive {
         libc::LOCK_EX

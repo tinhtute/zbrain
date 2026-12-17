@@ -209,3 +209,43 @@ fn empty_relationship_graph_is_scoped_and_read_only() {
         assert!(!lock.symlink_metadata().is_ok());
     });
 }
+
+#[test]
+fn indexed_read_requests_do_not_change_coordination_lock_metadata() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fixture = fixture("lock-metadata");
+    write_subjects(&fixture);
+    approve(
+        &fixture,
+        "clm_00000000000000000000000000000210",
+        "Readable Fact",
+        "readable body",
+        &["Child Alias"],
+    );
+    IndexStore::new(fixture.paths.clone())
+        .rebuild("research")
+        .unwrap();
+    let lock = fixture
+        .paths
+        .workspaces_dir
+        .join("research/.zbrain/coordination.lock");
+    let before = std::fs::metadata(&lock).unwrap();
+    let before_state = (before.mode() & 0o777, before.ctime(), before.ctime_nsec());
+
+    serve(Server::new(fixture.paths.clone()), |url| {
+        for (method, path) in [
+            ("GET", "/w/research/ontology/graph"),
+            ("HEAD", "/w/research/ontology/graph"),
+            ("GET", "/w/research/ontology/proposals"),
+        ] {
+            assert_eq!(send(url, method, path).status, 200);
+        }
+    });
+
+    let after = std::fs::metadata(&lock).unwrap();
+    assert_eq!(
+        (after.mode() & 0o777, after.ctime(), after.ctime_nsec()),
+        before_state
+    );
+}
