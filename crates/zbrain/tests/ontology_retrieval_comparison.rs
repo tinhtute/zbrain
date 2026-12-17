@@ -202,7 +202,12 @@ fn run_mode(
         rows.push(row);
     }
     let blocked = rows.iter().filter(|row| row.blocked).count();
-    summarize(4, 10, &rows, blocked, 1.0)
+    let corpus_size = ClaimStore::new(fixture.paths.clone())
+        .scan_workspace("research")
+        .unwrap()
+        .claims
+        .len();
+    summarize(corpus_size, 10, &rows, blocked, 1.0)
 }
 
 #[test]

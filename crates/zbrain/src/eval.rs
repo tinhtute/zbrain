@@ -58,6 +58,13 @@ pub fn score_query(
     unique_relevant_ids.dedup();
     let relevant: std::collections::HashSet<&str> =
         unique_relevant_ids.iter().map(String::as_str).collect();
+    let mut unique_retrieved_ids = Vec::with_capacity(retrieved_ids.len());
+    for candidate in retrieved_ids {
+        if !unique_retrieved_ids.contains(candidate) {
+            unique_retrieved_ids.push(candidate.clone());
+        }
+    }
+    let retrieved_ids = unique_retrieved_ids.as_slice();
     let mut hits = 0;
     for candidate in retrieved_ids {
         if relevant.contains(candidate.as_str()) {
@@ -605,6 +612,17 @@ mod tests {
         assert_eq!(scored.ndcg, 1.0);
         assert_eq!(scored.ap, 1.0);
         assert!(!scored.gap);
+    }
+
+    #[test]
+    fn duplicate_retrieved_ids_do_not_inflate_metrics() {
+        let relevant = vec!["clm_1".to_string()];
+        let retrieved = vec!["clm_1".to_string(), "clm_1".to_string()];
+        let scored = score_query("q1", "text", &retrieved, &relevant, 10);
+        assert_eq!(scored.precision, 1.0);
+        assert_eq!(scored.recall, 1.0);
+        assert_eq!(scored.retrieved, 1);
+        assert_eq!(scored.retrieved_ids, vec!["clm_1"]);
     }
 
     #[test]
