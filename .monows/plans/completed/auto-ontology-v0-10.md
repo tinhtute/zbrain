@@ -22,6 +22,16 @@ p: wave6-recovery-gate 1 output,integration	cargo test --workspace	make smoke
 v: wave1-traversal 1 APPROVED gate independent gpt-6-3-astra b871a398d5c0a8c5682e3913ea06dface4f9b01e c446d0913109
 v: wave2-coverage-directory 1 APPROVED gate independent gpt-6-3-astra e357344422df847773a3d1e62346d6670bb020bc 07307e69b940
 v: wave3-mcp-query 1 APPROVED gate independent gpt-6-3-astra d983b447c83738291c9dfbe42671f0bb1a50f4a6 094fd1808150
+v: wave5-retrieval-comparison 1 APPROVED gate independent gpt-6-3-astra 5423a9583284d43ae0e69bf0b3099adf2d5fe67f 97b45605a9a2
+v: wave4-reader-review 1 APPROVED gate independent gpt-6-3-astra 22ff8766a4efc0c0f3e53587f6de677e721ac4fc b8ca3c052d7f
+v: wave6-recovery-gate 1 APPROVED gate independent gpt-6-3-astra a78a2dae72d60f6221dc2d63b6625598b828faef fa048a65fabe
+v: wave1-traversal 2 APPROVED full independent gpt-6-3-astra a78a2dae72d60f6221dc2d63b6625598b828faef c446d0913109
+v: wave2-coverage-directory 2 APPROVED full independent gpt-6-3-astra a78a2dae72d60f6221dc2d63b6625598b828faef 07307e69b940
+v: wave3-mcp-query 2 APPROVED full independent gpt-6-3-astra a78a2dae72d60f6221dc2d63b6625598b828faef 094fd1808150
+v: wave4-reader-review 2 APPROVED full independent gpt-6-3-astra a78a2dae72d60f6221dc2d63b6625598b828faef b8ca3c052d7f
+v: wave5-retrieval-comparison 2 APPROVED full independent gpt-6-3-astra a78a2dae72d60f6221dc2d63b6625598b828faef 97b45605a9a2
+v: wave6-recovery-gate 2 APPROVED full independent gpt-6-3-astra a78a2dae72d60f6221dc2d63b6625598b828faef fa048a65fabe
+close: a78a2dae72d60f6221dc2d63b6625598b828faef
 ---
 # Auto Ontology v0.10
 
@@ -73,6 +83,10 @@ v: wave3-mcp-query 1 APPROVED gate independent gpt-6-3-astra d983b447c83738291c9
 - 2026-12-17T02:59:35Z — wave2-coverage-directory — done — implemented at fc8ac23; ontology_coverage 2/2, ontology_cli 10/10, view_ontology_directory 3/3, view_trust 18/18, ontology_mcp 6/6, slim_graph 13/13, clippy/fmt/diff pass
 - 2026-12-17T03:09:26Z — wave2-coverage-directory — done — independent verifier PASS at e357344422df847773a3d1e62346d6670bb020bc; coverage warnings no longer abort doctor or displace termination recovery; directory read-only and navigable; 195 verifier tests plus focused suites pass
 - 2026-12-17T03:21:33Z — wave3-mcp-query — done — independent verifier PASS at d983b447c83738291c9dfbe42671f0bb1a50f4a6; punctuation aliases exact and collision-safe, never-indexed probes write nothing, positive numeric bounds enforced; 168/168 focused tests pass
+- 2026-12-17T04:08:10Z — wave5-retrieval-comparison — done — independent verifier PASS at 5423a9583284d43ae0e69bf0b3099adf2d5fe67f; residual duplicate retrieval scoring and dynamic corpus-size findings resolved; 5/5 comparison tests, 5/5 eval units, 3/3 independent probes pass
+- 2026-12-17T04:08:45Z — wave4-reader-review — done — independent verifier PASS at 22ff8766a4efc0c0f3e53587f6de677e721ac4fc; read-only viewer/MCP preserve lock metadata at 0600 and 0640; 57/57 focused tests pass with no file creation or SQLite sidecars
+- 2026-12-17T05:16:09Z — wave6-recovery-gate — start — run recovery and compatibility gate at a78a2da
+- 2026-12-17T05:16:10Z — wave6-recovery-gate — done — independent verifier PASS on Linux at a78a2dae72d60f6221dc2d63b6625598b828faef; recovery gate 7/7, transition 23/23, focused suites 115/115, workspace 835/835, smoke/clippy/fmt/diff pass; deletion matrix 58/58; 60 HTTP and 8 MCP read-only/scope checks pass
 
 ## Current State and Next Action
 - lifecycle_status: in-progress
