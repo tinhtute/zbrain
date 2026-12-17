@@ -73,6 +73,12 @@ subjects:
   far-system:
     kind: component
     part_of: [leaf-system]
+  query-root:
+    kind: system
+    aliases: ["Query Portal"]
+  query-child:
+    kind: component
+    part_of: [query-root]
   cycle-a:
     kind: concept
     depends_on: [cycle-b]
@@ -190,6 +196,16 @@ fn two_hop_fixture(name: &str) -> Fixture {
             "2026-08-01T00:00:00Z",
         ),
     );
+    approve(
+        &fixture,
+        draft(
+            "clm_a0000000000000000000000000000107",
+            "Query Child Fact",
+            "child fact reachable only through the query seed",
+            &["query-child"],
+            "",
+        ),
+    );
     let store = ClaimStore::with_clock(fixture.paths.clone(), Arc::new(FixedClock::new(at())));
     store
         .write_draft(
@@ -259,6 +275,21 @@ fn query_subject_alias_can_seed_expansion_without_a_direct_hit() {
     assert_eq!(
         response.ontology.as_ref().unwrap().workspaces[0].seed_subjects,
         vec!["root-system".to_string()]
+    );
+}
+
+#[test]
+fn query_subject_seed_does_not_depend_on_a_direct_claim_hit() {
+    let fixture = two_hop_fixture("query-seed");
+    let plain = ask(&fixture, "query portal", false);
+    assert_eq!(plain.status, QUERY_STATUS_GAP);
+
+    let expanded = ask(&fixture, "query portal", true);
+    assert_eq!(expanded.status, QUERY_STATUS_READY);
+    assert_eq!(ids(&expanded), ["clm_a0000000000000000000000000000107"]);
+    assert_eq!(
+        expanded.ontology.as_ref().unwrap().workspaces[0].seed_subjects,
+        vec!["query-root".to_string()]
     );
 }
 
