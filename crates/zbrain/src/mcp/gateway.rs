@@ -898,11 +898,12 @@ impl ZbrainRegistry {
                 .values()
                 .map(|subject| subject.aliases.len())
                 .sum::<usize>();
-            let coverage = match crate::ontology_coverage::load(&self.paths, &workspace) {
-                Ok(coverage) => coverage,
-                Err(error) => return Ok(is_error_result(&error.to_string())),
-            };
-            let output = serde_json::json!({
+            let (coverage, coverage_problem) =
+                match crate::ontology_coverage::load(&self.paths, &workspace) {
+                    Ok(coverage) => (Some(coverage), String::new()),
+                    Err(error) => (None, error.to_string()),
+                };
+            let mut output = serde_json::json!({
                 "schema_version": 1,
                 "workspace": workspace,
                 "registry_present": std::fs::symlink_metadata(registry_path).is_ok(),
@@ -918,6 +919,9 @@ impl ZbrainRegistry {
                 "competency_problems": competency.problems,
                 "coverage": coverage,
             });
+            if !coverage_problem.is_empty() {
+                output["coverage_problem"] = serde_json::json!(coverage_problem);
+            }
             Ok(serialized_json_result(&output))
         })
     }

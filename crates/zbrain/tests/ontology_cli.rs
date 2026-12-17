@@ -562,3 +562,26 @@ fn coverage_status_counts_orphans_unused_subjects_and_questions_separately() {
     );
     assert_eq!(empty["coverage"]["unused_subject_count"], 0);
 }
+
+#[test]
+fn coverage_failure_is_advisory_and_does_not_hide_configuration_diagnostics() {
+    let dir = cli_workspace("coverage-warning");
+    let ontology = dir.join("runtime/workspaces/research/ontology");
+    std::fs::create_dir_all(&ontology).unwrap();
+    std::fs::write(ontology.join("subjects.yaml"), "version: 2\nsubjects: {}\n").unwrap();
+    let control = dir.join("runtime/workspaces/research/.zbrain");
+    std::fs::create_dir_all(control.join("gap-ledger.jsonl")).unwrap();
+
+    let status = zbrain_ok(&dir, &["ontology", "status", "--workspace", "research"]);
+    assert!(!status["registry_problems"].as_array().unwrap().is_empty());
+    assert!(status["coverage"].is_null(), "{status}");
+    assert!(status["coverage_problem"]
+        .as_str()
+        .is_some_and(|problem| !problem.is_empty()));
+
+    let validate = zbrain_ok(&dir, &["ontology", "validate", "--workspace", "research"]);
+    assert_eq!(validate["valid"], false);
+    assert!(!validate["registry_problems"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(dir);
+}

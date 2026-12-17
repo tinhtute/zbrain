@@ -1692,7 +1692,7 @@ impl App {
                     return Ok(());
                 }
                 let workspace = self.parse_ontology_workspace(&args[1..], "status")?;
-                let status = self.ontology_status(&workspace)?;
+                let status = self.ontology_status(&workspace, true)?;
                 write_json(&mut self.stdout, &status)
             }
             "validate" => {
@@ -1701,7 +1701,7 @@ impl App {
                     return Ok(());
                 }
                 let workspace = self.parse_ontology_workspace(&args[1..], "validate")?;
-                let status = self.ontology_status(&workspace)?;
+                let status = self.ontology_status(&workspace, false)?;
                 #[derive(Serialize)]
                 struct OntologyValidation {
                     schema_version: u32,
@@ -1845,7 +1845,11 @@ impl App {
         self.resolve_workspace(parsed.single("workspace"))
     }
 
-    fn ontology_status(&self, workspace: &str) -> Result<OntologyStatus, CliError> {
+    fn ontology_status(
+        &self,
+        workspace: &str,
+        include_coverage: bool,
+    ) -> Result<OntologyStatus, CliError> {
         let registry = crate::ontology::Registry::load(&self.paths, workspace)
             .map_err(|err| CliError::failure(err.to_string()))?;
         let profile = crate::ontology::WorkspaceProfile::load(&self.paths, workspace)
@@ -1864,8 +1868,14 @@ impl App {
             .values()
             .map(|subject| subject.aliases.len())
             .sum();
-        let coverage = crate::ontology_coverage::load(&self.paths, workspace)
-            .map_err(|err| CliError::failure(err.to_string()))?;
+        let (coverage, coverage_problem) = if include_coverage {
+            match crate::ontology_coverage::load(&self.paths, workspace) {
+                Ok(coverage) => (Some(coverage), String::new()),
+                Err(err) => (None, err.to_string()),
+            }
+        } else {
+            (None, String::new())
+        };
         Ok(OntologyStatus {
             schema_version: 1,
             workspace: workspace.to_string(),
@@ -1881,6 +1891,7 @@ impl App {
             discovery_input_count: competency.discovery_inputs.len(),
             competency_problems: competency.problems,
             coverage,
+            coverage_problem,
         })
     }
 
@@ -2018,7 +2029,9 @@ struct OntologyStatus {
     evaluation_count: usize,
     discovery_input_count: usize,
     competency_problems: Vec<String>,
-    coverage: crate::ontology_coverage::OntologyCoverage,
+    coverage: Option<crate::ontology_coverage::OntologyCoverage>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    coverage_problem: String,
 }
 
 /// Create `path` without ever replacing an existing ontology file. Bytes are
