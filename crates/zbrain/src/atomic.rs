@@ -176,7 +176,6 @@ fn sync_target_directory(target: &Path, options: AtomicOptions) -> std::io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     fn fixture(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("zbrain-atomic-{}-{name}", std::process::id()));
