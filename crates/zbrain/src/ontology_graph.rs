@@ -221,14 +221,63 @@ pub fn subject_seeds_for_query(registry: &Registry, query: &str) -> Vec<String> 
         .filter(|subject| {
             // Collision decisions are authoritative: a slug dropped by the
             // registry cannot become a seed again through loose word matching.
-            registry.resolve(&subject.slug).is_some()
-                && (contains_word_sequence(&query_words, &normalized_words(&subject.slug))
-                    || subject.aliases.iter().any(|alias| {
-                        contains_word_sequence(&query_words, &normalized_words(alias))
-                    }))
+            if registry.resolve(&subject.slug).is_none() {
+                return false;
+            }
+            contains_exact_name(query, &subject.slug)
+                || contains_word_sequence(&query_words, &normalized_words(&subject.slug))
+                || subject.aliases.iter().any(|alias| {
+                    if contains_exact_name(query, alias) {
+                        return true;
+                    }
+                    // Punctuation is significant in aliases such as C++, C#
+                    // and ++. The word fallback deliberately ignores those
+                    // aliases unless their exact spelling occurred above;
+                    // otherwise distinct language names collapse to the same
+                    // normalized token.
+                    !requires_exact_match(alias)
+                        && contains_word_sequence(&query_words, &normalized_words(alias))
+                })
         })
         .map(|subject| subject.slug.clone())
         .collect()
+}
+
+fn requires_exact_match(name: &str) -> bool {
+    name.chars()
+        .any(|ch| !ch.is_alphanumeric() && !ch.is_whitespace())
+}
+
+fn contains_exact_name(query: &str, name: &str) -> bool {
+    let needle = name.trim().to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let haystack = query.to_lowercase();
+    haystack.match_indices(&needle).any(|(index, _)| {
+        let before = index
+            .checked_sub(1)
+            .and_then(|byte| haystack.get(byte..index))
+            .and_then(|text| text.chars().next());
+        let after = haystack[index + needle.len()..].chars().next();
+        opening_boundary(before) && closing_boundary(after)
+    })
+}
+
+fn opening_boundary(ch: Option<char>) -> bool {
+    match ch {
+        None => true,
+        Some(ch) => ch.is_whitespace() || matches!(ch, '(' | '[' | '{' | ',' | ';' | ':'),
+    }
+}
+
+fn closing_boundary(ch: Option<char>) -> bool {
+    match ch {
+        None => true,
+        Some(ch) => {
+            ch.is_whitespace() || matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+        }
+    }
 }
 
 /// Subjects directly linked from claim ids through advisory `about` edges.

@@ -946,6 +946,9 @@ impl ZbrainRegistry {
                     return Ok(default);
                 };
                 let magnitude = if let Some(value) = value.as_u64() {
+                    if value < 1 {
+                        return Err(format!("{name} must be positive"));
+                    }
                     value as u128
                 } else if let Some(value) = value.as_i64() {
                     if value < 1 {

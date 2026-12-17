@@ -385,6 +385,28 @@ subjects:
         .to_string()
         .contains("clm_a0000000000000000000000000000203"));
 
+    let plus_longer = call(
+        &registry,
+        serde_json::json!({"workspace":"research","subject":"C++ guide"}),
+    );
+    assert_eq!(plus_longer["matches"], serde_json::json!(["plus"]));
+    assert!(!plus_longer
+        .to_string()
+        .contains("clm_a0000000000000000000000000000202"));
+    let sharp_longer = call(
+        &registry,
+        serde_json::json!({"workspace":"research","subject":"C# guide"}),
+    );
+    assert_eq!(sharp_longer["matches"], serde_json::json!(["sharp"]));
+    assert!(!sharp_longer
+        .to_string()
+        .contains("clm_a0000000000000000000000000000201"));
+    let marker_longer = call(
+        &registry,
+        serde_json::json!({"workspace":"research","subject":"++ guide"}),
+    );
+    assert_eq!(marker_longer["matches"], serde_json::json!(["marker"]));
+
     let collided = call(
         &registry,
         serde_json::json!({"workspace":"research","subject":"harbor"}),
@@ -427,6 +449,20 @@ fn unindexed_probe_and_numeric_bounds_do_not_write_or_misread_schema() {
         }),
     );
     assert_eq!(huge["max_fanout"], 64);
+
+    for name in ["max_depth", "max_fanout"] {
+        let zero = registry
+            .call_tool(
+                "ontology_query",
+                Some(&serde_json::json!({
+                    "workspace":"research",
+                    "subject":"root-system",
+                    name: 0
+                })),
+            )
+            .unwrap();
+        assert!(zero.is_error, "{name} accepted zero: {zero:?}");
+    }
 
     let fractional = registry
         .call_tool(
