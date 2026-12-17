@@ -63,6 +63,7 @@ p: wave6-recovery-gate 1 output,integration	cargo test --workspace	make smoke
 
 ## Log
 - 2026-12-17T02:42:23Z — wave1-traversal — start — bootstrap v0.10 implementation from approved plan
+- 2026-12-17T02:48:28Z — wave1-traversal — done — wave1 implemented at d9f36c6; ontology_traversal integration proof 4/4 pass; ontology_graph unit tests pass; clippy -D warnings and fmt check pass
 
 ## Current State and Next Action
 - lifecycle_status: in-progress
