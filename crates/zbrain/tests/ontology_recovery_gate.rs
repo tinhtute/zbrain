@@ -570,7 +570,8 @@ fn transition_capture_path_for_test(
     relative: &str,
     operation_id: &str,
 ) -> PathBuf {
-    let path = workspace_file(fixture, workspace, relative);
+    let root = std::fs::canonicalize(fixture.paths.workspaces_dir.join(workspace)).unwrap();
+    let path = root.join(relative);
     let mut identity = operation_id.as_bytes().to_vec();
     identity.push(0);
     identity.extend_from_slice(path.as_os_str().as_encoded_bytes());
