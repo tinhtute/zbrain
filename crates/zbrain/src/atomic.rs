@@ -7,12 +7,10 @@
 
 use std::fs::File;
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
-
-use crate::paths::ensure_file_mode;
 
 #[derive(Clone, Copy)]
 pub(crate) struct AtomicOptions {
@@ -81,17 +79,23 @@ pub(crate) fn create_sibling_temp(
         }
         match open.open(&candidate) {
             Ok(file) => {
+                if let Err(err) =
+                    file.set_permissions(std::fs::Permissions::from_mode(options.mode))
+                {
+                    drop(file);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(err);
+                }
                 return Ok(SiblingTemp {
                     path: candidate,
                     file,
-                })
+                });
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
         }
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
+    Err(std::io::Error::other(
         "create atomic temporary file: exhausted attempts",
     ))
 }
@@ -112,9 +116,8 @@ pub(crate) fn publish_replace(
 ) -> std::io::Result<()> {
     let temporary = temp.path.clone();
     drop(temp.file);
-    let result = std::fs::rename(&temporary, target)
-        .and_then(|()| ensure_file_mode(target, options.mode))
-        .and_then(|()| sync_target_directory(target, options));
+    let result =
+        std::fs::rename(&temporary, target).and_then(|()| sync_target_directory(target, options));
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
@@ -129,7 +132,6 @@ pub(crate) fn publish_create(
     let temporary = temp.path.clone();
     drop(temp.file);
     let result = std::fs::hard_link(&temporary, target)
-        .and_then(|()| ensure_file_mode(target, options.mode))
         .and_then(|()| sync_target_directory(target, options));
     let _ = std::fs::remove_file(&temporary);
     result
@@ -232,5 +234,26 @@ mod tests {
         write_atomic_replace(&target, b"safe\n", AtomicOptions::metadata(0o600)).unwrap();
         assert_eq!(std::fs::read(&victim).unwrap(), b"victim\n");
         assert_eq!(std::fs::read(&target).unwrap(), b"safe\n");
+    }
+    #[test]
+    fn temporary_exhaustion_is_not_a_target_collision() {
+        let dir = fixture("exhausted");
+        let target = dir.join("subjects.yaml");
+        for attempt in 0..64 {
+            std::fs::write(
+                dir.join(format!(
+                    ".subjects.yaml.{}.{}.tmp",
+                    std::process::id(),
+                    attempt
+                )),
+                b"reserved",
+            )
+            .unwrap();
+        }
+        let err =
+            write_atomic_create(&target, b"new\n", AtomicOptions::metadata(0o600)).unwrap_err();
+        assert_ne!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(err.to_string().contains("exhausted attempts"));
+        assert!(!target.exists());
     }
 }
