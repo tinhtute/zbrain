@@ -427,10 +427,10 @@ impl App {
             } else {
                 "move non-claim files out of wiki/, fix the other invalid trust inputs zbrain reindex lists, then zbrain reindex"
             };
-        } else if !freshness_failed && !structural.is_empty() {
-            next_action = "review structural findings";
         } else if !freshness_failed && head_findings {
             next_action = "review termination head findings";
+        } else if !freshness_failed && !structural.is_empty() {
+            next_action = "review structural findings";
         }
         #[derive(Serialize)]
         struct DoctorOutput<'a> {
