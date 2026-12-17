@@ -515,3 +515,51 @@ fn transition_recovery_revalidates_each_target_before_overwrite() {
     assert_eq!(std::fs::read(&second).unwrap(), b"external-edit\n");
     assert!(zbrain::transition::read_pending_transition(&fixture.paths, "research").is_ok());
 }
+
+#[test]
+fn atomic_transition_replacement_restores_late_external_edit() {
+    let fixture = fixture("transition-atomic-race");
+    let target = workspace_file(&fixture, "research", "atomic-target.txt");
+    std::fs::write(&target, b"before\n").unwrap();
+    zbrain::transition::write_pending_transition(
+        &fixture.paths,
+        "research",
+        zbrain::transition::PendingTransition {
+            operation_id: "txn_atomic_race".into(),
+            kind: "ontology-apply".into(),
+            workspace: "research".into(),
+            targets: vec![zbrain::transition::PendingTransitionTarget {
+                path: "atomic-target.txt".into(),
+                preimage_sha256: zbrain::transition::transition_sha256(b"before\n"),
+                target_sha256: zbrain::transition::transition_sha256(b"after\n"),
+                target_bytes: b"after\n".to_vec(),
+            }],
+        },
+    )
+    .unwrap();
+
+    let hook_thread = std::thread::current().id();
+    let target_in_hook = target.clone();
+    zbrain::coordination::set_workspace_generation_test_hook(
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE,
+        Some(Box::new(move || {
+            if std::thread::current().id() == hook_thread {
+                std::fs::write(&target_in_hook, b"external-edit\n").unwrap();
+            }
+        })),
+    );
+    let err =
+        zbrain::transition::recover_pending_transition(&fixture.paths, "research").unwrap_err();
+    zbrain::coordination::set_workspace_generation_test_hook(
+        zbrain::coordination::WORKSPACE_GENERATION_HOOK_BEFORE_CANONICAL_WRITE,
+        None,
+    );
+
+    assert!(
+        err.to_string()
+            .contains("changed during atomic replacement"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"external-edit\n");
+    assert!(zbrain::transition::read_pending_transition(&fixture.paths, "research").is_ok());
+}
