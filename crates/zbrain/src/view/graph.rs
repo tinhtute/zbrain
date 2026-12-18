@@ -7,7 +7,9 @@ use std::fmt::Write as _;
 
 use super::data::{graph, Edge, Graph, Node, Relation};
 use super::escape_html as esc;
-use super::page::{count, date, head, icon, markdown, summary, tier_name, View};
+use super::page::{
+    count, date, head, icon, markdown, summary, switcher, tier_name, Section, View, BRAND,
+};
 use super::{GRAPH_SCRIPT, GRAPH_SCRIPT_HASH};
 
 pub(super) fn page(view: &View) -> String {
@@ -37,9 +39,16 @@ pub(super) fn page(view: &View) -> String {
             count(view.library.rejected, "file", "files")
         );
     }
+    // The workspace switcher and the section tabs stay on top of the canvas,
+    // so the graph is one tab of the library and not a page apart.
+    let bar = format!(
+        "<div id=\"bar\">\n{BRAND}\n{}{}</div>\n",
+        switcher(view.viewer, Some(&view.library.workspace), "graph"),
+        view.tabs(Section::Graph),
+    );
     let _ = write!(
         out,
-        "<body>\n<canvas id=\"canvas\" aria-hidden=\"true\"></canvas>\n<div id=\"intro\" aria-hidden=\"true\"><p>{workspace}</p></div>\n<header>\n<h1>Graph of {workspace}</h1>\n<p>{} and {} from approved claims. <a href=\"{base}/\">Back to the library</a></p>\n{}</header>\n",
+        "<body>\n{bar}<canvas id=\"canvas\" aria-hidden=\"true\"></canvas>\n<div id=\"intro\" aria-hidden=\"true\"><p>{workspace}</p></div>\n<header>\n<h1>Graph of {workspace}</h1>\n<p>{} and {} from approved claims. <a href=\"{base}/\">Back to the library</a></p>\n{}</header>\n",
         count(total, "item", "items"),
         count(graph.edges.len(), "relation", "relations"),
         left_out,
@@ -57,8 +66,10 @@ pub(super) fn page(view: &View) -> String {
     }
     let _ = write!(
         out,
-        "</ol>\n<div id=\"chrome\" hidden>\n<form id=\"find\" role=\"search\"><button type=\"button\" id=\"find-open\" aria-label=\"Search the graph\" aria-expanded=\"false\">{}</button><label class=\"sr\" for=\"term\">Search the graph</label><input id=\"term\" type=\"search\" placeholder=\"Search the graph\" autocomplete=\"off\" spellcheck=\"false\" tabindex=\"-1\"><output id=\"found\" for=\"term\"></output></form>\n<button type=\"button\" id=\"info-open\" aria-label=\"About this graph\" aria-expanded=\"false\" aria-controls=\"info\">{}</button>\n<div id=\"info\" hidden>\n<h2>About this graph</h2>\n<p>Every disc is an approved claim, or a source that one cites. Every line is recorded in a claim: nothing is guessed from similar words.</p>\n{left_out}<ul><li class=\"k-claim\">Claim</li><li class=\"k-source\">Source</li><li class=\"k-line\">Rests on, or cites</li><li class=\"k-conflict\">Conflict</li></ul>\n<dl><div><dt>Drag, scroll</dt><dd>Turn, zoom</dd></div><div><dt>← →</dt><dd>Previous, next</dd></div><div><dt>/</dt><dd>Search</dd></div><div><dt>Esc</dt><dd>Close</dd></div></dl>\n</div>\n<p id=\"home\"><a href=\"{base}/\"><b>zbrain</b> {workspace}</a></p>\n<button type=\"button\" id=\"as-list\" aria-label=\"Show as a list\" aria-pressed=\"false\">{}</button>\n<button type=\"button\" id=\"pause\" aria-label=\"Pause motion\" aria-pressed=\"false\">{}</button>\n<nav id=\"pager\" aria-label=\"Graph items\" hidden><button type=\"button\" id=\"prev\">{}<span>Prev<b></b></span></button><button type=\"button\" id=\"next\"><span>Next<b></b></span>{}</button></nav>\n<button type=\"button\" id=\"close\" aria-label=\"Close\" hidden>{}</button>\n</div>\n</body>\n</html>\n",
+        "</ol>\n<div id=\"chrome\" hidden>\n<form id=\"find\" role=\"search\"><button type=\"button\" id=\"find-open\" aria-label=\"Search the graph\" aria-expanded=\"false\">{}</button><label class=\"sr\" for=\"term\">Search the graph</label><input id=\"term\" type=\"search\" placeholder=\"Search the graph\" autocomplete=\"off\" spellcheck=\"false\" tabindex=\"-1\"><output id=\"found\" for=\"term\"></output></form>\n<nav id=\"history\" aria-label=\"Graph history\"><button type=\"button\" id=\"go-back\" aria-label=\"Back\" title=\"Back\" disabled>{}</button><button type=\"button\" id=\"go-forward\" aria-label=\"Forward\" title=\"Forward\" disabled>{}</button></nav>\n<button type=\"button\" id=\"info-open\" aria-label=\"About this graph\" aria-expanded=\"false\" aria-controls=\"info\">{}</button>\n<div id=\"info\" hidden>\n<h2>About this graph</h2>\n<p>Every disc is an approved claim, or a source that one cites. Every line is recorded in a claim: nothing is guessed from similar words.</p>\n{left_out}<ul><li class=\"k-claim\">Claim</li><li class=\"k-source\">Source</li><li class=\"k-line\">Rests on, or cites</li><li class=\"k-conflict\">Conflict</li></ul>\n<dl><div><dt>Drag, scroll</dt><dd>Turn, zoom</dd></div><div><dt>← →</dt><dd>Previous, next</dd></div><div><dt>Back, Forward</dt><dd>Earlier view, with its angle and zoom</dd></div><div><dt>/</dt><dd>Search</dd></div><div><dt>Esc</dt><dd>Close</dd></div></dl>\n</div>\n<p id=\"home\"><a href=\"{base}/\"><b>zbrain</b> {workspace}</a></p>\n<button type=\"button\" id=\"as-list\" aria-label=\"Show as a list\" aria-pressed=\"false\">{}</button>\n<button type=\"button\" id=\"pause\" aria-label=\"Pause motion\" aria-pressed=\"false\">{}</button>\n<nav id=\"pager\" aria-label=\"Graph items\" hidden><button type=\"button\" id=\"prev\">{}<span>Prev<b></b></span></button><button type=\"button\" id=\"next\"><span>Next<b></b></span>{}</button></nav>\n<button type=\"button\" id=\"close\" aria-label=\"Close\" hidden>{}</button>\n</div>\n</body>\n</html>\n",
         icon("search"),
+        icon("back"),
+        icon("next"),
         icon("info"),
         icon("list"),
         icon("pause"),

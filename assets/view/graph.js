@@ -128,6 +128,7 @@
   let opened = 0; // when the active node was opened, for the wave
   let spinX = 0, spinY = 0;
   let width = 0, height = 0, dpr = 1;
+  let top = 0, left = 0; // where the canvas sits in the window, below the bar
   const camera = { x: 0, y: 0, z: 0, yaw: 0.5, pitch: 0.18, far: OVERVIEW * 1.25, cx: 0, cy: 0 };
   const aim = { x: 0, y: 0, z: 0, yaw: 0.5, pitch: 0.18, far: OVERVIEW, cx: 0, cy: 0 };
 
@@ -136,7 +137,7 @@
   function takeAim(turn) {
     const panel = active !== null;
     aim.cx = panel && !narrow() ? (width - PANEL) / 2 : width / 2;
-    aim.cy = panel ? (narrow() ? SHEET_TOP / 2 + 18 : height / 2 - 10) : height / 2;
+    aim.cy = panel ? (narrow() ? Math.max(40, SHEET_TOP - top) / 2 + 18 : height / 2 - 10) : height / 2;
     if (active) {
       aim.x = active.x; aim.y = active.y; aim.z = active.z;
       // Near enough to read, far enough to keep the related nodes in view.
@@ -182,8 +183,13 @@
   });
 
   function resize() {
-    width = innerWidth;
-    height = innerHeight;
+    // The list hides the canvas, which then has no size: measure it once shown.
+    if (root.classList.contains('list')) return;
+    const box = canvas.getBoundingClientRect();
+    top = box.top;
+    left = box.left;
+    width = box.width || innerWidth;
+    height = box.height || innerHeight;
     dpr = Math.min(devicePixelRatio || 1, 2);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
@@ -439,20 +445,131 @@
 
   const beside = (way) => nodes[(active ? active.at + way + nodes.length : way > 0 ? 0 : nodes.length - 1) % nodes.length];
 
-  // The address names the open node, so Back, reload and sharing a tab work.
-  function go(node) {
-    if (node === active) return;
-    history.pushState(null, '', node ? `#${node.id}` : location.pathname);
-    show(node, true);
+  // ---------------------------------------------------------------- history
+
+  // Every view gets its own entry in the browser history: the open node, and
+  // the angle and zoom it was left at. Back and Forward, in the browser or on
+  // the page, bring that view back. `at` counts the entries this page made;
+  // the page's own buttons never go below the first one or past the last one
+  // it knows, so they never leave the graph. A state is read only when it
+  // was written for this address. Its place is kept even when its node is
+  // no longer drawn (revoked or superseded since): that view opens on the
+  // whole graph.
+  const here = location.pathname;
+  let step = 0;   // index of the current entry
+  let last = 0;   // the furthest entry Forward can reach
+  let moving = false; // a Back or Forward asked for and not yet arrived
+  let address = location.href; // the address of the current entry
+  const backButton = $('go-back');
+  const forwardButton = $('go-forward');
+
+  const finite = (value, low, high, fallback) =>
+    typeof value === 'number' && Number.isFinite(value) ? clamp(value, low, high) : fallback;
+
+  function snapshot(node = active) {
+    return {
+      zbrain: 'graph', path: here, at: step,
+      node: node ? node.id : null,
+      yaw: aim.yaw, pitch: aim.pitch, zoom,
+    };
   }
 
-  function follow() {
-    if (!root.classList.contains('list')) show(byId.get(location.hash.slice(1)) || null, true);
+  function read(state) {
+    if (!state || typeof state !== 'object' || state.zbrain !== 'graph' || state.path !== here) return null;
+    const at = Number.isInteger(state.at) && state.at >= 0 ? state.at : null;
+    if (at === null) return null;
+    const node = typeof state.node === 'string' ? byId.get(state.node) || null : null;
+    return {
+      at, node,
+      yaw: finite(state.yaw, -1e6, 1e6, null),
+      pitch: finite(state.pitch, -1.35, 1.35, null),
+      zoom: finite(state.zoom, 0.45, 2.2, 1),
+    };
+  }
+
+  function buttons() {
+    backButton.disabled = moving || step <= 0;
+    forwardButton.disabled = moving || step >= last;
+  }
+
+  // Writes the current view into the current entry, once motion has settled.
+  // The list shows no view, so it writes nothing.
+  let saving = 0;
+  function save() {
+    clearTimeout(saving);
+    saving = 0;
+    if (root.classList.contains('list')) return;
+    history.replaceState(snapshot(), '', location.href);
+  }
+  function saveSoon() {
+    clearTimeout(saving);
+    saving = setTimeout(save, 250);
+  }
+
+  // Shows a view read from the history: its node, then its angle and zoom,
+  // which `show` would otherwise reset.
+  function restore(view) {
+    step = view.at;
+    last = Math.max(last, step);
+    buttons();
+    if (root.classList.contains('list')) return;
+    show(view.node, true);
+    if (view.yaw !== null) aim.yaw = view.yaw;
+    if (view.pitch !== null) aim.pitch = view.pitch;
+    zoom = view.zoom;
+    spinX = spinY = 0;
+    wake();
+  }
+
+  // The address names the open node, so Back, reload and sharing a tab work.
+  // A new view after going back drops the views that were ahead of it.
+  function go(node) {
+    if (node === active) return;
+    save();
+    show(node, true);
+    step += 1;
+    last = step;
+    history.pushState(snapshot(), '', node ? `#${node.id}` : here);
+    address = location.href;
+    buttons();
+  }
+
+  // A history move. An entry without a state of ours is a fragment that was
+  // typed or followed outside the script: it becomes a new view after the
+  // one shown, like any other. Following a link to the address already
+  // shown replaces the entry instead of adding one, so it keeps its place.
+  function follow(event) {
+    clearTimeout(saving); // the entry it was meant for is no longer current
+    moving = false;
+    const same = location.href === address;
+    address = location.href;
+    const view = read(event && event.state);
+    if (view) { restore(view); return; }
+    const node = byId.get(location.hash.slice(1)) || null;
+    if (!same) {
+      step += 1;
+      last = step;
+    }
+    if (!root.classList.contains('list')) show(node, true);
+    history.replaceState(snapshot(node), '', location.href);
+    buttons();
+  }
+
+  // Back and Forward move one entry and wait for it: a second press before
+  // the first arrives would step past the graph's own entries.
+  function move(way) {
+    if (moving || (way < 0 ? step <= 0 : step >= last)) return;
+    save();
+    moving = true;
+    buttons();
+    if (way < 0) history.back();
+    else history.forward();
   }
 
   // ----------------------------------------------------------------- search
 
   const find = $('find');
+  const bar = $('bar'); // the page's own links: arrows there are left to the browser
   const term = $('term');
   const found = $('found');
 
@@ -496,7 +613,8 @@
   let dragged = false;
   let spread = 0;
 
-  function at(x, y) {
+  function at(clientX, clientY) {
+    const x = clientX - left, y = clientY - top;
     let best = null;
     for (const node of nodes) {
       if (node.show < 0.5 || node.clear < 0.5) continue;
@@ -561,6 +679,8 @@
       else if (active) go(null);
       else if (matches) closeSearch();
       toggleInfo(false);
+    } else if (dragged) {
+      saveSoon();
     }
     wake();
   }
@@ -573,6 +693,7 @@
     const lines = event.deltaMode === 1 ? 16 : 1;
     zoom = clamp(zoom * Math.exp(event.deltaY * lines * 0.0012), 0.45, 2.2);
     wake();
+    saveSoon();
   }, { passive: false });
 
   // --------------------------------------------------- keyboard and buttons
@@ -589,7 +710,7 @@
     } else if (event.key === '/') {
       event.preventDefault();
       openSearch();
-    } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+    } else if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && !bar.contains(event.target)) {
       event.preventDefault();
       go(beside(event.key === 'ArrowRight' ? 1 : -1));
     }
@@ -609,6 +730,18 @@
   $('prev').addEventListener('click', () => go(beside(-1)));
   $('next').addEventListener('click', () => go(beside(1)));
   close.addEventListener('click', () => go(null));
+  backButton.addEventListener('click', () => move(-1));
+  forwardButton.addEventListener('click', () => move(1));
+
+  // Links between nodes open the node in place, as a new view.
+  panel.addEventListener('click', (event) => {
+    if (root.classList.contains('list') || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest && event.target.closest('a[data-relation]');
+    const node = link && byId.get(link.hash.slice(1));
+    if (!node) return;
+    event.preventDefault();
+    go(node);
+  });
 
   const pause = $('pause');
   function setPaused(on) {
@@ -628,21 +761,35 @@
       if (active) active.item.scrollIntoView();
     } else {
       scrollTo(0, 0);
-      follow();
+      resize();
+      const view = read(history.state);
+      if (view) restore(view);
     }
   });
 
   addEventListener('resize', resize);
   addEventListener('popstate', follow);
-  addEventListener('hashchange', follow);
+  addEventListener('pagehide', save);
+  // Back from another page can bring this one out of the cache as it was;
+  // the entries ahead of it may be gone, so Forward knows none of them.
+  addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    const view = read(history.state);
+    if (view) step = view.at;
+    last = step;
+    address = location.href;
+    moving = false;
+    buttons();
+  });
 
   // ------------------------------------------------------------------ start
 
   root.classList.add('js');
   $('chrome').hidden = false;
   scrollTo(0, 0);
-  const landing = byId.get(location.hash.slice(1));
-  let entered = Boolean(landing) || still.matches;
+  const kept = read(history.state);
+  const landing = kept ? kept.node : byId.get(location.hash.slice(1)) || null;
+  let entered = Boolean(landing) || Boolean(kept) || still.matches;
   if (entered) {
     $('intro').remove();
     for (const node of nodes) node.show = 1;
@@ -654,9 +801,21 @@
   resize();
   found.textContent = `${nodes.length} ${nodes.length === 1 ? 'item' : 'items'}`;
   setPaused(paused);
-  if (landing) {
+  if (kept) {
+    // A reload, or a return from another page: the entry keeps its place
+    // in the history, but Forward knows only the entries seen from here.
+    step = last = kept.at;
     show(landing, false);
-    for (const key of Object.keys(camera)) camera[key] = aim[key];
-    landing.big = 1;
+    if (kept.yaw !== null) aim.yaw = kept.yaw;
+    if (kept.pitch !== null) aim.pitch = kept.pitch;
+    zoom = kept.zoom;
+  } else if (landing) {
+    show(landing, false);
   }
+  if (landing || kept) {
+    for (const key of Object.keys(camera)) camera[key] = key === 'far' ? aim.far * zoom : aim[key];
+    if (landing) landing.big = 1;
+  }
+  history.replaceState(snapshot(), '', location.href);
+  buttons();
 })();

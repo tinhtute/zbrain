@@ -13,6 +13,7 @@
   --glide: cubic-bezier(.19, 1, .22, 1);
   --sans: "Geist", "Inter", "Helvetica Neue", Helvetica, Arial, "Liberation Sans", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", "DejaVu Sans Mono", monospace;
+  --bar: 56px;
 }
 * { box-sizing: border-box; }
 html { background: var(--paper); -webkit-text-size-adjust: 100%; }
@@ -26,6 +27,33 @@ button { cursor: pointer; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 [hidden] { display: none !important; }
+
+/* The bar: brand, workspace switcher and section tabs, always on top. */
+#bar { display: flex; align-items: center; gap: 20px; height: var(--bar); padding: 0 24px; background: var(--paper); border-bottom: 1px solid var(--line); overflow: hidden; }
+#bar .brand { display: flex; align-items: center; gap: 8px; flex: none; font-weight: 600; text-decoration: none; }
+#bar .brand svg { width: 20px; height: 20px; }
+#bar .switcher, #bar .tabs ul, #bar .switcher ul { display: flex; align-items: center; gap: 4px; min-width: 0; }
+#bar .switcher { flex: 0 1 auto; gap: 8px; }
+#bar .switcher ul, #bar .tabs ul { overflow-x: auto; scrollbar-width: none; }
+#bar .switcher-label { flex: none; font: 600 10.5px/1.4 var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+#bar .switcher a, #bar .tabs a { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 99px; font-size: 14px; white-space: nowrap; text-decoration: none; }
+#bar .switcher a { border: 1px solid var(--edge); }
+#bar .switcher a[aria-current] { background: var(--ink); border-color: var(--ink); color: var(--panel); }
+#bar .switcher .i, #bar .tabs .i { width: 16px; height: 16px; }
+#bar .switcher-add { position: relative; flex: none; }
+#bar .switcher-add > summary { cursor: pointer; list-style: none; font-size: 13px; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+#bar .switcher-add > summary::-webkit-details-marker { display: none; }
+#bar .switcher-add[open] { position: static; }
+#bar .switcher-help { position: fixed; z-index: 6; top: calc(var(--bar) + 8px); left: 16px; width: min(420px, calc(100vw - 32px)); padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); font-size: 13px; color: var(--soft); }
+#bar .switcher-help code { display: block; margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface); color: var(--ink); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+#bar .switcher-none { font-size: 14px; color: var(--soft); }
+#bar .tabs { flex: 1 1 auto; min-width: 0; display: flex; justify-content: flex-end; }
+#bar .tabs a { color: var(--soft); }
+#bar .tabs a:hover, #bar .switcher a:not([aria-current]):hover { background: var(--surface); color: var(--ink); }
+#bar .tabs a[aria-current] { background: var(--surface); color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
+#bar .tabs b { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.js:not(.list) #bar { position: fixed; z-index: 5; top: 0; left: 0; right: 0; overflow: visible; }
+.list #bar { position: sticky; top: 0; z-index: 5; overflow: visible; }
 
 /* The document */
 #canvas, #intro { display: none; }
@@ -59,14 +87,14 @@ p.open { margin-top: 28px; font-size: 14px; }
 
 /* The graph */
 .js:not(.list), .js:not(.list) body { height: 100%; overflow: hidden; overscroll-behavior: none; }
-.js:not(.list) #canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.js:not(.list) #canvas { display: block; position: fixed; inset: var(--bar) 0 0; width: 100%; height: calc(100% - var(--bar)); touch-action: none; cursor: grab; }
 .js:not(.list) body > header { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
 .entering #intro, .js #intro { display: grid; place-items: center; position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .8s; }
 .entering #intro { opacity: 1; }
 .js.list #intro { display: none; }
 #intro p { padding: 0 24px; font-size: clamp(44px, 8vw, 112px); font-weight: 600; line-height: 1; letter-spacing: -.05em; overflow-wrap: anywhere; text-align: center; }
 
-.js:not(.list) #nodes { position: fixed; inset: 0 0 0 auto; width: 480px; max-width: none; margin: 0; padding: 0 32px 122px; overflow-y: auto; overscroll-behavior: contain; background: var(--panel); border-left: 1px solid var(--line); transform: translateX(100%); visibility: hidden; transition: transform .8s var(--glide), visibility 0s .8s; }
+.js:not(.list) #nodes { position: fixed; inset: var(--bar) 0 0 auto; width: 480px; max-width: none; margin: 0; padding: 0 32px 122px; overflow-y: auto; overscroll-behavior: contain; background: var(--panel); border-left: 1px solid var(--line); transform: translateX(100%); visibility: hidden; transition: transform .8s var(--glide), visibility 0s .8s; }
 .js.open:not(.list) #nodes { transform: none; visibility: visible; transition: transform .8s var(--glide), visibility 0s; }
 .js:not(.list) #nodes > li { display: none; padding: 51px 0 0; border: 0; }
 .js:not(.list) #nodes > li.on { display: block; }
@@ -81,9 +109,13 @@ p.open { margin-top: 28px; font-size: 14px; }
 #chrome button { display: grid; place-items: center; transition: background .2s, color .2s; }
 #chrome button:hover { background: var(--surface); }
 #chrome > button, #find-open { width: 38px; height: 38px; padding: 0; }
-#find, #info-open, #info, #home, #as-list, #pause { position: fixed; z-index: 2; }
-#find { top: 28px; left: 32px; width: 38px; height: 38px; display: flex; transition: width .6s var(--glide); }
-#find.on { width: min(360px, calc(100vw - 108px)); }
+#find, #info-open, #info, #home, #as-list, #pause, #history { position: fixed; z-index: 2; }
+#history { top: calc(var(--bar) + 24px); left: 32px; display: flex; gap: 6px; }
+#chrome #history button { width: 38px; height: 38px; padding: 0; }
+#chrome #history button:disabled { cursor: default; opacity: .35; }
+#chrome #history button:disabled:hover { background: var(--paper); }
+#find { top: calc(var(--bar) + 24px); left: 120px; width: 38px; height: 38px; display: flex; transition: width .6s var(--glide); }
+#find.on { width: min(360px, calc(100vw - 196px)); }
 #chrome #find-open { margin: -1px 0 0 -1px; flex: none; background: none; }
 #find.on #find-open { border-color: transparent; }
 #term { flex: 1; min-width: 0; height: 36px; padding: 0 16px 0 4px; border: 0; background: none; outline: none; opacity: 0; appearance: none; }
@@ -95,13 +127,13 @@ p.open { margin-top: 28px; font-size: 14px; }
 #found { position: absolute; top: 46px; left: 14px; font: 500 11px/1.4 var(--mono); text-transform: uppercase; white-space: nowrap; color: var(--soft); opacity: 0; }
 #find.on #found { opacity: 1; transition: opacity .3s .2s; }
 #info-open, #as-list, #pause { right: 32px; transition: right .8s var(--glide), background .2s; }
-#info-open { top: 28px; }
+#info-open { top: calc(var(--bar) + 24px); }
 #as-list { bottom: 28px; }
 #pause { bottom: 28px; right: 78px; }
 #chrome #pause[aria-pressed=true], #chrome #as-list[aria-pressed=true] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
 .open #info-open, .open #as-list { right: 512px; }
 .open #pause { right: 558px; }
-#info { top: 78px; right: 32px; width: 320px; max-width: calc(100vw - 32px); padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); font-size: 14px; }
+#info { top: calc(var(--bar) + 74px); right: 32px; width: 320px; max-width: calc(100vw - 32px); padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); font-size: 14px; }
 .open #info { right: 512px; }
 #info h2 { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
 #info p { margin-top: 6px; color: var(--soft); text-wrap: pretty; }
@@ -117,7 +149,7 @@ p.open { margin-top: 28px; font-size: 14px; }
 #home a { text-decoration: none; }
 #home b { font-weight: 600; margin-right: 4px; }
 #home a:hover { text-decoration: underline; }
-#chrome #close { position: fixed; z-index: 3; top: 24px; right: 28px; width: 42px; height: 42px; background: var(--panel); }
+#chrome #close { position: fixed; z-index: 3; top: calc(var(--bar) + 20px); right: 28px; width: 42px; height: 42px; background: var(--panel); }
 #chrome #close:hover { background: var(--surface); }
 #pager { position: fixed; z-index: 3; right: 0; bottom: 0; width: 479px; height: 90px; display: flex; background: var(--panel); border-top: 1px solid var(--line); }
 #pager button { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 0 24px; border: 0; background: none; text-align: left; }
@@ -128,23 +160,32 @@ p.open { margin-top: 28px; font-size: 14px; }
 #pager b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 14px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); }
 
 /* The same list, asked for with the button */
-.list #find, .list #info-open, .list #pause, .list #pager, .list #close, .list #home { display: none; }
+.list #find, .list #info-open, .list #pause, .list #pager, .list #close, .list #home, .list #history { display: none; }
 .list #as-list { right: 32px; }
 
 @media (max-width: 899px) {
+  :root { --bar: 96px; }
+  #bar { flex-wrap: wrap; align-content: center; gap: 4px 12px; padding: 4px 12px; }
+  #bar .brand { display: none; }
+  #bar .switcher { flex: 1 0 100%; }
+  #bar .tabs { flex: 1 0 100%; justify-content: flex-start; }
+  #bar .switcher a, #bar .tabs a { height: 40px; }
+  #bar .switcher-label { display: none; }
   .js:not(.list) #nodes { inset: 380px 0 0; width: auto; padding: 0 20px 96px; border: 0; border-top: 1px solid var(--line); border-radius: 22px 22px 0 0; transform: translateY(100%); }
   .js:not(.list) #nodes > li { padding-top: 30px; }
   .js:not(.list) .where b { margin-right: 52px; }
   .js:not(.list) #nodes h2 { margin-top: 18px; font-size: 32px; line-height: 1; }
   .js:not(.list) .lead { margin-top: 14px; }
-  #find, #info-open { top: 16px; }
-  #find { left: 16px; }
+  #find, #info-open, #history { top: calc(var(--bar) + 12px); }
+  #history { left: 16px; }
+  #find { left: 104px; }
+  #find.on { width: min(360px, calc(100vw - 168px)); }
   #info-open, .open #info-open { right: 16px; }
   #as-list, .list #as-list { right: 16px; bottom: 20px; }
   #pause { right: 62px; bottom: 20px; }
   .open #as-list, .open #pause, .open #home { display: none; }
   .open.list #as-list { display: grid; }
-  #info, .open #info { top: 64px; right: 16px; }
+  #info, .open #info { top: calc(var(--bar) + 60px); right: 16px; }
   #home { left: 16px; bottom: 26px; }
   #chrome #close { top: 396px; right: 16px; width: 38px; height: 38px; }
   #pager { width: auto; left: 0; height: 72px; }
