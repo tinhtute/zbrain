@@ -27,11 +27,25 @@ pub(super) struct View<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Section {
+pub(super) enum Section {
     Claims,
     Drafts,
     Evidence,
     Ontology,
+    Graph,
+}
+
+impl Section {
+    /// Where the same section lives in another workspace, so the switcher
+    /// keeps the reader on the tab they chose.
+    fn path(self) -> &'static str {
+        match self {
+            Section::Claims | Section::Evidence => "",
+            Section::Drafts => "drafts",
+            Section::Ontology => "ontology",
+            Section::Graph => "graph",
+        }
+    }
 }
 
 /// What a narrow screen shows first: it has room for one of the two.
@@ -682,14 +696,15 @@ impl View<'_> {
             ""
         };
         format!(
-            "{}<body class=\"{focus}{section_class}\">\n<a class=\"skip\" href=\"#main\">Skip to content</a>\n{}<div class=\"frame\">\n<nav class=\"side\" aria-label=\"Library\">\n{nav}</nav>\n{list}{document}</div>\n</body>\n</html>\n",
+            "{}<body class=\"{focus}{section_class}\">\n<a class=\"skip\" href=\"#main\">Skip to content</a>\n{}{}{}<div class=\"frame\">\n{list}{document}</div>\n</body>\n</html>\n",
             head(title, "style.css"),
-            self.header(&self.navigation(section)),
-            nav = self.navigation(section),
+            self.header(section),
+            self.tabs(section),
+            self.health(),
         )
     }
 
-    fn header(&self, navigation: &str) -> String {
+    fn header(&self, section: Section) -> String {
         let base = self.base();
         let off = matches!(self.search, Search::Unavailable);
         let field = if off {
@@ -701,35 +716,21 @@ impl View<'_> {
             )
         };
         format!(
-            "<header class=\"top\">\n<details class=\"menu\"><summary aria-label=\"Menu\">{}</summary><nav class=\"menu-panel\" aria-label=\"Library menu\">\n{navigation}</nav></details>\n{BRAND}\n<form class=\"search\" role=\"search\" action=\"{base}/\" method=\"get\">{}<label class=\"sr\" for=\"q\">Search claims</label>{field}</form>\n<p class=\"read-only\" title=\"This viewer cannot change anything\">{}<span>Read only</span></p>\n</header>\n",
-            icon("menu"),
+            "<header class=\"top\">\n{BRAND}\n{}<form class=\"search\" role=\"search\" action=\"{base}/\" method=\"get\">{}<label class=\"sr\" for=\"q\">Search claims</label>{field}</form>\n<p class=\"read-only\" title=\"This viewer cannot change anything\">{}<span>Read only</span></p>\n</header>\n",
+            switcher(self.viewer, Some(&self.library.workspace), section.path()),
             icon("search"),
             icon("lock"),
         )
     }
 
-    fn navigation(&self, section: Section) -> String {
-        let mut out = String::from("<h2>Workspaces</h2>\n<ul>\n");
-        for name in self.viewer.allowed() {
-            let current = *name == self.library.workspace;
-            let _ = writeln!(
-                out,
-                "<li><a href=\"/w/{0}/\"{1}>{2}<span>{0}</span></a></li>",
-                esc(name),
-                if current {
-                    " aria-current=\"true\""
-                } else {
-                    ""
-                },
-                icon("workspace"),
-            );
-        }
-        out.push_str("</ul>\n<h2>Library</h2>\n<ul>\n");
+    /// The sections of one workspace as a row of links. Each tab is a real
+    /// address, so the row works without a script and the current one is
+    /// marked with `aria-current`.
+    pub(super) fn tabs(&self, section: Section) -> String {
         let base = self.base();
         let here = |on: bool| if on { " aria-current=\"page\"" } else { "" };
-        let _ = write!(
-            out,
-            "<li><a href=\"{base}/\"{}>{}<span>Approved claims</span><b>{}</b></a></li>\n<li><a href=\"{base}/drafts\"{}>{}<span>Drafts</span><b>{}</b></a></li>\n<li><a href=\"{base}/ontology\"{}>{}<span>Ontology</span></a></li>\n<li><a href=\"{base}/graph\">{}<span>Graph</span></a></li>\n</ul>\n",
+        format!(
+            "<nav class=\"tabs\" aria-label=\"Library sections\">\n<ul>\n<li><a href=\"{base}/\"{}>{}<span>Approved claims</span><b>{}</b></a></li>\n<li><a href=\"{base}/drafts\"{}>{}<span>Drafts</span><b>{}</b></a></li>\n<li><a href=\"{base}/ontology\"{}>{}<span>Ontology</span></a></li>\n<li><a href=\"{base}/graph\"{}>{}<span>Graph</span></a></li>\n</ul>\n</nav>\n",
             here(section == Section::Claims),
             icon("claim"),
             self.library.claims.len(),
@@ -738,16 +739,16 @@ impl View<'_> {
             self.library.drafts.len(),
             here(section == Section::Ontology),
             icon("graph"),
+            here(section == Section::Graph),
             icon("graph"),
-        );
-        out.push_str(&self.health());
-        out
+        )
     }
 
     /// Index state and anything held back from the list, with the command
     /// that explains or repairs it.
     fn health(&self) -> String {
-        let mut out = String::from("<div class=\"health\">\n");
+        let mut out =
+            String::from("<div class=\"health\" aria-label=\"Index state\" role=\"group\">\n");
         if matches!(self.search, Search::Unavailable) {
             let _ = writeln!(
                 out,
@@ -1171,7 +1172,7 @@ impl View<'_> {
     }
 }
 
-const BRAND: &str = "<a class=\"brand\" href=\"/\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 5h14L5 19h14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/><circle cx=\"5\" cy=\"5\" r=\"2.6\" fill=\"currentColor\"/><circle cx=\"19\" cy=\"19\" r=\"2.6\" fill=\"currentColor\"/></svg>zbrain</a>";
+pub(super) const BRAND: &str = "<a class=\"brand\" href=\"/\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 5h14L5 19h14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/><circle cx=\"5\" cy=\"5\" r=\"2.6\" fill=\"currentColor\"/><circle cx=\"19\" cy=\"19\" r=\"2.6\" fill=\"currentColor\"/></svg>zbrain</a>";
 
 const NOT_TEXT: &str = "<p class=\"card-note\">This source is not plain text, so it is not shown here. Its bytes still match the approved claim.</p>\n";
 
@@ -1184,26 +1185,50 @@ pub(super) fn head(title: &str, stylesheet: &str) -> String {
 
 /// A page for when there is no readable workspace to build the shell from.
 fn bare(viewer: &Viewer, title: &str, document: &str) -> String {
-    let mut links = String::new();
-    for name in viewer.allowed() {
-        let _ = writeln!(
-            links,
-            "<li><a href=\"/w/{0}/\">{1}<span>{0}</span></a></li>",
-            esc(name),
-            icon("workspace")
-        );
-    }
-    let nav = if links.is_empty() {
-        String::new()
-    } else {
-        format!("<h2>Workspaces</h2>\n<ul>\n{links}</ul>\n")
-    };
     format!(
-        "{}<body class=\"show-document bare\">\n<header class=\"top\">\n<details class=\"menu\"><summary aria-label=\"Menu\">{}</summary><nav class=\"menu-panel\" aria-label=\"Library menu\">\n{nav}</nav></details>\n{BRAND}\n<p class=\"read-only\">{}<span>Read only</span></p>\n</header>\n<div class=\"frame\">\n<nav class=\"side\" aria-label=\"Library\">\n{nav}</nav>\n{document}</div>\n</body>\n</html>\n",
+        "{}<body class=\"show-document bare\">\n<header class=\"top\">\n{BRAND}\n{}<p class=\"read-only\">{}<span>Read only</span></p>\n</header>\n<div class=\"frame\">\n{document}</div>\n</body>\n</html>\n",
         head(title, "style.css"),
-        icon("menu"),
+        switcher(viewer, None, ""),
         icon("lock"),
     )
+}
+
+/// The workspace switcher. It lists exactly the workspaces this viewer was
+/// started with, and nothing else on disk: the server answers no other. With
+/// one workspace it says how to start the viewer with more.
+pub(super) fn switcher(viewer: &Viewer, current: Option<&str>, section: &str) -> String {
+    let names = viewer.allowed();
+    let mut out = String::from(
+        "<nav class=\"switcher\" aria-label=\"Workspaces\">\n<span class=\"switcher-label\">Workspace</span>\n",
+    );
+    if names.is_empty() {
+        out.push_str("<p class=\"switcher-none\">None open</p>\n</nav>\n");
+        return out;
+    }
+    out.push_str("<ul>\n");
+    for name in names {
+        let _ = writeln!(
+            out,
+            "<li><a href=\"/w/{0}/{section}\"{1}>{2}<span>{0}</span></a></li>",
+            esc(name),
+            if current == Some(name.as_str()) {
+                " aria-current=\"true\""
+            } else {
+                ""
+            },
+            icon("workspace"),
+        );
+    }
+    out.push_str("</ul>\n");
+    if let [only] = names {
+        let _ = writeln!(
+            out,
+            "<details class=\"switcher-add\"><summary>Add a workspace</summary><div class=\"switcher-help\"><p>This viewer opens only the workspaces it was started with. To switch between more, stop it and start it again with each one:</p><code>zbrain view --workspace {} --workspace &lt;other&gt;</code></div></details>",
+            esc(only),
+        );
+    }
+    out.push_str("</nav>\n");
+    out
 }
 
 pub(super) fn not_found(viewer: &Viewer) -> String {
