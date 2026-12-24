@@ -1,11 +1,24 @@
 # zbrain
 
-`zbrain` is a Rust-native CLI for local-first trusted memory and
-workspace-isolated agent context.
+[![CI](https://github.com/tinhtute/zbrain/actions/workflows/test.yml/badge.svg)](https://github.com/tinhtute/zbrain/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/tinhtute/zbrain)](https://github.com/tinhtute/zbrain/releases/latest)
 
-The shipped runtime keeps canonical OKF-style Markdown claims and immutable
-local evidence snapshots, builds a disposable SQLite FTS5 index, and returns
-trusted context JSON. It does not call an LLM or model provider.
+**Give coding agents a local record of project decisions you’ve approved.**
+When a new session asks how to deploy a service, zbrain searches that
+project’s workspace and returns matching decisions with their sources.
+Drafts stay out of trusted answers. Conflicting matches block the answer.
+
+[Quick start](#quick-start) · [Documentation](https://tinhtute.github.io/zbrain/) ·
+[MCP guide](https://tinhtute.github.io/zbrain/docs/mcp.html) ·
+[Releases](https://github.com/tinhtute/zbrain/releases)
+
+The Rust CLI stores claims as Markdown, keeps immutable evidence snapshots
+and builds a disposable SQLite FTS5 index. It runs without an LLM.
+
+**Connect an agent** · After setup, configure your MCP client to launch
+`zbrain` with arguments `["mcp", "serve"]` over stdio. Use the same runtime
+and configuration directories as the CLI. The agent can call `memory_ask`
+with `{"query":"deployment"}` to search the current workspace.
 
 [MIT license](LICENSE) · [Contributing](CONTRIBUTING.md) ·
 [Changelog](CHANGELOG.md)
