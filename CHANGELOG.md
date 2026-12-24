@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## [0.10.0](https://github.com/tinhtute/zbrain/releases/tag/v0.10.0) (2026-12-18) — viewer navigation
+
+- Switch between workspaces selected at launch and browse library sections
+  with horizontal tabs.
+- Graph Back and Forward restore the selected node, viewing angle and zoom.
+  If the browser discards older history entries, navigation may stop at the
+  oldest retained entry. Reload the page to recover.
+
+The release includes Linux x86_64 binaries.
+See [#108](https://github.com/tinhtute/zbrain/pull/108) and
+[#109](https://github.com/tinhtute/zbrain/pull/109).
+
 ## 0.9.0 (2026-12-17) — advisory ontology
 
 Auto Ontology is now end-to-end: an external agent can inspect verified
