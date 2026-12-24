@@ -53,7 +53,8 @@ make build
       <p>For local development:</p>
       <pre><code>git clone https://github.com/tinhtute/zbrain.git
 cd zbrain
-export ZBRAIN_HOME=/tmp/zbrain-dev
+export ZBRAIN_HOME="$(mktemp -d)"
+export XDG_CONFIG_HOME="$(mktemp -d)"
 cargo run -q -p zbrain -- setup</code></pre>
     </section>
 
@@ -106,15 +107,17 @@ cargo run -q -p zbrain -- setup</code></pre>
 
     <section>
       <h2>Create a workspace and capture evidence</h2>
-      <p>Create an isolated workspace and capture evidence:</p>
-      <pre><code>export ZBRAIN_HOME=/tmp/zbrain-dev
+      <p>From the repository root, use a terminal with Python 3 for the walkthrough. Create an isolated workspace and capture evidence:</p>
+      <pre><code>export ZBRAIN_HOME="$(mktemp -d)"
+export XDG_CONFIG_HOME="$(mktemp -d)"
 cargo run -q -p zbrain -- setup
 cargo run -q -p zbrain -- key init
 cargo run -q -p zbrain -- workspace create research
 cargo run -q -p zbrain -- workspace current
+printf 'The local source is authoritative.\n' > "$ZBRAIN_HOME/notes.txt"
 cargo run -q -p zbrain -- evidence add \
-  --file ./notes.txt \
-  --origin file://notes.txt \
+  --file "$ZBRAIN_HOME/notes.txt" \
+  --origin "file://$ZBRAIN_HOME/notes.txt" \
   --media-type text/plain</code></pre>
     </section>
 

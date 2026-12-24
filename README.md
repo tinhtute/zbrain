@@ -10,6 +10,57 @@ trusted context JSON. It does not call an LLM or model provider.
 [MIT license](LICENSE) · [Contributing](CONTRIBUTING.md) ·
 [Changelog](CHANGELOG.md)
 
+## Quick start
+
+**Linux x86_64** · Download the [0.10.0 release](https://github.com/tinhtute/zbrain/releases/tag/v0.10.0)
+and verify the binary before running it. Run these commands in one shell.
+
+```bash
+bin_dir=$(mktemp -d)
+curl -fL https://github.com/tinhtute/zbrain/releases/download/v0.10.0/zbrain-linux-x86_64 -o "$bin_dir/zbrain" &&
+  echo "dc7ec1ccf26dbe8e9c613739ea910645e4bb8c2f1f44fbd63b4de37c19019565  $bin_dir/zbrain" | sha256sum -c - &&
+  chmod +x "$bin_dir/zbrain" &&
+  export PATH="$bin_dir:$PATH"
+```
+
+**From source** · With Git and stable Rust installed, build from the checkout.
+SQLite FTS5 is bundled. Make sure Cargo’s bin directory is on your PATH.
+
+```bash
+git clone https://github.com/tinhtute/zbrain.git
+cd zbrain
+cargo install --locked --path crates/zbrain
+```
+
+**Try a query** · After either installation, use a fresh shell session with
+the binary on your PATH, or continue in the same shell for the Linux download.
+The two temporary directories isolate the demo workspace and owner key.
+Close the shell to return to your normal configuration.
+
+```bash
+export ZBRAIN_HOME="$(mktemp -d)"
+export XDG_CONFIG_HOME="$(mktemp -d)"
+zbrain setup
+zbrain key init
+zbrain workspace create demo
+zbrain reindex
+zbrain ask deployment
+```
+
+The empty workspace returns this JSON excerpt.
+
+```json
+{
+  "status": "gap",
+  "query": "deployment",
+  "scopes": { "primary": "demo", "includes": [] },
+  "claims": null
+}
+```
+
+A gap means no approved claim matched. Follow the [local walkthrough](#local-usage)
+to approve a claim and query it.
+
 ## Features
 
 - Workspace-isolated memory rooted at `~/.zbrain/` or `ZBRAIN_HOME`.
@@ -119,30 +170,6 @@ assets/             embedded runtime content copied by setup
 docs/               current supporting docs, diagrams, and durable plans
 ```
 
-## Prerequisites
-
-- Rust stable toolchain (pinned via `rust-toolchain.toml`).
-- SQLite with FTS5 support is provided by the bundled `rusqlite` dependency; no external
-  database or retrieval service is required.
-
-## Installation
-
-Install the latest published binary:
-
-```bash
-cargo install --path crates/zbrain
-zbrain setup
-```
-
-For local development:
-
-```bash
-git clone <repo>
-cd zbrain
-export ZBRAIN_HOME=/tmp/zbrain-dev
-cargo run -q -p zbrain -- setup
-```
-
 ## Configuration
 
 `ZBRAIN_HOME` overrides the runtime root. Without it, the default is
@@ -228,17 +255,19 @@ zbrain key init [--exclude <id>]... | zbrain key init --recover
 zbrain version
 ```
 
-Create an isolated workspace and capture evidence:
+From the repository root, use a terminal with Python 3 for the walkthrough. Create an isolated workspace and capture evidence:
 
 ```bash
-export ZBRAIN_HOME=/tmp/zbrain-dev
+export ZBRAIN_HOME="$(mktemp -d)"
+export XDG_CONFIG_HOME="$(mktemp -d)"
 cargo run -q -p zbrain -- setup
 cargo run -q -p zbrain -- key init
 cargo run -q -p zbrain -- workspace create research
 cargo run -q -p zbrain -- workspace current
+printf 'The local source is authoritative.\n' > "$ZBRAIN_HOME/notes.txt"
 cargo run -q -p zbrain -- evidence add \
-  --file ./notes.txt \
-  --origin file://notes.txt \
+  --file "$ZBRAIN_HOME/notes.txt" \
+  --origin "file://$ZBRAIN_HOME/notes.txt" \
   --media-type text/plain
 ```
 
