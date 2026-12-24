@@ -346,7 +346,7 @@ Docs site and landing page ship to GitHub Pages; CI actions move off the
 deprecated Node 20 runtime. No Go runtime or trust contract change.
 
 ### Added
-- `site/` — static docs site + landing page (vanilla HTML/CSS/JS, Hallmark Garden design, teal primary `#124b68`): landing, getting-started, concepts, CLI reference (from real `--help`), MCP gateway, architecture; deployed by `.github/workflows/pages.yml` to `https://therealtinhtute.github.io/zbrain/`
+- `site/` — static docs site + landing page (vanilla HTML/CSS/JS, Hallmark Garden design, teal primary `#124b68`): landing, getting-started, concepts, CLI reference (from real `--help`), MCP gateway, architecture; deployed by `.github/workflows/pages.yml` to `https://tinhtute.github.io/zbrain/`
 - `site/assets/` — diagrams copied from `docs/diagrams/` (originals untouched)
 
 ### Changed
