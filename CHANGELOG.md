@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## [0.10.0](https://github.com/tinhtute/zbrain/releases/tag/v0.10.0) (2026-12-18) — viewer navigation
+
+- Switch between workspaces selected at launch and browse library sections
+  with horizontal tabs.
+- Graph Back and Forward restore the selected node, viewing angle and zoom.
+  If the browser discards older history entries, navigation may stop at the
+  oldest retained entry. Reload the page to recover.
+
+The release includes Linux x86_64 binaries.
+See [#108](https://github.com/tinhtute/zbrain/pull/108) and
+[#109](https://github.com/tinhtute/zbrain/pull/109).
+
 ## 0.9.0 (2026-12-17) — advisory ontology
 
 Auto Ontology is now end-to-end: an external agent can inspect verified
@@ -334,7 +346,7 @@ Docs site and landing page ship to GitHub Pages; CI actions move off the
 deprecated Node 20 runtime. No Go runtime or trust contract change.
 
 ### Added
-- `site/` — static docs site + landing page (vanilla HTML/CSS/JS, Hallmark Garden design, teal primary `#124b68`): landing, getting-started, concepts, CLI reference (from real `--help`), MCP gateway, architecture; deployed by `.github/workflows/pages.yml` to `https://therealtinhtute.github.io/zbrain/`
+- `site/` — static docs site + landing page (vanilla HTML/CSS/JS, Hallmark Garden design, teal primary `#124b68`): landing, getting-started, concepts, CLI reference (from real `--help`), MCP gateway, architecture; deployed by `.github/workflows/pages.yml` to `https://tinhtute.github.io/zbrain/`
 - `site/assets/` — diagrams copied from `docs/diagrams/` (originals untouched)
 
 ### Changed

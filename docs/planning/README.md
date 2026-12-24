@@ -12,9 +12,6 @@ decision in the v2 release traces back to one of these files.
 | [MCP-V2-BRAINSTORM.md](./MCP-V2-BRAINSTORM.md) | Brainstorm of ten MCP server ideas against the stateless `2026-07-28` spec revision, scoring, and a mini-PRD for the selected prototype (`crashlens`). | 2026-08-25 |
 | [CONFLICT-AWARE-DRAFTS.md](./CONFLICT-AWARE-DRAFTS.md) | F1 plan — deterministic contradiction heuristics at `claim draft` time with `status: conflict` surfacing in `ask`. | 2026-08-26 |
 
-These are **not** user-facing docs. The authoritative spec is [`SPEC.md`](../../SPEC.md);
-the implementation is the code under `src/`. Read these only when investigating
-why a design decision was made.
-
-If you change behavior in `src/` that contradicts one of these documents,
-update the relevant doc (and the SPEC entry it maps to) in the same PR.
+These planning documents preserve earlier design decisions. For the current
+contract see the [trusted memory specification](../../trusted-memory-spec.md)
+and the [Rust implementation](../../crates/zbrain/src/).
