@@ -7,17 +7,18 @@
   <title>MCP gateway · zbrain</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400&family=Hanken+Grotesk:wght@400;600&family=Young+Serif&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Geist+Mono&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="../tokens.css">
   <link rel="stylesheet" href="../css/main.css">
   <script src="../js/main.js" defer></script>
 </head>
 <body>
+  <a class="skip" href="#content">Skip to content</a>
+  <canvas id="dither" aria-hidden="true"></canvas>
   <header class="nav-mast">
     <div class="nav-mast__bar">
       <a class="nav-mast__brand" href="../index.html">zbrain</a>
-      <span class="label">RUST-NATIVE · LOCAL-FIRST</span>
-      <button id="nav-toggle" class="nav-mast__toggle" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
+      <button hidden id="nav-toggle" class="nav-mast__toggle" type="button" aria-expanded="false" aria-controls="nav-links">Docs <span aria-hidden="true">⌄</span></button>
     </div>
     <nav id="nav-links" class="nav-mast__links" aria-label="Primary">
       <a href="getting-started.html">Getting started</a>
@@ -27,7 +28,7 @@
       <a href="architecture.html">Architecture</a>
     </nav>
   </header>
-  <main>
+  <main id="content">
     <h1>MCP gateway</h1>
     <p>The shipped binary is standalone and Rust-native. It includes the local integration surfaces described in <code>docs/trusted-agent-gateway-spec.md</code>: the stdio gateway, the local owner ceremony, and the loopback viewer. All three surfaces reuse workspace boundaries and fail-closed trust validation; canonical Markdown, immutable evidence, the termination set, and the ontology registry remain trust inputs.</p>
 
@@ -153,8 +154,7 @@ trust semantics.</code></pre>
     </section>
   </main>
   <footer class="foot-letter">
-    <p class="foot-letter__sign">zbrain — local-first trusted memory for AI agents.</p>
-        <p class="foot-letter__meta">Version 0.10.0 · <a href="https://github.com/tinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
+    <p class="foot-letter__meta">Version 0.10.0 · <a href="https://github.com/tinhtute/zbrain">GitHub</a> · <a href="../LICENSE">MIT License</a> · <a href="../index.html">Docs</a></p>
   </footer>
 </body>
 </html>

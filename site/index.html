@@ -7,41 +7,79 @@
   <title>zbrain — local-first trusted memory</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Hanken+Grotesk:wght@400;600&family=Young+Serif&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Geist+Mono&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="css/main.css">
   <script src="js/main.js" defer></script>
 </head>
 <body>
-  <header class="nav-mast">
-    <div class="nav-mast__bar">
-      <a class="nav-mast__brand" href="index.html">zbrain</a>
-      <span class="label">RUST-NATIVE · LOCAL-FIRST</span>
-      <button id="nav-toggle" class="nav-mast__toggle" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
-    </div>
-    <nav id="nav-links" class="nav-mast__links" aria-label="Primary">
+  <a class="skip" href="#content">Skip to content</a>
+  <canvas id="dither" aria-hidden="true"></canvas>
+  <main id="content">
+    <header class="intro">
+      <h1>zbrain</h1>
+      <p>Local memory for coding agents, grounded in decisions you approve.</p>
+      <div class="actions">
+        <button class="primary" id="prompt" hidden>Copy agent prompt</button>
+        <a class="github" href="https://github.com/tinhtute/zbrain">GitHub <span aria-hidden="true">↗</span></a>
+        <a href="docs/getting-started.html">Get started</a>
+      </div>
+    </header>
+
+    <section id="what-title">
+      <h2>How it works</h2>
+      <ol>
+        <li>Save a project decision with <code>zbrain claim draft</code>.</li>
+        <li>Review and sign it locally, then run <code>zbrain reindex</code>.</li>
+        <li>Search approved decisions from the CLI or an <a href="docs/mcp.html">MCP client</a>.</li>
+      </ol>
+      <p>Here’s a query in a fresh workspace with no approved decisions.</p>
+      <div class="example">
+        <div class="switcher" hidden>
+          <button aria-pressed="true" data-show="cli">CLI</button>
+          <button aria-pressed="false" data-show="mcp">MCP</button>
+          <button aria-pressed="false" data-show="result">Result</button>
+        </div>
+        <pre id="cli"><code>zbrain ask deployment</code></pre>
+        <pre id="mcp"><code>{
+  "name": "memory_ask",
+  "arguments": { "query": "deployment" }
+}</code></pre>
+        <pre id="result"><code>{
+  "status": "gap",
+  "query": "deployment",
+  "scopes": { "primary": "demo", "includes": [] },
+  "claims": null
+}</code></pre>
+        <p><code>gap</code> means no approved claim matched. The Result tab shows an excerpt of the JSON response.</p>
+      </div>
+    </section>
+
+    <section id="install-title">
+      <h2>Install</h2>
+      <p>Build the Rust CLI from source or download a <a href="https://github.com/tinhtute/zbrain/releases/latest">Linux x86_64 binary</a>.</p>
+      <pre><code>git clone https://github.com/tinhtute/zbrain.git
+cd zbrain
+cargo install --locked --path crates/zbrain</code></pre>
+      <p>Try the query in a temporary workspace. Run these commands in a new shell and close it when you’re done.</p>
+      <pre><code>export ZBRAIN_HOME="$(mktemp -d)"
+export XDG_CONFIG_HOME="$(mktemp -d)"
+zbrain setup
+zbrain key init
+zbrain workspace create demo
+zbrain reindex
+zbrain ask deployment</code></pre>
+    </section>
+
+    <section id="docs">
+      <h2>Docs</h2>
+    <nav class="directory" aria-label="Primary">
       <a href="docs/getting-started.html">Getting started</a>
       <a href="docs/concepts.html">Concepts</a>
       <a href="docs/cli.html">CLI reference</a>
       <a href="docs/mcp.html">MCP gateway</a>
       <a href="docs/architecture.html">Architecture</a>
     </nav>
-  </header>
-
-  <main>
-    <section aria-labelledby="masthead-title">
-      <h1 id="masthead-title">zbrain</h1>
-      <p>zbrain is a Rust-native CLI for local-first trusted memory and workspace-isolated agent context.</p>
-      <p class="label">RUST-NATIVE · LOCAL-FIRST · NO LLM REQUIRED</p>
-      <p>
-        <a class="cta" href="docs/getting-started.html">Get started</a>
-        <a href="https://github.com/tinhtute/zbrain/blob/master/README.md">Read the README</a>
-      </p>
-    </section>
-
-    <section aria-labelledby="what-title">
-      <h2 id="what-title">What it is</h2>
-      <p>The shipped runtime keeps canonical OKF-style Markdown claims and immutable local evidence snapshots, builds a disposable SQLite FTS5 index, and returns trusted context JSON. It does not call an LLM or model provider.</p>
     </section>
 
     <section aria-labelledby="features-title">
@@ -109,16 +147,6 @@
       </ol>
     </section>
 
-    <section aria-labelledby="install-title">
-      <h2 id="install-title">Install</h2>
-      <pre><code>git clone https://github.com/tinhtute/zbrain.git
-cd zbrain
-make build
-./dist/zbrain setup</code></pre>
-      <p><code>ZBRAIN_HOME</code> overrides the runtime root. Without it, the default is <code>~/.zbrain/</code>. Use it for tests, smoke runs, and isolated experiments:</p>
-      <pre><code>ZBRAIN_HOME=/tmp/zbrain-dev cargo run -q -p zbrain -- setup</code></pre>
-    </section>
-
     <section aria-labelledby="boundaries-title">
       <h2 id="boundaries-title">Boundaries</h2>
       <p>The current slice is intentionally local and minimal: no hosted sync, no network crawling, no background service, and no model-provider integration. MCP is stdio-only, the viewer is loopback-only, and optional embeddings are local sidecars rather than a trust or availability requirement. All surfaces preserve the fail-closed runtime contract.</p>
@@ -126,7 +154,6 @@ make build
   </main>
 
   <footer class="foot-letter">
-    <p class="foot-letter__sign">zbrain — local-first trusted memory for AI agents.</p>
     <p class="foot-letter__meta">Version 0.10.0 · <a href="https://github.com/tinhtute/zbrain">GitHub</a> · <a href="LICENSE">MIT License</a> · <a href="https://github.com/tinhtute/zbrain/blob/master/README.md">README</a> · <code>zbrain --help</code></p>
   </footer>
 </body>
