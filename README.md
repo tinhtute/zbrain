@@ -3,22 +3,18 @@
 [![CI](https://github.com/tinhtute/zbrain/actions/workflows/test.yml/badge.svg)](https://github.com/tinhtute/zbrain/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/tinhtute/zbrain)](https://github.com/tinhtute/zbrain/releases/latest)
 
-**Give coding agents a local record of project decisions you’ve approved.**
-When a new session asks how to deploy a service, zbrain searches that
-project’s workspace and returns matching decisions with their sources.
-Drafts stay out of trusted answers. Conflicting matches block the answer.
+**Local project memory for Codex, Claude Code and other MCP clients.**
+Approve a deployment decision once. In a new session, Codex can retrieve
+the decision and its sources from the same workspace you use with Claude Code.
+Use a separate workspace for each project. Drafts stay out of trusted answers,
+and conflicting matches block the answer.
 
 [Quick start](#quick-start) · [Documentation](https://tinhtute.github.io/zbrain/) ·
-[MCP guide](https://tinhtute.github.io/zbrain/docs/mcp.html) ·
+[Connect Codex](#connect-codex) · [MCP guide](https://tinhtute.github.io/zbrain/docs/mcp.html) ·
 [Releases](https://github.com/tinhtute/zbrain/releases)
 
 The Rust CLI stores claims as Markdown, keeps immutable evidence snapshots
 and builds a disposable SQLite FTS5 index. It runs without an LLM.
-
-**Connect an agent** · After setup, configure your MCP client to launch
-`zbrain` with arguments `["mcp", "serve"]` over stdio. Use the same runtime
-and configuration directories as the CLI. The agent can call `memory_ask`
-with `{"query":"deployment"}` to search the current workspace.
 
 [MIT license](LICENSE) · [Contributing](CONTRIBUTING.md) ·
 [Changelog](CHANGELOG.md)
@@ -73,6 +69,31 @@ The empty workspace returns this JSON excerpt.
 
 A gap means no approved claim matched. Follow the [local walkthrough](#local-usage)
 to approve a claim and query it.
+
+## Connect Codex
+
+For a lasting setup, install `zbrain` on your PATH and initialize your regular
+workspace and index first. The quick start above uses temporary directories.
+
+```bash
+codex mcp add zbrain -- zbrain mcp serve
+codex mcp get zbrain
+```
+
+This registers a local stdio server in Codex. If you use custom directories,
+[pass them to the server](https://tinhtute.github.io/zbrain/docs/mcp.html#codex).
+Start a new Codex session and try this prompt.
+
+> Use zbrain’s `workspace_current` to check the project. If it’s the right
+> workspace, call `memory_ask` with `{"query":"deployment"}`. Cite the approved
+> decision and its sources. If the result is `gap` or `blocked`, tell me why
+> before suggesting any changes.
+
+For Claude Code or another stdio MCP client, launch `zbrain` with arguments
+`["mcp", "serve"]` using the same runtime, key configuration and workspace.
+The clients share approved project knowledge without exchanging chat history.
+An optional workspace ontology helps agents find related subjects.
+Subject links alone never count as evidence.
 
 ## Features
 

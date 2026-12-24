@@ -30,7 +30,24 @@
   </header>
   <main id="content">
     <h1>MCP gateway</h1>
-    <p>The shipped binary is standalone and Rust-native. It includes the local integration surfaces described in <code>docs/trusted-agent-gateway-spec.md</code>: the stdio gateway, the local owner ceremony, and the loopback viewer. All three surfaces reuse workspace boundaries and fail-closed trust validation; canonical Markdown, immutable evidence, the termination set, and the ontology registry remain trust inputs.</p>
+    <p>Codex and Claude Code can query the same local project memory across sessions. Each client starts its own zbrain process over stdio. Both read the approved decisions and evidence in the workspace you select.</p>
+
+    <section id="codex">
+      <h2>Connect Codex</h2>
+      <p>Follow <a href="getting-started.html">Getting started</a> to install zbrain and index a workspace. For the default directories, register the server with the <a href="https://developers.openai.com/codex/mcp/">Codex CLI</a> and inspect the saved configuration.</p>
+      <pre><code>codex mcp add zbrain -- zbrain mcp serve
+codex mcp get zbrain</code></pre>
+      <p>If you set both directory overrides in your shell, use this registration command instead. It saves the current paths in Codex, so choose persistent directories. Omit the corresponding flag for any variable you leave unset.</p>
+      <pre><code>codex mcp add zbrain --env ZBRAIN_HOME="$ZBRAIN_HOME" --env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" -- zbrain mcp serve</code></pre>
+      <h3>Check a decision across sessions</h3>
+      <p>Start a new Codex session. Ask Codex to call <code>workspace_current</code> and confirm the project before querying. Opening a different repository in Codex does not switch the default zbrain workspace.</p>
+      <pre><code>Use zbrain memory_ask with {"query":"deployment"}.
+Which deployment procedure did we approve? Cite the sources.
+If the answer is missing or blocked, explain the result and stop.</code></pre>
+      <p>An empty index returns <code>gap</code>. After you approve a matching claim and rebuild the index, repeat the query in a fresh session. If approved claims conflict, <code>blocked</code> tells you to resolve the conflict.</p>
+      <p>To repeat the check in Claude Code or another stdio MCP client, set the command to <code>zbrain</code> and the arguments to <code>["mcp", "serve"]</code>. Use the same directories and confirm the same workspace. Compare the returned claim IDs and sources across clients.</p>
+      <p>For a workspace with an ontology, ask Codex to use <code>ontology_query</code> to explore related subjects. These links help navigate the project. Only verified claims can support a trusted answer.</p>
+    </section>
 
     <section>
       <h2>zbrain mcp serve</h2>
