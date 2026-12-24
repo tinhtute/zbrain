@@ -1,41 +1,16 @@
-/* Hallmark · theme: garden · token system (accent: #124b68 deep teal) */
+/* Unmodified TeX Gyre Schola from CTAN, see assets/GUST-FONT-LICENSE.txt */
+@font-face {
+  font-family: "TeX Gyre Schola";
+  src: url("assets/texgyreschola-regular.otf") format("opentype");
+  font-display: swap;
+}
+
 :root {
-  --color-paper:    oklch(95.5% 0.022 92);
-  --color-paper-2:  oklch(92.5% 0.026 92);
-  --color-paper-3:  oklch(88.5% 0.030 90);
-  --color-rule:     oklch(83%   0.025 200);
-  --color-rule-2:   oklch(62%   0.045 205);
-  --color-muted:    oklch(48%   0.040 205);
-  --color-neutral:  oklch(40%   0.045 205);
-  --color-ink-2:    oklch(33%   0.050 205);
-  --color-ink:      oklch(24%   0.050 205);
-  --color-accent:   oklch(39%   0.075 236);
-  --color-accent-2: oklch(58%   0.13  45);
-  --color-accent-ink: oklch(96% 0.02 92);
-  --color-focus:    oklch(39%   0.075 236);
-  --tint-moss:      oklch(39% 0.075 236 / 0.10);
-  --tint-clay:      oklch(58% 0.13 45 / 0.10);
-  --font-display: "Young Serif", ui-serif, Georgia, serif;
-  --font-body:    "Hanken Grotesk", "Geist", ui-sans-serif, system-ui, sans-serif;
-  --font-serif:   "Newsreader", ui-serif, Georgia, serif;
-  --font-label:   "Geist Mono", ui-monospace, monospace;
-  --font-mono:    "Geist Mono", ui-monospace, monospace;
-  --display-weight: 400;
-  --display-style: normal;
-  --text-display: clamp(2.85rem, 5.2vw + 1rem, 5rem);
-  --text-display-s: clamp(2.1rem, 3.2vw + 1rem, 3.25rem);
-  --tracking-label: 0.14em;
-  --lh-tight: 1.06;
-  --lh-snug: 1.22;
-  --section-gap: 6.5rem;
-  --section-head-gap: 1.6rem;
-  --measure: 58ch;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
-  --dur-micro: 120ms;
-  --dur-short: 220ms;
-  --dur-long: 420ms;
-  --z-sticky: 200;
-  --z-sticky-nav: 300;
-  --banner-height: 44px;
+  --ink: #1f1f1f;
+  --text: #383838;
+  --muted: #666;
+  --line: #e5e5e5;
+  --wash: #fafafa;
+  --serif: "TeX Gyre Schola", Georgia, serif;
+  --mono: OpenMono, "Geist Mono", ui-monospace, monospace;
 }
