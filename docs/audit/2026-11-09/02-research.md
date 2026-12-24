@@ -75,7 +75,7 @@ Verdict: zbrain's direction matches where the field is heading. Files are canoni
   - Anthropic memory tool: https://platform.claude.com/en/docs/agents-and-tools/tool-use/memory-tool
   - Anthropic context management: https://claude.com/blog/context-management
   - Basic Memory: https://mcpservers.org/servers/basicmachines-co/basic-memory
-  - agentkb: https://github.com/isaac-flath/agentkb
+  - agentkb: `isaac-flath/agentkb` (original GitHub reference unavailable)
 
 ## Part 2: Evolving the knowledge base: graph + ontology (2026-11-09)
 
