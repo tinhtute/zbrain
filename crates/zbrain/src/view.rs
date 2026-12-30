@@ -176,16 +176,6 @@ fn route_request(raw: &[u8], paths: &Paths, port: u16) -> Vec<u8> {
     let path = target.split('?').next().unwrap_or("/");
     let path = percent_decode(path);
     match path.as_str() {
-        "/" => {
-            let body = render_page(paths).unwrap_or_else(|_| b"viewer: page unavailable".to_vec());
-            http_response(
-                200,
-                "OK",
-                "text/html; charset=utf-8",
-                &body,
-                head_flag(head_only),
-            )
-        }
         "/style.css" => {
             static_response("style.css", "text/css; charset=utf-8", head_flag(head_only))
         }
@@ -234,6 +224,17 @@ fn route_request(raw: &[u8], paths: &Paths, port: u16) -> Vec<u8> {
             )
         }
         _ => {
+            // HTML pages live in view_pages; they answer before the JSON arms
+            // so a page path can never be shadowed by an /api prefix.
+            if let Some(page) = crate::view_pages::route(paths, &path) {
+                return http_response(
+                    page.status,
+                    status_reason(page.status),
+                    page.content_type,
+                    &page.body,
+                    head_flag(head_only),
+                );
+            }
             if let Some(id) = path.strip_prefix("/api/claim/") {
                 if id.is_empty() || id.contains('/') {
                     return http_response(
@@ -373,112 +374,16 @@ pub fn escape_html(input: &str) -> String {
     out
 }
 
-struct ClaimView {
-    id: String,
-    tier: String,
-    status: String,
-    title: String,
-    body: String,
-    evidence: Vec<EvidenceView>,
-}
-
-struct EvidenceView {
-    id: String,
-    origin: String,
-    media_type: String,
-    content: String,
-}
-
-fn collect_views(paths: &Paths) -> Result<(String, Vec<ClaimView>), String> {
-    let current = resolve_current_workspace(paths).map_err(|err| err.to_string())?;
-    let scan = ClaimStore::new(paths.clone())
-        .scan_workspace_trusted(&current.workspace)
-        .map_err(|err| err.to_string())?;
-    let evidence_store = EvidenceStore::new(paths.clone());
-    let mut views = Vec::new();
-    for claim in &scan.claims {
-        if claim.status != crate::claims::CLAIM_STATUS_APPROVED {
-            continue;
-        }
-        let mut view = ClaimView {
-            id: claim.id.clone(),
-            tier: claim.tier.clone(),
-            status: claim.status.clone(),
-            title: claim.title.clone(),
-            body: claim.body.clone(),
-            evidence: Vec::new(),
-        };
-        for id in &claim.evidence_ids {
-            let Ok(evidence) = evidence_store.read(&current.workspace, id) else {
-                continue;
-            };
-            let Ok(raw) = evidence_store.read_raw(&current.workspace, id) else {
-                continue;
-            };
-            view.evidence.push(EvidenceView {
-                id: evidence.id,
-                origin: evidence.origin,
-                media_type: evidence.media_type,
-                content: String::from_utf8_lossy(&raw).into_owned(),
-            });
-        }
-        views.push(view);
-    }
-    Ok((current.workspace, views))
-}
-
-/// Server-rendered viewer page. Literal structure mirrors
-/// assets/view/index.html; every user-controlled value is HTML-escaped.
+/// Server-rendered Dashboard — the body served for `/` and `/dashboard`.
+///
+/// Rendering never fails: unavailable data becomes an explicit `.gap` block,
+/// so a broken workspace still gets a page instead of a 500. The result is
+/// kept as `Result` for callers (and older tests) that expect one.
 pub fn render_page(paths: &Paths) -> Result<Vec<u8>, String> {
-    let (workspace, claims) = collect_views(paths).unwrap_or_default();
-    let mut out = String::new();
-    out.push_str(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>zbrain viewer</title>\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<main id=\"app\">\n<h1>zbrain</h1>\n<p class=\"status\">trusted memory viewer",
-    );
-    if !workspace.is_empty() {
-        out.push_str(" · workspace: ");
-        out.push_str(&escape_html(&workspace));
+    match crate::view_pages::route(paths, "/dashboard") {
+        Some(page) => Ok(page.body),
+        None => Err("viewer: no dashboard route".to_string()),
     }
-    out.push_str("</p>\n<section id=\"claims\">\n<h2>Approved claims</h2>\n");
-    if claims.is_empty() {
-        out.push_str("\n<p class=\"status\">No approved claims.</p>\n");
-    } else {
-        out.push_str("\n<ul class=\"claims\">\n");
-        for claim in &claims {
-            out.push_str("\n<li class=\"claim\" id=\"");
-            out.push_str(&escape_html(&claim.id));
-            out.push_str("\">\n<h3 class=\"claim-title\">");
-            out.push_str(&escape_html(&claim.title));
-            out.push_str("</h3>\n<p class=\"claim-meta\">");
-            out.push_str(&escape_html(&claim.id));
-            out.push_str(" · ");
-            out.push_str(&escape_html(&claim.tier));
-            out.push_str(" · ");
-            out.push_str(&escape_html(&claim.status));
-            out.push_str("</p>\n<div class=\"claim-body\">");
-            out.push_str(&escape_html(&claim.body));
-            out.push_str("</div>\n");
-            if !claim.evidence.is_empty() {
-                out.push_str("\n<div class=\"evidence-list\">\n<h4>Evidence</h4>\n");
-                for evidence in &claim.evidence {
-                    out.push_str("\n<div class=\"evidence\">\n<p class=\"evidence-meta\">");
-                    out.push_str(&escape_html(&evidence.id));
-                    out.push_str(" · ");
-                    out.push_str(&escape_html(&evidence.origin));
-                    out.push_str(" · ");
-                    out.push_str(&escape_html(&evidence.media_type));
-                    out.push_str("</p>\n<pre class=\"evidence-content\">");
-                    out.push_str(&escape_html(&evidence.content));
-                    out.push_str("</pre>\n</div>\n");
-                }
-                out.push_str("\n</div>\n");
-            }
-            out.push_str("\n</li>\n");
-        }
-        out.push_str("\n</ul>\n");
-    }
-    out.push_str("\n</section>\n</main>\n</body>\n</html>\n");
-    Ok(out.into_bytes())
 }
 
 fn approved_claims_json(paths: &Paths) -> Result<Vec<u8>, String> {
@@ -766,7 +671,7 @@ fn view_asset_names() -> Vec<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::claims::{
         Claim, CLAIM_BASIS_EVIDENCE, CLAIM_BASIS_OWNER, CLAIM_STATUS_DRAFT, OKF_CLAIM_TYPE,
@@ -871,6 +776,129 @@ mod tests {
         (dir, paths)
     }
 
+    // ---- Fixtures shared with view_pages tests -----------------------------
+
+    /// A resolved runtime root with a config file but no workspace.
+    pub(crate) fn bare_paths(name: &str) -> (std::path::PathBuf, Paths) {
+        test_paths(name)
+    }
+
+    /// A temp runtime root with the owner key and workspace `research`.
+    pub(crate) fn fixture_paths(name: &str) -> (std::path::PathBuf, Paths) {
+        let (dir, paths) = test_paths(name);
+        crate::workspace::create_workspace(&paths, "research", &fixture_clock()).unwrap();
+        (dir, paths)
+    }
+
+    pub(crate) fn fixture_clock() -> FixedClock {
+        FixedClock::new(Utc.with_ymd_and_hms(2026, 7, 30, 9, 0, 0).unwrap())
+    }
+
+    /// Captures `source` as immutable evidence and returns its id.
+    pub(crate) fn add_evidence(
+        paths: &Paths,
+        source: &std::path::Path,
+        origin: &str,
+        media_type: &str,
+    ) -> String {
+        EvidenceStore::new(paths.clone())
+            .add_file("research", source, origin, media_type, &fixture_clock())
+            .unwrap()
+            .id
+    }
+
+    /// Writes a draft and approves it through the owner path, so the claim is
+    /// trusted exactly as production trust validation expects.
+    pub(crate) fn add_claim(
+        paths: &Paths,
+        id: &str,
+        title: &str,
+        body: &str,
+        evidence_ids: Vec<String>,
+    ) {
+        let basis = if evidence_ids.is_empty() {
+            CLAIM_BASIS_OWNER
+        } else {
+            CLAIM_BASIS_EVIDENCE
+        };
+        let store = ClaimStore::with_clock(paths.clone(), std::sync::Arc::new(fixture_clock()));
+        store
+            .write_draft(
+                "research",
+                Claim {
+                    claim_type: OKF_CLAIM_TYPE.to_string(),
+                    id: id.to_string(),
+                    tier: "projects".to_string(),
+                    status: CLAIM_STATUS_DRAFT.to_string(),
+                    title: title.to_string(),
+                    basis: basis.to_string(),
+                    created_at: "2026-07-30T09:00:00Z".to_string(),
+                    created_by: "owner".to_string(),
+                    evidence_ids,
+                    body: body.to_string(),
+                    ..Claim::default()
+                },
+            )
+            .unwrap();
+        store.approve("research", id).unwrap();
+    }
+
+    /// An approved claim that supports `supports`.
+    pub(crate) fn add_linked_claim(paths: &Paths, id: &str, title: &str, supports: &str) {
+        let store = ClaimStore::with_clock(paths.clone(), std::sync::Arc::new(fixture_clock()));
+        store
+            .write_draft(
+                "research",
+                Claim {
+                    claim_type: OKF_CLAIM_TYPE.to_string(),
+                    id: id.to_string(),
+                    tier: "projects".to_string(),
+                    status: CLAIM_STATUS_DRAFT.to_string(),
+                    title: title.to_string(),
+                    basis: CLAIM_BASIS_OWNER.to_string(),
+                    created_at: "2026-07-30T09:00:00Z".to_string(),
+                    created_by: "owner".to_string(),
+                    supporting_claim_ids: vec![supports.to_string()],
+                    body: "linked body\n".to_string(),
+                    ..Claim::default()
+                },
+            )
+            .unwrap();
+        store.approve("research", id).unwrap();
+    }
+
+    /// A claim that stays a draft: never trusted, never rendered.
+    pub(crate) fn add_unapproved_claim(
+        paths: &Paths,
+        id: &str,
+        title: &str,
+        evidence_ids: Vec<String>,
+    ) {
+        let basis = if evidence_ids.is_empty() {
+            CLAIM_BASIS_OWNER
+        } else {
+            CLAIM_BASIS_EVIDENCE
+        };
+        ClaimStore::with_clock(paths.clone(), std::sync::Arc::new(fixture_clock()))
+            .write_draft(
+                "research",
+                Claim {
+                    claim_type: OKF_CLAIM_TYPE.to_string(),
+                    id: id.to_string(),
+                    tier: "projects".to_string(),
+                    status: CLAIM_STATUS_DRAFT.to_string(),
+                    title: title.to_string(),
+                    basis: basis.to_string(),
+                    created_at: "2026-07-30T09:00:00Z".to_string(),
+                    created_by: "owner".to_string(),
+                    evidence_ids,
+                    body: "draft body\n".to_string(),
+                    ..Claim::default()
+                },
+            )
+            .unwrap();
+    }
+
     // A simpler harness: drive routing + rendering without sockets for unit
     // coverage, and use one socket smoke test for the accept loop.
     #[test]
@@ -880,6 +908,68 @@ mod tests {
         let url = server.listen().unwrap();
         assert!(url.starts_with("http://127.0.0.1:"));
         assert!(server.port() > 0);
+    }
+
+    #[test]
+    fn page_routes_answer_html_through_the_router() {
+        let (dir, paths) = fixture_paths("router-pages");
+        let source = dir.join("source.txt");
+        std::fs::write(&source, "evidence body\n").unwrap();
+        let evidence = add_evidence(&paths, &source, "file://source.txt", "text/plain");
+        add_claim(
+            &paths,
+            "clm_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "Deploy window",
+            "the deploy window is tuesday\n",
+            vec![evidence.clone()],
+        );
+        let mut pages = vec![
+            "/".to_string(),
+            "/dashboard".to_string(),
+            "/claims".to_string(),
+            "/graph".to_string(),
+            "/runs".to_string(),
+            format!("/evidence/{evidence}"),
+        ];
+        pages.push("/dashboard?tab=1".to_string());
+        for path in pages {
+            let raw = format!("GET {path} HTTP/1.1\r\nHost: localhost:4000\r\n\r\n");
+            let text = String::from_utf8(route_request(raw.as_bytes(), &paths, 4000)).unwrap();
+            assert!(text.starts_with("HTTP/1.1 200 OK"), "{path}: {text}");
+            assert!(
+                text.contains("Content-Type: text/html; charset=utf-8"),
+                "{path}"
+            );
+            assert!(
+                text.contains(
+                    "Content-Security-Policy: default-src 'self'; script-src 'none'; object-src 'none'"
+                ),
+                "{path}"
+            );
+            assert!(text.contains("X-Content-Type-Options: nosniff"), "{path}");
+            assert!(!text.to_lowercase().contains("access-control-"), "{path}");
+        }
+        let raw = "HEAD /runs HTTP/1.1\r\nHost: localhost:4000\r\n\r\n";
+        let text = String::from_utf8(route_request(raw.as_bytes(), &paths, 4000)).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert_eq!(text.split("\r\n\r\n").nth(1).unwrap_or("MISSING"), "");
+        for path in [
+            "/evidence/",
+            "/evidence/evd_00000000000000000000000000000000",
+            "/evidence/not-an-id",
+        ] {
+            let raw = format!("GET {path} HTTP/1.1\r\nHost: localhost:4000\r\n\r\n");
+            let text = String::from_utf8(route_request(raw.as_bytes(), &paths, 4000)).unwrap();
+            assert!(text.starts_with("HTTP/1.1 404"), "{path}: {text}");
+            assert!(
+                text.contains("Content-Type: text/plain; charset=utf-8"),
+                "{path}"
+            );
+            assert!(text.ends_with("404 page not found\n"), "{path}: {text}");
+        }
+        let raw = "POST /claims HTTP/1.1\r\nHost: localhost:4000\r\n\r\n";
+        let text = String::from_utf8(route_request(raw.as_bytes(), &paths, 4000)).unwrap();
+        assert!(text.starts_with("HTTP/1.1 405"), "{text}");
     }
 
     #[test]
@@ -951,40 +1041,29 @@ mod tests {
 
     #[test]
     fn page_escapes_claim_and_evidence() {
-        let (_dir, paths) = test_paths("escape");
-        let now = FixedClock::new(Utc.with_ymd_and_hms(2026, 7, 30, 9, 0, 0).unwrap());
-        crate::workspace::create_workspace(&paths, "research", &now).unwrap();
-        let source = _dir.join("source.html");
+        let (dir, paths) = fixture_paths("escape");
+        let source = dir.join("source.html");
         let raw_html = "<h1>Evidence header</h1>\n<p>raw <b>bold</b> text</p>";
         std::fs::write(&source, raw_html).unwrap();
-        let evidence = EvidenceStore::new(paths.clone())
-            .add_file("research", &source, "file://source.html", "text/html", &now)
-            .unwrap();
-        let store = ClaimStore::with_clock(paths.clone(), std::sync::Arc::new(now));
-        store
-            .write_draft(
-                "research",
-                Claim {
-                    claim_type: OKF_CLAIM_TYPE.to_string(),
-                    id: "clm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-                    tier: "projects".to_string(),
-                    status: CLAIM_STATUS_DRAFT.to_string(),
-                    title: "Escaping claim".to_string(),
-                    basis: CLAIM_BASIS_EVIDENCE.to_string(),
-                    created_at: "2026-07-30T09:00:00Z".to_string(),
-                    created_by: "owner".to_string(),
-                    evidence_ids: vec![evidence.id],
-                    body: "Safe text <script>alert('xss')</script>\n<img src=x onerror=alert(1)>"
-                        .to_string(),
-                    ..Claim::default()
-                },
-            )
-            .unwrap();
-        store
-            .approve("research", "clm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-            .unwrap();
+        let evidence = add_evidence(&paths, &source, "file://source.html", "text/html");
+        add_claim(
+            &paths,
+            "clm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Escaping claim",
+            "Safe text <script>alert('xss')</script>\n<img src=x onerror=alert(1)>",
+            vec![evidence],
+        );
 
-        let page = String::from_utf8(render_page(&paths).unwrap()).unwrap();
+        // `/` is the Dashboard now; the claim body and evidence live on the
+        // Knowledge page.
+        let dashboard = String::from_utf8(render_page(&paths).unwrap()).unwrap();
+        assert!(dashboard.contains("<h1>Dashboard</h1>"), "{dashboard}");
+        let page = String::from_utf8(
+            crate::view_pages::route(&paths, "/claims")
+                .expect("claims page")
+                .body,
+        )
+        .unwrap();
         assert!(
             page.contains("Safe text &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"),
             "{page}"
@@ -995,6 +1074,7 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("<h1>Evidence header</h1>"));
+        assert!(!dashboard.contains("<script"), "{dashboard}");
     }
 
     #[test]
