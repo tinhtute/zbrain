@@ -7,9 +7,27 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<main id="app">
+<div class="shell">
+<nav class="sidebar" aria-label="Claims">
+<a class="brand" href="#app"><span class="brand-mark" aria-hidden="true"></span>zbrain</a>
+<div class="nav-groups">
+{{if not .Claims}}<p class="nav-empty">No approved claims.</p>{{end}}
+{{range .Tiers}}
+<div class="nav-group">
+<p class="nav-group-label">{{.Tier}}</p>
+<ul class="nav-list">
+{{range .Claims}}<li><a class="nav-link" href="#{{.Claim.ID}}">{{.Claim.Title}}</a></li>{{end}}
+</ul>
+</div>
+{{end}}
+</div>
+</nav>
+<main id="app" class="content">
+<header class="page-header">
+<p class="eyebrow">Agent workspace</p>
 <h1>zbrain</h1>
 <p class="status">trusted memory viewer{{if .Workspace}} · workspace: {{.Workspace}}{{end}}</p>
+</header>
 <section id="claims">
 <h2>Approved claims</h2>
 {{if .Claims}}
@@ -34,9 +52,10 @@
 {{end}}
 </ul>
 {{else}}
-<p class="status">No approved claims.</p>
+<p class="status empty">No approved claims.</p>
 {{end}}
 </section>
 </main>
+</div>
 </body>
 </html>

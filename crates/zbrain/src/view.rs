@@ -433,15 +433,34 @@ pub fn render_page(paths: &Paths) -> Result<Vec<u8>, String> {
     let (workspace, claims) = collect_views(paths).unwrap_or_default();
     let mut out = String::new();
     out.push_str(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>zbrain viewer</title>\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<main id=\"app\">\n<h1>zbrain</h1>\n<p class=\"status\">trusted memory viewer",
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>zbrain viewer</title>\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<div class=\"shell\">\n<nav class=\"sidebar\" aria-label=\"Claims\">\n<a class=\"brand\" href=\"#app\"><span class=\"brand-mark\" aria-hidden=\"true\"></span>zbrain</a>\n<div class=\"nav-groups\">\n",
+    );
+    if claims.is_empty() {
+        out.push_str("<p class=\"nav-empty\">No approved claims.</p>\n");
+    }
+    for (tier, members) in group_by_tier(&claims) {
+        out.push_str("<div class=\"nav-group\">\n<p class=\"nav-group-label\">");
+        out.push_str(&escape_html(tier));
+        out.push_str("</p>\n<ul class=\"nav-list\">\n");
+        for claim in members {
+            out.push_str("<li><a class=\"nav-link\" href=\"#");
+            out.push_str(&escape_html(&claim.id));
+            out.push_str("\">");
+            out.push_str(&escape_html(&claim.title));
+            out.push_str("</a></li>\n");
+        }
+        out.push_str("</ul>\n</div>\n");
+    }
+    out.push_str(
+        "</div>\n</nav>\n<main id=\"app\" class=\"content\">\n<header class=\"page-header\">\n<p class=\"eyebrow\">Agent workspace</p>\n<h1>zbrain</h1>\n<p class=\"status\">trusted memory viewer",
     );
     if !workspace.is_empty() {
         out.push_str(" · workspace: ");
         out.push_str(&escape_html(&workspace));
     }
-    out.push_str("</p>\n<section id=\"claims\">\n<h2>Approved claims</h2>\n");
+    out.push_str("</p>\n</header>\n<section id=\"claims\">\n<h2>Approved claims</h2>\n");
     if claims.is_empty() {
-        out.push_str("\n<p class=\"status\">No approved claims.</p>\n");
+        out.push_str("\n<p class=\"status empty\">No approved claims.</p>\n");
     } else {
         out.push_str("\n<ul class=\"claims\">\n");
         for claim in &claims {
@@ -477,8 +496,20 @@ pub fn render_page(paths: &Paths) -> Result<Vec<u8>, String> {
         }
         out.push_str("\n</ul>\n");
     }
-    out.push_str("\n</section>\n</main>\n</body>\n</html>\n");
+    out.push_str("\n</section>\n</main>\n</div>\n</body>\n</html>\n");
     Ok(out.into_bytes())
+}
+
+/// Sidebar groups: claims by tier, tiers in first-seen order, claim order kept.
+fn group_by_tier(claims: &[ClaimView]) -> Vec<(&str, Vec<&ClaimView>)> {
+    let mut groups: Vec<(&str, Vec<&ClaimView>)> = Vec::new();
+    for claim in claims {
+        match groups.iter_mut().find(|(tier, _)| *tier == claim.tier) {
+            Some((_, members)) => members.push(claim),
+            None => groups.push((&claim.tier, vec![claim])),
+        }
+    }
+    groups
 }
 
 fn approved_claims_json(paths: &Paths) -> Result<Vec<u8>, String> {
@@ -995,6 +1026,17 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("<h1>Evidence header</h1>"));
+        assert!(page.contains("<nav class=\"sidebar\""), "{page}");
+        assert!(
+            page.contains("<p class=\"nav-group-label\">projects</p>"),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                "<a class=\"nav-link\" href=\"#clm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\">Escaping claim</a>"
+            ),
+            "{page}"
+        );
     }
 
     #[test]
