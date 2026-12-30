@@ -431,14 +431,15 @@ fn collect_views(paths: &Paths) -> Result<(String, Vec<ClaimView>), String> {
 /// assets/view/index.html; every user-controlled value is HTML-escaped.
 pub fn render_page(paths: &Paths) -> Result<Vec<u8>, String> {
     let (workspace, claims) = collect_views(paths).unwrap_or_default();
+    Ok(render_views(&workspace, &claims).into_bytes())
+}
+
+fn render_views(workspace: &str, claims: &[ClaimView]) -> String {
     let mut out = String::new();
     out.push_str(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>zbrain viewer</title>\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<div class=\"shell\">\n<nav class=\"sidebar\" aria-label=\"Claims\">\n<a class=\"brand\" href=\"#app\"><span class=\"brand-mark\" aria-hidden=\"true\"></span>zbrain</a>\n<div class=\"nav-groups\">\n",
     );
-    if claims.is_empty() {
-        out.push_str("<p class=\"nav-empty\">No approved claims.</p>\n");
-    }
-    for (tier, members) in group_by_tier(&claims) {
+    for (tier, members) in group_by_tier(claims) {
         out.push_str("<div class=\"nav-group\">\n<p class=\"nav-group-label\">");
         out.push_str(&escape_html(tier));
         out.push_str("</p>\n<ul class=\"nav-list\">\n");
@@ -456,14 +457,14 @@ pub fn render_page(paths: &Paths) -> Result<Vec<u8>, String> {
     );
     if !workspace.is_empty() {
         out.push_str(" · workspace: ");
-        out.push_str(&escape_html(&workspace));
+        out.push_str(&escape_html(workspace));
     }
     out.push_str("</p>\n</header>\n<section id=\"claims\">\n<h2>Approved claims</h2>\n");
     if claims.is_empty() {
         out.push_str("\n<p class=\"status empty\">No approved claims.</p>\n");
     } else {
         out.push_str("\n<ul class=\"claims\">\n");
-        for claim in &claims {
+        for claim in claims {
             out.push_str("\n<li class=\"claim\" id=\"");
             out.push_str(&escape_html(&claim.id));
             out.push_str("\">\n<h3 class=\"claim-title\">");
@@ -472,9 +473,9 @@ pub fn render_page(paths: &Paths) -> Result<Vec<u8>, String> {
             out.push_str(&escape_html(&claim.id));
             out.push_str(" · ");
             out.push_str(&escape_html(&claim.tier));
-            out.push_str(" · ");
+            out.push_str(" · <span class=\"claim-status\">");
             out.push_str(&escape_html(&claim.status));
-            out.push_str("</p>\n<div class=\"claim-body\">");
+            out.push_str("</span></p>\n<div class=\"claim-body\">");
             out.push_str(&escape_html(&claim.body));
             out.push_str("</div>\n");
             if !claim.evidence.is_empty() {
@@ -497,7 +498,7 @@ pub fn render_page(paths: &Paths) -> Result<Vec<u8>, String> {
         out.push_str("\n</ul>\n");
     }
     out.push_str("\n</section>\n</main>\n</div>\n</body>\n</html>\n");
-    Ok(out.into_bytes())
+    out
 }
 
 /// Sidebar groups: claims by tier, tiers in first-seen order, claim order kept.
@@ -1037,6 +1038,55 @@ mod tests {
             ),
             "{page}"
         );
+    }
+
+    fn view(id: &str, tier: &str, title: &str) -> ClaimView {
+        ClaimView {
+            id: id.to_string(),
+            tier: tier.to_string(),
+            status: "approved".to_string(),
+            title: title.to_string(),
+            body: String::new(),
+            evidence: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn sidebar_escapes_and_groups_by_tier() {
+        let claims = [
+            view("c1", "pro\"j<ect>&", "Ti\"tle<&'"),
+            view("c\"2><x", "decisions", "second"),
+            view("c3", "pro\"j<ect>&", "third"),
+        ];
+        let page = render_views("ws", &claims);
+        assert!(
+            page.contains("<p class=\"nav-group-label\">pro&#34;j&lt;ect&gt;&amp;</p>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("<a class=\"nav-link\" href=\"#c1\">Ti&#34;tle&lt;&amp;&#39;</a>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("href=\"#c&#34;2&gt;&lt;x\">second</a>"),
+            "{page}"
+        );
+        assert!(!page.contains("<ect>") && !page.contains("<x"), "{page}");
+        // Tiers in first-seen order; the first tier keeps c1 then c3.
+        let first = page.find("pro&#34;j").unwrap();
+        let second = page.find(">decisions<").unwrap();
+        assert!(first < second, "{page}");
+        let c1 = page.find("href=\"#c1\"").unwrap();
+        let c3 = page.find("href=\"#c3\"").unwrap();
+        assert!(c1 < c3 && c3 < second, "{page}");
+    }
+
+    #[test]
+    fn empty_page_says_so_once_outside_the_nav() {
+        let page = render_views("ws", &[]);
+        assert_eq!(page.matches("No approved claims.").count(), 1, "{page}");
+        assert!(page.contains("<p class=\"status empty\">No approved claims.</p>"));
+        assert!(!page.contains("class=\"nav-group\""), "{page}");
     }
 
     #[test]

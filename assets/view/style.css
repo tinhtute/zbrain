@@ -1,19 +1,19 @@
 /* zbrain viewer: Charcoal Atelier palette on a Kumo-style semantic surface
    hierarchy. Fonts load only when installed locally (CSP default-src 'self'). */
 :root {
-  /* Charcoal Atelier raw palette */
+  /* Charcoal Atelier palette (charcoal-atelier.json) */
   --ca-ink-900: #161616;
   --ca-ink-850: #1d1c1b;
-  --ca-ink-800: #242322;
   --ca-ink-700: #3a3531;
   --ca-ash-500: #8c867f;
   --ca-bone-200: #d6d2cc;
-  --ca-bone-100: #ebe8e3;
   --ca-ember-500: #e05d3a;
-  --ca-rust-500: #d65f3b;
   --ca-ochre-500: #d6a85e;
   --ca-sage-500: #9aab84;
   --ca-teal-500: #82a6a0;
+  /* Derived steps between palette values */
+  --ca-ink-800: #242322;
+  --ca-bone-100: #ebe8e3;
 
   /* Semantic surfaces: recessed < base < elevated */
   --surface-recessed: var(--ca-ink-900);
@@ -26,7 +26,7 @@
   --text-default: var(--ca-bone-200);
   --text-subtle: var(--ca-ash-500);
   --accent: var(--ca-ember-500);
-  --status-approved: var(--ca-sage-500);
+  --tone-status: var(--ca-sage-500);
   --tone-tier: var(--ca-teal-500);
   --tone-evidence: var(--ca-ochre-500);
 
@@ -91,7 +91,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: var(--text-subtle);
+  color: var(--tone-tier);
 }
 .nav-list { list-style: none; }
 .nav-link {
@@ -105,7 +105,6 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-
   text-overflow: ellipsis;
 }
 .nav-link:hover { background: var(--surface-elevated); color: var(--text-strong); }
-.nav-empty { padding: 0 0.5rem; font-size: 0.8125rem; color: var(--text-subtle); }
 
 /* Page header */
 .content { min-width: 0; }
@@ -113,6 +112,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-
   position: sticky;
   top: 0;
   z-index: 1;
+  background: var(--surface-recessed);
   background: color-mix(in srgb, var(--surface-recessed) 92%, transparent);
   border-bottom: 1px solid var(--line-subtle);
   padding: 1.5rem 2rem 1.25rem;
@@ -167,6 +167,7 @@ h2 {
   margin-bottom: 0.875rem;
   overflow-wrap: anywhere;
 }
+.claim-status { color: var(--tone-status); }
 .claim-body {
   font-family: var(--font-serif);
   font-size: 1rem;

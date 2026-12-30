@@ -11,7 +11,6 @@
 <nav class="sidebar" aria-label="Claims">
 <a class="brand" href="#app"><span class="brand-mark" aria-hidden="true"></span>zbrain</a>
 <div class="nav-groups">
-{{if not .Claims}}<p class="nav-empty">No approved claims.</p>{{end}}
 {{range .Tiers}}
 <div class="nav-group">
 <p class="nav-group-label">{{.Tier}}</p>
@@ -35,7 +34,7 @@
 {{range .Claims}}
 <li class="claim" id="{{.Claim.ID}}">
 <h3 class="claim-title">{{.Claim.Title}}</h3>
-<p class="claim-meta">{{.Claim.ID}} · {{.Claim.Tier}} · {{.Claim.Status}}</p>
+<p class="claim-meta">{{.Claim.ID}} · {{.Claim.Tier}} · <span class="claim-status">{{.Claim.Status}}</span></p>
 <div class="claim-body">{{.Claim.Body}}</div>
 {{if .Evidence}}
 <div class="evidence-list">
