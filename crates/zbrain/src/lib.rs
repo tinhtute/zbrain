@@ -35,5 +35,6 @@ pub mod termination;
 pub mod transition;
 pub mod trust;
 pub mod view;
+pub mod view_pages;
 pub mod workspace;
 pub mod yaml;
