@@ -320,6 +320,14 @@ impl Query {
 }
 
 fn route(viewer: &Viewer, path: &str, query: &Query) -> Response {
+    if let Some(page) = crate::view_pages::route(&viewer.paths, path) {
+        let body = String::from_utf8_lossy(&page.body).into_owned();
+        return if page.content_type.starts_with("text/plain") {
+            Response::text(page.status, &body)
+        } else {
+            Response::html(page.status, body)
+        };
+    }
     match path {
         "/" => return home(viewer, query),
         "/style.css" | "/graph.css" => return asset(&path[1..], "text/css; charset=utf-8"),
