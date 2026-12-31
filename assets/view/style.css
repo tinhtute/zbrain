@@ -66,12 +66,9 @@ samp { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--text-pr
   background: var(--surface-base);
 }
 
-.side,
 .rail { background: var(--surface-recessed); padding: var(--space-4) var(--space-3); }
-.side { border-right: 1px solid var(--border-strong); }
 .rail { border-left: 1px solid var(--border-strong); }
 
-.side > * + *,
 .rail > * + * { margin-top: var(--space-3); }
 
 .brand { display: inline-flex; align-items: center; gap: var(--space-2); font-size: 1.0625rem; font-weight: 700; letter-spacing: -0.01em; color: var(--text-primary); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); }
@@ -222,13 +219,10 @@ table.edges { width: 100%; border-collapse: collapse; margin-top: var(--space-4)
 
 /* ---------- responsive: one column, side bar on top, rail below ---------- */
 @media (min-width: 901px) {
-  .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; }
 }
 
 @media (max-width: 900px) {
   .app { grid-template-columns: minmax(0, 1fr); }
-  .side { border-right: 0; border-bottom: 1px solid var(--border-strong); padding: var(--space-3) var(--space-4); }
-  .side > * + * { margin-top: var(--space-2); }
   .rail { border-left: 0; border-top: 1px solid var(--border-strong); padding: var(--space-4); }
   .main { padding: var(--space-5) var(--space-4) var(--space-8); }
   .page-header { flex-wrap: wrap; gap: var(--space-2); }
@@ -272,3 +266,9 @@ table.edges { width: 100%; border-collapse: collapse; margin-top: var(--space-4)
   .span-time { color: var(--text-secondary); }
   .card { border-color: var(--border-strong); }
 }
+
+.tabs { display: flex; gap: 0.5rem; }
+
+.switcher { display: flex; }
+.frame { max-width: 100%; }
+@media (max-width: 900px) { .frame { width: 100%; } }
